@@ -2,8 +2,6 @@ import {
   BriefcaseBusiness,
   ClipboardCheck,
   FileText,
-  Plane,
-  Plus,
   RotateCcw,
 } from "lucide-react";
 import {
@@ -512,9 +510,15 @@ export function DashboardPage({ profile = {} }) {
                       </td>
                       <td className="px-4 py-3">
                         {application.hasVerificationResult &&
-                        application.verificationPercentage != null ? (
+                        (application.overallVerificationPercentage ??
+                          application.documentAssessmentScore ??
+                          application.verificationPercentage) != null ? (
                           <ReadinessBar
-                            value={application.verificationPercentage}
+                            value={
+                              application.overallVerificationPercentage ??
+                              application.documentAssessmentScore ??
+                              application.verificationPercentage
+                            }
                           />
                         ) : (
                           <span className="text-xs text-slate-400">—</span>

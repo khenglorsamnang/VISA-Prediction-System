@@ -77,6 +77,7 @@ _DOCUMENT_TYPE_ALIASES = {
     "salary_certificate": "salary_slip",
     "flight_reservation": "flight_booking",
     "other_supporting_document": "other",
+    "other_supporting_documents": "other",
 }
 _NUMERIC_FIELDS = {
     "openingBalance",
@@ -144,6 +145,116 @@ def _number(value: Any) -> float | None:
         return None
     result, _, _ = parse_amount(value)
     return result
+
+
+def evaluate_document_configuration(
+    requirement: dict[str, Any],
+    extracted_fields: dict[str, Any] | None,
+    bank_statement_analysis: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Evaluate configured financial thresholds without consulting global defaults."""
+    document_type = _normalize_document_type(requirement.get("documentType"))
+    configuration = requirement.get("documentConfiguration")
+    if not isinstance(configuration, dict):
+        return None
+
+    if document_type == "fixed_deposit":
+        minimum = _number(configuration.get("minimumDepositAmountUsd"))
+        if minimum is None:
+            return None
+        fields = extracted_fields if isinstance(extracted_fields, dict) else {}
+        amount = _number(
+            fields.get("depositAmount")
+            or fields.get("deposit_amount")
+            or fields.get("amount")
+        )
+        currency = str(fields.get("currency") or "").strip().upper()
+        if amount is None or not currency:
+            return {
+                "status": "INSUFFICIENT_DATA",
+                "reason": "The fixed-deposit amount or currency could not be verified.",
+            }
+        if currency != "USD":
+            return {
+                "status": "INSUFFICIENT_DATA",
+                "reason": "The fixed-deposit amount is not denominated in USD.",
+            }
+        return {
+            "status": "PASS" if amount >= minimum else "FAIL",
+            "reason": (
+                f"The fixed-deposit amount is USD {amount:,.2f}; "
+                f"the configured minimum is USD {minimum:,.2f}."
+            ),
+        }
+
+    if document_type != "bank_statement":
+        return None
+    analysis = bank_statement_analysis
+    if not isinstance(analysis, dict):
+        return {"status": "INSUFFICIENT_DATA", "reason": "Bank statement analysis is unavailable."}
+    fields = extracted_fields if isinstance(extracted_fields, dict) else {}
+    minimum_balance = _number(configuration.get("minimumBalanceUsd"))
+    if minimum_balance is None:
+        return None
+
+    period = analysis.get("statementPeriod")
+    period = period if isinstance(period, dict) else {}
+    end = _date(
+        period.get("endDate")
+        or analysis.get("statementEndDate")
+        or fields.get("statementEndDate")
+        or fields.get("statement_end_date")
+    )
+
+    monthly_checks = analysis.get("monthlyBalanceChecks")
+    closing_balance = None
+    currency = ""
+    if isinstance(monthly_checks, list) and end:
+        last_month = end.strftime("%Y-%m")
+        closing_check = next(
+            (
+                item
+                for item in reversed(monthly_checks)
+                if isinstance(item, dict) and item.get("month") == last_month
+            ),
+            None,
+        )
+        if closing_check and not closing_check.get("ambiguous"):
+            closing_balance = _number(closing_check.get("closingBalance"))
+            currency = str(closing_check.get("currency") or "").strip().upper()
+    if closing_balance is None:
+        assessment = analysis.get("minimumBalanceAssessment")
+        if isinstance(assessment, dict):
+            closing_balance = _number(assessment.get("balance"))
+            currency = str(assessment.get("currency") or "").strip().upper()
+    if closing_balance is None:
+        account = analysis.get("accountInformation")
+        if isinstance(account, dict):
+            closing_balance = _number(account.get("closingBalance"))
+            currency = str(account.get("currency") or "").strip().upper()
+    if closing_balance is None:
+        for field in ("closingBalance", "endingBalance", "closing_balance", "ending_balance"):
+            closing_balance = _number(fields.get(field))
+            if closing_balance is not None:
+                currency = str(fields.get("currency") or "").strip().upper()
+                break
+    balance_status = (
+        "INSUFFICIENT_DATA"
+        if closing_balance is None or currency != "USD"
+        else "PASS"
+        if closing_balance >= minimum_balance
+        else "FAIL"
+    )
+    return {
+        "status": balance_status,
+        "minimumBalanceUsd": minimum_balance,
+        "balanceStatus": balance_status,
+        "reason": (
+            f"Configured minimum balance: "
+            f"{'USD ' + format(closing_balance, ',.2f') if closing_balance is not None and currency == 'USD' else 'unavailable'}; "
+            f"minimum USD {minimum_balance:,.2f}; balance status {balance_status}."
+        ),
+    }
 
 
 def _date(value: Any) -> date | None:
@@ -214,19 +325,33 @@ def evaluate_automated_document_verification(
 ) -> dict[str, Any]:
     fields = document.get("extractedFields")
     fields = fields if isinstance(fields, dict) else {}
-    document_type = _normalize_document_type(
-        document.get("requirementCode")
-        or requirement.get("code")
-        or requirement.get("name")
+    requirement_code = _normalize_document_type(
+        document.get("requirementCode") or requirement.get("code")
+    )
+    configured_type = _normalize_document_type(requirement.get("documentType"))
+    document_type = (
+        requirement_code
+        if requirement_code in _REQUIRED_FIELDS
+        or requirement_code in _DOCUMENT_TYPE_ALIASES
+        else configured_type
+        or requirement_code
+        or _normalize_document_type(requirement.get("name"))
     )
     if "photo" in document_type or "photo" in str(requirement.get("name") or "").casefold():
         document_type = "photo"
     detected_document_type = _normalize_document_type(
         document.get("detectedDocumentType")
     )
-    if document_type == "national_id":
+    if document_type in {"passport", "national_id"}:
         field_aliases = {
-            "fullName": ("full_name", "name"),
+            "fullName": ("full_name", "applicantName", "applicant_name", "name"),
+            "passportNumber": (
+                "passport_number",
+                "passportNo",
+                "passport_no",
+                "documentNumber",
+                "document_number",
+            ),
             "nationalIdNumber": (
                 "national_id_number",
                 "nationalId",
@@ -268,6 +393,12 @@ def evaluate_automated_document_verification(
         required_fields = tuple(
             dict.fromkeys((*_REQUIRED_FIELDS["national_id"], *extra_fields))
         )
+    elif document_type == "other":
+        required_fields = (
+            tuple(str(value) for value in configured_fields if str(value).strip())
+            if isinstance(configured_fields, list)
+            else ()
+        )
     else:
         required_fields = (
             tuple(str(value) for value in configured_fields if str(value).strip())
@@ -282,6 +413,7 @@ def evaluate_automated_document_verification(
     mandatory_failures = 0
     review_checks = 0
     risk_score = 0
+    manual_review_pending = document_type == "other" and not required_fields
     technical_failure = str(document.get("ocrStatus") or "").upper() == "OCR_FAILED"
 
     def add_check(
@@ -452,7 +584,13 @@ def evaluate_automated_document_verification(
             "OCR completed for all reported pages.",
         )
 
-    if detected_document_type and document_type and detected_document_type != document_type:
+    if (
+        detected_document_type
+        and detected_document_type != "unknown"
+        and document_type
+        and detected_document_type != document_type
+        and document_type != "other"
+    ):
         add_check(
             "DOCUMENT_TYPE_MISMATCH",
             "Document type",
@@ -496,6 +634,19 @@ def evaluate_automated_document_verification(
             quality_result = "INSUFFICIENT_DATA"
             quality_reason = "Image quality or required visual evidence is insufficient."
         add_check("PHOTO_IMAGE_QUALITY", "Photo image quality", quality_result, quality_reason)
+    elif not required_fields and document_type == "other":
+        add_check(
+            "DOCUMENT_VALIDATION_NOT_APPLICABLE",
+            "Configured document field validation",
+            "NOT_APPLICABLE",
+            "No automated field-validation rules are configured for this document.",
+        )
+        add_check(
+            "DOCUMENT_AUTHENTICITY_MANUAL_REVIEW",
+            "Document authenticity",
+            "PENDING",
+            "Automated checks cannot establish this document's authenticity; staff review remains required.",
+        )
     elif not required_fields:
         add_check(
             "UNSUPPORTED_DOCUMENT_TYPE",
@@ -530,6 +681,15 @@ def evaluate_automated_document_verification(
                 fields_involved=(field,),
             )
 
+    confidence_reason = (
+        "OCR confidence meets the configured minimum; this measures text-reading confidence, not authenticity."
+        if confidence_valid and confidence >= _OCR_CONFIDENCE_MINIMUM
+        else "OCR confidence is below the configured minimum for reliable field comparison."
+        if confidence_valid
+        else "OCR confidence is missing."
+        if raw_confidence in (None, "")
+        else "OCR confidence is invalid and cannot be used for reliable field comparison."
+    )
     add_check(
         "OCR_CONFIDENCE",
         "OCR confidence",
@@ -538,19 +698,15 @@ def evaluate_automated_document_verification(
         else "NEEDS_REVIEW"
         if confidence_valid
         else "INSUFFICIENT_DATA",
-        (
-            "OCR confidence meets the configured minimum; this measures text-reading confidence, not authenticity."
-            if confidence_valid and confidence >= _OCR_CONFIDENCE_MINIMUM
-            else "OCR confidence is missing, invalid, or too low for reliable field comparison."
-        ),
+        confidence_reason,
     )
 
     if document_type == "passport":
         for label, document_field, applicant_field, normalize in (
             ("Passport number", "passportNumber", "passportNumber", _normalized_identity),
-            ("Applicant name", "fullName", "fullName", _normalized_identity),
+            ("Applicant name", "fullName", "fullName", _normalized_person_name),
             ("Date of birth", "dateOfBirth", "dateOfBirth", _date),
-            ("Nationality", "nationality", "nationality", _normalized_identity),
+            ("Nationality", "nationality", "nationality", _normalized_nationality),
         ):
             extracted = fields.get(document_field)
             submitted = applicant.get(applicant_field)
@@ -801,10 +957,31 @@ def evaluate_automated_document_verification(
                 ),
             )
         if isinstance(bank_statement_analysis, dict):
+            configured_assessment = evaluate_document_configuration(
+                requirement, fields, bank_statement_analysis
+            )
             financial_status = str(
                 bank_statement_analysis.get("financialRequirementStatus") or ""
             ).upper()
-            if financial_status == "PASS":
+            if configured_assessment:
+                configured_status = configured_assessment["status"]
+                add_check(
+                    "BANK_FINANCIAL_REQUIREMENT",
+                    "Configured financial requirements",
+                    {
+                        "PASS": "PASSED",
+                        "FAIL": "FAILED",
+                        "INSUFFICIENT_DATA": "INSUFFICIENT_DATA",
+                    }[configured_status],
+                    configured_assessment["reason"],
+                    fields_involved=(
+                        "statementStartDate",
+                        "statementEndDate",
+                        "monthlyClosingBalances",
+                    ),
+                    mandatory=configured_status == "FAIL",
+                )
+            elif financial_status == "PASS":
                 add_check(
                     "BANK_FINANCIAL_REQUIREMENT",
                     "Configured financial requirements",
@@ -843,6 +1020,15 @@ def evaluate_automated_document_verification(
                     fields_involved=("monthlyClosingBalances",),
                 )
             review_flags = bank_statement_analysis.get("reviewFlags") or []
+            if configured_assessment:
+                review_flags = [
+                    item
+                    for item in review_flags
+                    if not (
+                        isinstance(item, dict)
+                        and item.get("code") == "PERIOD_END_BALANCE_BELOW_REQUIRED"
+                    )
+                ]
             if review_flags:
                 reasons = list(
                     dict.fromkeys(
@@ -866,6 +1052,24 @@ def evaluate_automated_document_verification(
                 "INSUFFICIENT_DATA",
                 "Three complete months of usable balance evidence are not available.",
                 fields_involved=("monthlyClosingBalances",),
+            )
+    if document_type == "fixed_deposit":
+        configured_assessment = evaluate_document_configuration(
+            requirement, fields
+        )
+        if configured_assessment:
+            configured_status = configured_assessment["status"]
+            add_check(
+                "FIXED_DEPOSIT_MINIMUM_AMOUNT",
+                "Configured fixed-deposit minimum",
+                {
+                    "PASS": "PASSED",
+                    "FAIL": "FAILED",
+                    "INSUFFICIENT_DATA": "INSUFFICIENT_DATA",
+                }[configured_status],
+                configured_assessment["reason"],
+                fields_involved=("depositAmount", "currency"),
+                mandatory=configured_status == "FAIL",
             )
     if duplicate_reference:
         add_check(
@@ -893,18 +1097,35 @@ def evaluate_automated_document_verification(
         status = "NEEDS_REVIEW"
     elif any(check["status"] == "INSUFFICIENT_DATA" for check in checks):
         status = "INSUFFICIENT_DATA"
+    elif manual_review_pending:
+        status = "PENDING"
     else:
         status = "VERIFIED"
     risk_score = min(100, risk_score + (60 * mandatory_failures))
-    risk_level = (
-        "UNAVAILABLE"
-        if status == "INSUFFICIENT_DATA" and not risk_score
-        else "HIGH"
-        if risk_score >= 60
-        else "MEDIUM"
-        if risk_score >= 25
-        else "LOW"
-    )
+    if document_type == "bank_statement":
+        risk_level = (
+            "UNAVAILABLE"
+            if status == "INSUFFICIENT_DATA" and not risk_score
+            else "HIGH"
+            if risk_score >= 60
+            else "MEDIUM"
+            if risk_score >= 25
+            else "LOW"
+        )
+    else:
+        risk_inputs_missing = any(
+            check["status"] in {"INSUFFICIENT_DATA", "NOT_APPLICABLE", "PENDING"}
+            for check in checks
+        )
+        risk_level = (
+            "UNAVAILABLE"
+            if risk_inputs_missing
+            else "HIGH"
+            if risk_score >= 60
+            else "MEDIUM"
+            if risk_score >= 25
+            else "LOW"
+        )
     reasons = [
         check["reason"]
         for check in checks

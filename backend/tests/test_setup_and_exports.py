@@ -25,7 +25,11 @@ def setup_client(monkeypatch,host='127.0.0.1'):
     app=FastAPI();db=DB();app.include_router(first_run.router,prefix='/api/setup');app.dependency_overrides[get_mongo_database]=lambda:db
     @app.exception_handler(APIError)
     async def handle(request,exc):return JSONResponse(status_code=exc.status_code,content={'message':exc.message})
-    return TestClient(app,base_url=f'http://{host}',client=('127.0.0.1',12345)),db
+    @app.middleware("http")
+    async def set_loopback_client(request,call_next):
+        request.scope["client"]=("127.0.0.1",12345)
+        return await call_next(request)
+    return TestClient(app,base_url=f'http://{host}'),db
 
 def test_first_admin_setup_once_and_password_hash(monkeypatch):
     client,db=setup_client(monkeypatch)

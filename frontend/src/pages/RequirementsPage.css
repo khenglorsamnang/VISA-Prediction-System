@@ -390,6 +390,17 @@
   box-shadow: 0 4px 14px rgba(23, 35, 60, 0.025);
 }
 
+.vreq-requirement-editor > fieldset {
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+
+.vreq-requirement-editor > [hidden] {
+  display: none !important;
+}
+
 .vreq-requirement-number {
   display: grid;
   width: 34px;
@@ -400,6 +411,42 @@
   background: #edf2ff;
   font-size: 11px;
   font-weight: 800;
+}
+
+.vreq-requirement-collapsed {
+  display: flex;
+  min-width: 0;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--vreq-navy);
+  font: inherit;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+
+.vreq-requirement-collapsed span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vreq-requirement-collapsed-name {
+  min-width: 0;
+  flex: 1;
+}
+
+.vreq-requirement-collapsed-section {
+  max-width: 42%;
+  margin: 0 12px;
+  color: var(--vreq-muted);
+  font-size: 11px;
+  font-weight: 550;
+  text-align: right;
 }
 
 .vreq-requirement-fields {
@@ -1215,7 +1262,14 @@
   grid-template-columns: minmax(0, 1fr) minmax(90px, 130px) auto;
   align-items: end;
 }
-.vreq-requirement-fields-simple .vreq-remove-requirement { margin-bottom: 3px; }
+.vreq-requirement-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  margin-bottom: 3px;
+}
+.vreq-requirement-card-actions .vreq-remove-requirement { margin-left: 0; }
 .vreq-requirement-details {
   grid-column: 2;
   display: grid;
@@ -1269,6 +1323,123 @@
   }
   .vreq-requirement-details {
     grid-column: 1 / -1;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Requirement editor polish: keep the hierarchy compact and easy to scan. */
+.vreq-requirement-list {
+  gap: 14px;
+}
+
+.vreq-requirement-editor {
+  border-color: #dfe6f1;
+  padding: 18px 18px 16px;
+  background: linear-gradient(180deg, #ffffff 0%, #fbfcff 100%);
+  box-shadow: 0 8px 22px rgba(23, 35, 60, 0.045);
+}
+
+.vreq-requirement-number {
+  border: 1px solid #d6e0ff;
+  background: linear-gradient(145deg, #eef3ff, #e5edff);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+}
+
+.vreq-requirement-fields.vreq-requirement-fields-simple {
+  gap: 16px;
+}
+
+.vreq-requirement-fields-simple .vreq-field > span,
+.vreq-requirement-details .vreq-field > span {
+  color: #40506b;
+  font-size: 11px;
+  font-weight: 750;
+}
+
+.vreq-requirement-fields-simple .vreq-field:nth-child(2) .vreq-input-icon input {
+  font-weight: 750;
+  text-align: right;
+}
+
+.vreq-requirement-details {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 3px;
+  padding-top: 16px;
+  border-top-color: #e8edf5;
+}
+
+.vreq-requirement-details .vreq-field:last-child {
+  grid-column: auto;
+}
+
+.vreq-transaction-review-thresholds {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 12px;
+  border: 1px solid #e8edf5;
+  border-radius: 12px;
+  padding: 14px;
+  background: #fbfcff;
+}
+
+.vreq-transaction-review-thresholds h4 {
+  margin: 0;
+  color: var(--vreq-ink);
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.vreq-transaction-review-thresholds p {
+  margin: 5px 0 0;
+  color: #64728a;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.vreq-transaction-review-threshold-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.vreq-requirement-details .vreq-field > input,
+.vreq-requirement-details .vreq-field > select {
+  background: #ffffff;
+}
+
+.vreq-point-summary {
+  display: flex;
+  justify-content: space-between;
+  width: min(100%, 430px);
+  margin-top: 18px;
+  border-color: #d7e1fb;
+  padding: 9px 12px;
+  background: linear-gradient(90deg, #f7f9ff, #eef3ff);
+}
+
+@media (max-width: 700px) {
+  .vreq-requirement-editor {
+    padding: 14px 12px 13px;
+  }
+
+  .vreq-requirement-fields.vreq-requirement-fields-simple {
+    gap: 9px;
+  }
+
+  .vreq-requirement-details {
+    gap: 10px;
+    padding-top: 13px;
+  }
+
+  .vreq-transaction-review-threshold-fields {
+    grid-template-columns: 1fr;
+  }
+
+  .vreq-point-summary {
+    width: 100%;
+    align-items: center;
+    gap: 6px;
+    font-size: 10px;
   }
 }

@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import pytest
 
 from backend.app.services.automated_document_verification import (
+    evaluate_document_configuration,
     evaluate_automated_document_verification,
 )
 
@@ -37,6 +38,145 @@ def _applicant() -> dict:
         "dateOfBirth": "1990-04-03",
         "nationality": "Cambodian",
     }
+
+
+def _check(result: dict, code: str) -> dict:
+    return next(check for check in result["checks"] if check["code"] == code)
+
+
+def test_passport_name_alias_and_name_order_match_the_applicant():
+    document = _passport(full_name="")
+    document["extractedFields"]["full_name"] = "EXAMPLE JANE ALICE"
+    applicant = _applicant()
+    applicant["fullName"] = "Jane Alice Example"
+
+    result = evaluate_automated_document_verification(
+        document, applicant, {}, now=_NOW
+    )
+
+    assert _check(result, "MATCH_FULLNAME")["status"] == "PASSED"
+
+
+def test_passport_matching_uses_available_aliases_and_nationality_aliases():
+    document = _passport(passport_number="")
+    document["extractedFields"] = {
+        "passport_number": "K1234567",
+        "full_name": "Ada Example",
+        "date_of_birth": "1990-04-03",
+        "expiry_date": "2030-04-03",
+        "nationality": "KHM",
+    }
+
+    result = evaluate_automated_document_verification(
+        document,
+        {**_applicant(), "nationality": "Cambodia"},
+        {},
+        now=_NOW,
+    )
+
+    assert _check(result, "MATCH_PASSPORTNUMBER")["status"] == "PASSED"
+    assert _check(result, "MATCH_FULLNAME")["status"] == "PASSED"
+    assert _check(result, "MATCH_DATEOFBIRTH")["status"] == "PASSED"
+    assert _check(result, "MATCH_NATIONALITY")["status"] == "PASSED"
+
+
+def test_passport_comparisons_use_only_the_current_applicant_profile():
+    document = _passport()
+    first_applicant = _applicant()
+    second_applicant = {
+        "passportNumber": "B7654321",
+        "fullName": "Bea Example",
+        "dateOfBirth": "1988-12-30",
+        "nationality": "Canada",
+    }
+
+    first_result = evaluate_automated_document_verification(
+        document, first_applicant, {}, now=_NOW
+    )
+    second_result = evaluate_automated_document_verification(
+        document, second_applicant, {}, now=_NOW
+    )
+
+    for code in (
+        "MATCH_PASSPORTNUMBER",
+        "MATCH_FULLNAME",
+        "MATCH_DATEOFBIRTH",
+        "MATCH_NATIONALITY",
+    ):
+        assert _check(first_result, code)["status"] == "PASSED"
+        assert _check(second_result, code)["status"] == "NEEDS_REVIEW"
+
+
+def test_missing_applicant_values_make_only_their_passport_comparisons_insufficient():
+    applicant = _applicant()
+    applicant.pop("passportNumber")
+    applicant.pop("nationality")
+
+    result = evaluate_automated_document_verification(
+        _passport(), applicant, {}, now=_NOW
+    )
+
+    assert _check(result, "MATCH_PASSPORTNUMBER")["status"] == "INSUFFICIENT_DATA"
+    assert _check(result, "MATCH_NATIONALITY")["status"] == "INSUFFICIENT_DATA"
+    assert _check(result, "MATCH_FULLNAME")["status"] == "PASSED"
+    assert _check(result, "MATCH_DATEOFBIRTH")["status"] == "PASSED"
+
+
+def test_passport_name_mismatch_requires_review():
+    result = evaluate_automated_document_verification(
+        _passport(full_name="Example Jane"),
+        {**_applicant(), "fullName": "Different Person"},
+        {},
+        now=_NOW,
+    )
+
+    assert _check(result, "MATCH_FULLNAME")["status"] == "NEEDS_REVIEW"
+
+
+def test_passport_trailing_name_character_is_not_removed_to_force_a_match():
+    result = evaluate_automated_document_verification(
+        _passport(full_name="KONG RATHASK"),
+        {**_applicant(), "fullName": "KONG RATHA"},
+        {},
+        now=_NOW,
+    )
+
+    assert _check(result, "MATCH_FULLNAME")["status"] == "NEEDS_REVIEW"
+
+
+def test_invalid_ocr_confidence_is_distinguished_from_missing_and_low_confidence():
+    document = _passport()
+    document["ocrConfidence"] = "not-a-number"
+
+    result = evaluate_automated_document_verification(
+        document, _applicant(), {}, now=_NOW
+    )
+
+    assert _check(result, "OCR_CONFIDENCE")["status"] == "INSUFFICIENT_DATA"
+    assert "invalid" in _check(result, "OCR_CONFIDENCE")["reason"].lower()
+
+
+def test_low_ocr_confidence_remains_needs_review_without_changing_threshold():
+    document = _passport()
+    document["ocrConfidence"] = 0.463
+
+    result = evaluate_automated_document_verification(
+        document, _applicant(), {}, now=_NOW
+    )
+
+    assert _check(result, "OCR_CONFIDENCE")["status"] == "NEEDS_REVIEW"
+    assert "below" in _check(result, "OCR_CONFIDENCE")["reason"].lower()
+
+
+def test_ocr_confidence_at_configured_minimum_passes_the_confidence_check():
+    document = _passport()
+    document["ocrConfidence"] = 0.5
+
+    result = evaluate_automated_document_verification(
+        document, _applicant(), {}, now=_NOW
+    )
+
+    assert _check(result, "OCR_CONFIDENCE")["status"] == "PASSED"
 
 
 def _bank_statement(
@@ -93,6 +233,226 @@ def _national_id(**field_overrides) -> dict:
         "ocrConfidence": 0.783,
         "extractedFields": fields,
     }
+
+
+def _configured_bank_analysis(closing_balance: float = 4000) -> dict:
+    return {
+        "financialRequirementStatus": "BELOW_MINIMUM",
+        "statementPeriod": {
+            "startDate": "2026-01-01",
+            "endDate": "2026-03-31",
+            "completeThreeMonths": True,
+        },
+        "monthlyBalanceChecks": [
+            {
+                "month": "2026-03",
+                "closingBalance": closing_balance,
+                "currency": "USD",
+                "status": "AVAILABLE",
+            }
+        ],
+        "minimumBalanceAssessment": {
+            "balance": closing_balance,
+            "currency": "USD",
+            "minimum": 4000,
+        },
+    }
+
+
+def test_bank_statement_configuration_is_visa_specific_not_global_threshold():
+    analysis = _configured_bank_analysis(1500)
+    hong_kong = evaluate_document_configuration(
+        {
+            "documentType": "BANK_STATEMENT",
+            "documentConfiguration": {
+                "minimumStatementPeriodMonths": 1,
+                "minimumBalanceUsd": 1000,
+            },
+        },
+        {},
+        analysis,
+    )
+    japan = evaluate_document_configuration(
+        {
+            "documentType": "BANK_STATEMENT",
+            "documentConfiguration": {
+                "minimumStatementPeriodMonths": 3,
+                "minimumBalanceUsd": 4000,
+            },
+        },
+        {},
+        analysis,
+    )
+
+    assert hong_kong["status"] == "PASS"
+    assert japan["status"] == "FAIL"
+
+
+def test_short_statement_passes_legacy_configuration_using_balance_only():
+    analysis = _configured_bank_analysis(1500)
+    analysis["statementPeriod"].update(
+        {
+            "startDate": "2026-07-01",
+            "endDate": "2026-07-15",
+            "completeThreeMonths": False,
+            "status": "INSUFFICIENT_DATA",
+        }
+    )
+    result = evaluate_document_configuration(
+        {
+            "documentType": "BANK_STATEMENT",
+            "documentConfiguration": {
+                "minimumStatementPeriodMonths": 120,
+                "minimumBalanceUsd": 1000,
+            },
+        },
+        {},
+        analysis,
+    )
+
+    assert result["status"] == "PASS"
+    assert result["balanceStatus"] == "PASS"
+    assert "minimumStatementPeriodMonths" not in result
+    assert "periodStatus" not in result
+
+
+def test_short_statement_can_still_fail_its_configured_balance_threshold():
+    analysis = _configured_bank_analysis(1500)
+    analysis["statementPeriod"].update(
+        {
+            "startDate": "2026-07-01",
+            "endDate": "2026-07-15",
+            "completeThreeMonths": False,
+            "status": "INSUFFICIENT_DATA",
+        }
+    )
+    result = evaluate_document_configuration(
+        {
+            "documentType": "BANK_STATEMENT",
+            "documentConfiguration": {
+                "minimumStatementPeriodMonths": "legacy-invalid",
+                "minimumBalanceUsd": 2000,
+            },
+        },
+        {},
+        analysis,
+    )
+
+    assert result["status"] == "FAIL"
+    assert result["balanceStatus"] == "FAIL"
+
+
+def test_extracted_ending_balance_is_checked_without_a_period_requirement():
+    result = evaluate_document_configuration(
+        {
+            "documentType": "BANK_STATEMENT",
+            "documentConfiguration": {
+                "minimumStatementPeriodMonths": 120,
+                "minimumBalanceUsd": 1000,
+            },
+        },
+        {
+            "statementStartDate": "2026-08-01",
+            "statementEndDate": "2026-08-27",
+            "closingBalance": 21125.60,
+            "currency": "USD",
+        },
+        {},
+    )
+
+    assert result["status"] == "PASS"
+    assert result["balanceStatus"] == "PASS"
+    assert "periodStatus" not in result
+    assert "USD 21,125.60" in result["reason"]
+
+
+def test_document_verifier_uses_saved_bank_thresholds_instead_of_global_minimum():
+    analysis = _configured_bank_analysis(1500)
+    result = evaluate_automated_document_verification(
+        _bank_statement("1500.00"),
+        _applicant(),
+        {
+            "documentType": "BANK_STATEMENT",
+            "documentConfiguration": {
+                "minimumStatementPeriodMonths": 1,
+                "minimumBalanceUsd": 1000,
+            },
+        },
+        bank_statement_analysis=analysis,
+        now=_NOW,
+    )
+
+    financial_check = next(
+        check
+        for check in result["checks"]
+        if check["code"] == "BANK_FINANCIAL_REQUIREMENT"
+    )
+    assert financial_check["status"] == "PASSED"
+
+
+def test_document_verifier_does_not_reject_short_statement_when_score_needs_review():
+    analysis = _configured_bank_analysis(1500)
+    analysis["statementPeriod"].update(
+        {
+            "startDate": "2026-07-01",
+            "endDate": "2026-07-31",
+            "completeThreeMonths": False,
+            "status": "INSUFFICIENT_DATA",
+        }
+    )
+    analysis["financialRequirementStatus"] = "INSUFFICIENT_DATA"
+    analysis["bankStatementScore"] = {
+        "available": False,
+        "assessment": "INSUFFICIENT_DATA",
+        "points": None,
+        "maximum": 45,
+        "components": {
+            name: {"points": None, "maximum": maximum}
+            for name, maximum in (
+                ("ending_balance", 22.5),
+                ("starting_balance", 6.75),
+                ("transaction_history", 9),
+                ("transaction_period", 6.75),
+            )
+        },
+    }
+    result = evaluate_automated_document_verification(
+        _bank_statement("1500.00"),
+        _applicant(),
+        {
+            "documentType": "BANK_STATEMENT",
+            "documentConfiguration": {
+                "minimumStatementPeriodMonths": 120,
+                "minimumBalanceUsd": 1000,
+            },
+        },
+        bank_statement_analysis=analysis,
+        now=_NOW,
+    )
+
+    financial_check = next(
+        check
+        for check in result["checks"]
+        if check["code"] == "BANK_FINANCIAL_REQUIREMENT"
+    )
+    assert financial_check["status"] == "PASSED"
+    assert "Configured minimum statement period" not in financial_check["reason"]
+    assert analysis["bankStatementScore"]["available"] is False
+    assert analysis["bankStatementScore"]["points"] is None
+
+
+def test_fixed_deposit_minimum_uses_extracted_usd_amount():
+    requirement = {
+        "documentType": "FIXED_DEPOSIT",
+        "documentConfiguration": {"minimumDepositAmountUsd": 4000},
+    }
+
+    assert evaluate_document_configuration(
+        requirement, {"depositAmount": "4000", "currency": "USD"}
+    )["status"] == "PASS"
+    assert evaluate_document_configuration(
+        requirement, {"depositAmount": "3999", "currency": "USD"}
+    )["status"] == "FAIL"
 
 
 def test_complete_passport_that_matches_applicant_is_verified_not_authenticity_certified():
@@ -469,3 +829,59 @@ def test_partial_ocr_and_unsupported_types_cannot_be_verified():
 
     assert partial["status"] == "INSUFFICIENT_DATA"
     assert unknown["status"] == "INSUFFICIENT_DATA"
+
+
+def test_other_document_without_validation_rules_remains_pending_not_failed():
+    result = evaluate_automated_document_verification(
+        {
+            "requirementCode": "other_supporting_document",
+            "ocrStatus": "OCR_COMPLETED",
+            "ocrConfidence": 0.99,
+            "detectedDocumentType": "unknown",
+            "extractedFields": {},
+        },
+        {},
+        {
+            "code": "other_supporting_documents",
+            "documentType": "OTHER_SUPPORTING_DOCUMENTS",
+            "requiredFields": [],
+        },
+        now=_NOW,
+    )
+
+    rules_check = _check(result, "DOCUMENT_VALIDATION_NOT_APPLICABLE")
+    assert rules_check["status"] == "NOT_APPLICABLE"
+    assert result["status"] == "PENDING"
+    assert result["riskLevel"] == "UNAVAILABLE"
+    assert result["riskScore"] is None
+    assert not any(
+        check["code"] == "DOCUMENT_TYPE_MISMATCH"
+        for check in result["checks"]
+    )
+
+
+def test_specific_requirement_code_drives_validation_under_generic_category():
+    result = evaluate_automated_document_verification(
+        {
+            "requirementCode": "marriage_certificate",
+            "ocrStatus": "OCR_COMPLETED",
+            "ocrConfidence": 0.99,
+            "extractedFields": {
+                "spouse1Name": "Ada Example",
+                "spouse2Name": "Bea Example",
+                "marriageDate": "2020-03-01",
+            },
+        },
+        {},
+        {
+            "code": "marriage_certificate",
+            "documentType": "OTHER_SUPPORTING_DOCUMENTS",
+        },
+        now=_NOW,
+    )
+
+    assert {
+        "FIELD_SPOUSE1NAME",
+        "FIELD_SPOUSE2NAME",
+        "FIELD_MARRIAGEDATE",
+    }.issubset({check["code"] for check in result["checks"]})

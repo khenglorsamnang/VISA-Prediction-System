@@ -20,6 +20,7 @@ from backend.app.api import (
     documents as documents_api,
     document_workflow as document_workflow_api,
     ml as ml_api,
+    verification as verification_api,
     verification_reports as verification_reports_api,
 )
 from backend.app.services.bank_statement_scoring import calculate_bank_statement_score
@@ -89,6 +90,15 @@ def test_ocr_job_parser_rejects_response_without_a_job_id() -> None:
 )
 def test_document_type_normalizes_national_id_aliases(requirement):
     assert documents_api._document_type(requirement) == "national_id"
+
+
+def test_document_type_uses_specific_code_for_generic_supporting_category():
+    assert documents_api._document_type(
+        {
+            "documentType": "OTHER_SUPPORTING_DOCUMENTS",
+            "code": "marriage_certificate",
+        }
+    ) == "marriage_certificate"
 
 
 def test_partial_ocr_pages_are_preserved_but_never_count_as_completed() -> None:
@@ -198,9 +208,32 @@ class FakeCollection:
                 return False
         return True
 
-    async def find_one(self, query: dict[str, Any]) -> dict[str, Any] | None:
+    async def find_one(
+        self, query: dict[str, Any], projection: dict[str, Any] | None = None
+    ) -> dict[str, Any] | None:
         for document in self.documents:
             if self._matches(document, query):
+                if projection is not None:
+                    result: dict[str, Any] = {}
+                    for path, include in projection.items():
+                        if not include:
+                            continue
+                        value: Any = document
+                        for part in path.split("."):
+                            if not isinstance(value, dict) or part not in value:
+                                value = None
+                                break
+                            value = value[part]
+                        if value is None:
+                            continue
+                        target = result
+                        parts = path.split(".")
+                        for part in parts[:-1]:
+                            target = target.setdefault(part, {})
+                        target[parts[-1]] = value
+                    if projection.get("_id", 1) and "_id" in document:
+                        result["_id"] = document["_id"]
+                    return result
                 return document.copy()
         return None
 
@@ -369,6 +402,43 @@ def test_bank_statement_check_is_saved_when_ocr_job_completes(
     assert processed["automatedVerification"]["documentScore"] < 100
 
 
+def test_passport_upload_does_not_start_ocr_or_persist_extracted_fields(
+    monkeypatch,
+    temporary_model_dir: Path,
+) -> None:
+    def unexpected_ocr_client(**_kwargs):
+        pytest.fail("Passport evidence must not start OCR")
+
+    monkeypatch.setattr(documents_api, "_PRIVATE_DIR", temporary_model_dir)
+    monkeypatch.setattr(
+        documents_api.httpx,
+        "AsyncClient",
+        unexpected_ocr_client,
+    )
+    stored_path = temporary_model_dir / "passport.jpg"
+    stored_path.write_bytes(b"synthetic passport image")
+    document = {
+        "_id": "passport-document",
+        "storagePath": str(stored_path),
+        "fileName": "passport.jpg",
+        "requirementCode": "passport",
+        "applicationId": "application-1",
+        "requirementId": "passport-requirement",
+        "customerId": "customer-1",
+    }
+    database = FakeDatabase()
+    database["documents"].documents.append(document.copy())
+
+    asyncio.run(documents_api._process_document_ocr(document, database, 1))
+
+    persisted = database["documents"].documents[0]
+    assert persisted["status"] == "UPLOADED"
+    assert persisted["ocrStatus"] == "NOT_REQUIRED"
+    assert persisted["ocrPagesProcessed"] == 0
+    assert "extractedFields" not in persisted
+    assert "automatedVerification" not in persisted
+
+
 def test_partial_bank_statement_pages_are_stored_without_a_final_score(
     monkeypatch,
     temporary_model_dir: Path,
@@ -480,7 +550,7 @@ def test_partial_bank_statement_pages_are_stored_without_a_final_score(
     assert processed["bankStatementMissingFields"] == []
 
 
-def test_ocr_service_timeout_is_persisted_as_a_technical_failure(
+def test_ordinary_document_does_not_start_ocr_that_could_timeout(
     monkeypatch,
     temporary_model_dir: Path,
 ) -> None:
@@ -515,10 +585,9 @@ def test_ocr_service_timeout_is_persisted_as_a_technical_failure(
     asyncio.run(documents_api._process_document_ocr(document, database, 1))
 
     processed = database["documents"].documents[0]
-    assert processed["ocrStatus"] == "OCR_FAILED"
-    assert processed["status"] == "FAILED"
-    assert processed["automatedVerificationStatus"] == "FAILED"
-    assert "timed out" in processed["ocrError"]
+    assert processed["ocrStatus"] == "NOT_REQUIRED"
+    assert processed["status"] == "UPLOADED"
+    assert "ocrError" not in processed
     assert "ocrLeaseOwner" not in processed
 
 
@@ -846,6 +915,7 @@ def test_visa_type_and_requirements_save_together_or_roll_back(
             {
                 "name": "Applicant Photo",
                 "code": "applicant_photo",
+                "category": "personal",
                 "required": True,
                 "acceptedFormats": ["jpg", "jpeg", "png"],
                 "maxFileSize": 5_000_000,
@@ -856,12 +926,40 @@ def test_visa_type_and_requirements_save_together_or_roll_back(
             {
                 "name": "Travel Itinerary",
                 "code": "travel_itinerary",
+                "category": "other",
                 "required": False,
                 "acceptedFormats": ["pdf", "jpg", "jpeg", "png"],
                 "maxFileSize": 10_000_000,
                 "status": "INACTIVE",
                 "weight": 10,
                 "displayOrder": 1,
+            },
+            {
+                "name": "Employment Certificate",
+                "code": "employment_certificate",
+                "documentType": "EMPLOYMENT_CERTIFICATE",
+                "category": "employment",
+                "employmentSubcategory": "employee",
+                "required": True,
+                "acceptedFormats": ["pdf"],
+                "maxFileSize": 10_000_000,
+                "status": "ACTIVE",
+                "weight": 0,
+                "displayOrder": 2,
+            },
+            {
+                "name": "Bank Statement",
+                "code": "bank_statement",
+                "documentType": "BANK_STATEMENT",
+                "category": "personal",
+                "documentConfiguration": {"minimumBalanceUsd": 1},
+                "maxFiles": 2,
+                "required": True,
+                "acceptedFormats": ["pdf"],
+                "maxFileSize": 10_000_000,
+                "status": "ACTIVE",
+                "weight": 0,
+                "displayOrder": 3,
             },
         ],
     }
@@ -874,6 +972,8 @@ def test_visa_type_and_requirements_save_together_or_roll_back(
         "requirements": [
             {**payload["requirements"][0], "acceptedFormats": ["pdf", "jpg", "jpeg", "png"]},
             payload["requirements"][1],
+            payload["requirements"][2],
+            payload["requirements"][3],
         ],
     }
     rejected = client.post(
@@ -913,13 +1013,179 @@ def test_visa_type_and_requirements_save_together_or_roll_back(
     )
     assert saved.status_code == 201
     saved_requirements = saved.json()["requirements"]
-    assert len(saved_requirements) == 2
+    assert len(saved_requirements) == 4
     assert set(saved_requirements[0]["acceptedFormats"]) == {"jpg", "jpeg", "png"}
     assert saved_requirements[0]["weight"] == 100
+    assert saved_requirements[0]["category"] == "personal"
     assert set(saved_requirements[1]["acceptedFormats"]) == {"pdf", "jpg", "jpeg", "png"}
     assert saved_requirements[1]["required"] is False
     assert saved_requirements[1]["maxFileSize"] == 10_000_000
     assert saved_requirements[1]["status"] == "INACTIVE"
+    assert saved_requirements[1]["category"] == "other"
+    assert saved_requirements[2]["category"] == "employment"
+    assert saved_requirements[2]["employmentSubcategory"] == "employee"
+    assert saved_requirements[3]["maxFiles"] == 2
+    saved_visa_id = saved.json()["visaType"]["_id"]
+    configured_requirements = client.get(
+        "/api/requirements",
+        params={
+            "visaTypeId": saved_visa_id,
+            "countryId": country["_id"],
+            "includeArchived": "true",
+        },
+        headers=headers,
+    )
+    assert configured_requirements.status_code == 200
+    assert [
+        (item["category"], item.get("employmentSubcategory"))
+        for item in configured_requirements.json()["requirements"]
+    ] == [
+        ("personal", None),
+        ("other", None),
+        ("employment", "employee"),
+        ("personal", None),
+    ]
+    other_country_requirements = client.get(
+        "/api/requirements",
+        params={"visaTypeId": saved_visa_id, "countryId": "other-country"},
+        headers=headers,
+    )
+    assert other_country_requirements.json()["requirements"] == []
+
+
+def test_duplicating_visa_type_copies_thresholds_to_independent_requirements(
+    entity_client: tuple[TestClient, FakeDatabase],
+    monkeypatch,
+) -> None:
+    client, database = entity_client
+    headers = _headers("ADMIN")
+    requirement_collection = database["visarequirements"]
+    monkeypatch.setattr(
+        requirement_collection,
+        "find",
+        lambda query: FakeCursor(
+            [
+                requirement
+                for requirement in requirement_collection.documents
+                if FakeCollection._matches(requirement, query)
+            ]
+        ),
+    )
+    country = client.post(
+        "/api/countries",
+        json={"name": "Japan", "isoCode": "JP", "nationality": "JPN"},
+        headers=headers,
+    ).json()["country"]
+    source_response = client.post(
+        "/api/visa-types/with-requirements",
+        headers=headers,
+        json={
+            "name": "Japan Tourist Visa",
+            "countryId": country["_id"],
+            "visaTypeCode": "VISA-JP-TOU-SIN-V90D-15D-S-KHM",
+            "category": "Tourist",
+            "requirements": [
+                {
+                    "name": "Bank Statement",
+                    "code": "bank_statement",
+                    "documentType": "BANK_STATEMENT",
+                    "documentConfiguration": {
+                        "minimumStatementPeriodMonths": 1,
+                        "minimumBalanceUsd": 1000,
+                        "moneyInThresholdUsd": 2000,
+                        "moneyOutThresholdUsd": 1000,
+                        "lowBalanceThresholdUsd": 500,
+                        "currency": "USD",
+                    },
+                    "required": True,
+                    "acceptedFormats": ["pdf"],
+                    "maxFileSize": 10_000_000,
+                    "status": "ACTIVE",
+                    "weight": 30,
+                    "displayOrder": 0,
+                }
+            ],
+        },
+    )
+    assert source_response.status_code == 201
+    source_visa = source_response.json()["visaType"]
+    source_requirement = source_response.json()["requirements"][0]
+    assert "minimumStatementPeriodMonths" not in source_requirement["documentConfiguration"]
+
+    duplicated = client.post(
+        f"/api/visa-types/{source_visa['_id']}/duplicate",
+        headers=headers,
+    )
+    assert duplicated.status_code == 201
+    duplicate_visa = duplicated.json()["visaType"]
+    assert duplicate_visa["visaTypeCode"] != source_visa["visaTypeCode"]
+    assert duplicate_visa["active"] is False
+    assert duplicate_visa["requirementsConfigurationVersion"] == 1
+
+    duplicate_requirements_response = client.get(
+        "/api/requirements",
+        params={"visaTypeId": duplicate_visa["_id"]},
+        headers=headers,
+    )
+    assert duplicate_requirements_response.status_code == 200
+    duplicate_requirement = duplicate_requirements_response.json()["requirements"][0]
+    assert duplicate_requirement["_id"] != source_requirement["_id"]
+    assert duplicate_requirement["visaTypeId"] == duplicate_visa["_id"]
+    assert duplicate_requirement["documentConfiguration"] == source_requirement[
+        "documentConfiguration"
+    ]
+
+    edited_configuration = {
+        "minimumStatementPeriodMonths": 1,
+        "minimumBalanceUsd": 1000,
+        "moneyInThresholdUsd": 3500,
+        "moneyOutThresholdUsd": 1750,
+        "lowBalanceThresholdUsd": 250,
+        "currency": "USD",
+    }
+    edit_payload = {
+        key: value
+        for key, value in duplicate_requirement.items()
+        if key not in {"_id", "visaTypeId", "visaTypeCode", "countryName"}
+    }
+    edit_payload["requirementId"] = duplicate_requirement["_id"]
+    edit_payload["documentConfiguration"] = edited_configuration
+    updated = client.put(
+        f"/api/visa-types/{duplicate_visa['_id']}/requirements",
+        headers=headers,
+        json={
+            **{
+                key: duplicate_visa[key]
+                for key in ("name", "countryId", "visaTypeCode", "category")
+            },
+            "requirements": [edit_payload],
+        },
+    )
+    assert updated.status_code == 200, updated.json()
+    assert updated.json()["requirements"][0]["documentConfiguration"] == (
+        {
+            key: value
+            for key, value in edited_configuration.items()
+            if key != "minimumStatementPeriodMonths"
+        }
+    )
+
+    source_reload = client.get(
+        "/api/requirements",
+        params={"visaTypeId": source_visa["_id"]},
+        headers=headers,
+    )
+    assert source_reload.json()["requirements"][0]["documentConfiguration"] == (
+        source_requirement["documentConfiguration"]
+    )
+    assert duplicate_visa["_id"] != source_visa["_id"]
+    assert any(
+        str(version["visaTypeId"]) == duplicate_visa["_id"]
+        and version["current"]["documentConfiguration"] == source_requirement[
+            "documentConfiguration"
+        ]
+        for version in database["requirementversions"].documents
+    )
 
 
 def test_requirement_versions_preserve_application_snapshot_until_admin_recalculation(
@@ -947,6 +1213,7 @@ def test_requirement_versions_preserve_application_snapshot_until_admin_recalcul
             "name": "Passport",
             "code": "passport",
             "weight": 50,
+            "category": "personal",
             "required": True,
             "acceptedFormats": ["pdf", "jpg", "jpeg", "png"],
         },
@@ -954,6 +1221,7 @@ def test_requirement_versions_preserve_application_snapshot_until_admin_recalcul
     assert created.status_code == 201
     requirement_id = created.json()["requirement"]["_id"]
     assert created.json()["requirement"]["configurationVersion"] == 1
+    assert created.json()["requirement"]["category"] == "personal"
 
     duplicate_name = client.post(
         "/api/requirements",
@@ -1004,10 +1272,11 @@ def test_requirement_versions_preserve_application_snapshot_until_admin_recalcul
     changed = client.put(
         f"/api/requirements/{requirement_id}",
         headers=headers,
-        json={"weight": 60},
+        json={"weight": 60, "category": "personal"},
     )
     assert changed.status_code == 200
     assert changed.json()["requirement"]["configurationVersion"] == 2
+    assert changed.json()["requirement"]["category"] == "personal"
     assert database["visaapplications"].documents[0]["requirementSnapshot"][0][
         "weight"
     ] == 50
@@ -1046,8 +1315,273 @@ def test_requirement_versions_preserve_application_snapshot_until_admin_recalcul
     assert audit["requirementSnapshot"][0]["weight"] == 60
 
 
+def test_verification_report_exposes_saved_bank_period_configuration(
+    entity_client: tuple[TestClient, FakeDatabase],
+) -> None:
+    client, database = entity_client
+    application_id = "saved-bank-period-application"
+    database["visatypes"].documents.append(
+        {"_id": "saved-bank-period-visa", "name": "Visitor", "active": True}
+    )
+    database["visaapplications"].documents.append(
+        {
+            "_id": application_id,
+            "visaTypeId": "saved-bank-period-visa",
+            "customerId": "saved-bank-period-customer",
+            "requirementSnapshot": [
+                {
+                    "requirementId": "saved-bank-period-requirement",
+                    "name": "Bank Statement",
+                    "code": "bank_statement",
+                    "documentType": "BANK_STATEMENT",
+                    "documentConfiguration": {
+                        "minimumStatementPeriodMonths": 1,
+                        "minimumBalanceUsd": 1000,
+                    },
+                    "configurationVersion": 3,
+                    "required": True,
+                    "weight": 20,
+                }
+            ],
+        }
+    )
+    database["customers"].documents.append(
+        {"_id": "saved-bank-period-customer", "fullName": "Snapshot Applicant"}
+    )
+
+    response = client.get(
+        f"/api/verification/results/{application_id}",
+        headers=_headers("STAFF"),
+    )
+
+    assert response.status_code == 200, response.text
+    requirement = response.json()["requirements"][0]
+    assert requirement["documentType"] == "BANK_STATEMENT"
+    assert requirement["documentConfiguration"] == {
+        "minimumStatementPeriodMonths": 1,
+        "minimumBalanceUsd": 1000,
+    }
+    assert requirement["configurationVersion"] == 3
+
+
+def test_verification_results_group_only_standard_bank_statement_files(
+    entity_client: tuple[TestClient, FakeDatabase],
+    monkeypatch,
+) -> None:
+    client, database = entity_client
+    application_id = "bank-statement-group-application"
+    requirement_snapshot = [
+        {
+            "requirementId": "bank-statement-requirement",
+            "name": "Bank Statement 3 Months",
+            "code": "bankStatement",
+            "documentType": "BANK_STATEMENT",
+            "required": True,
+            "weight": 45,
+        },
+        {
+            "requirementId": "fixed-deposit-requirement",
+            "name": "Bank 3 Month Fixed Deposit",
+            "code": "fixed_deposit",
+            "documentType": "FIXED_DEPOSIT",
+            "required": True,
+            "weight": 45,
+        },
+    ]
+    database["visatypes"].documents.append(
+        {"_id": "bank-group-visa", "name": "Visitor", "active": True}
+    )
+    database["visaapplications"].documents.append(
+        {
+            "_id": application_id,
+            "visaTypeId": "bank-group-visa",
+            "customerId": "bank-group-customer",
+            "requirementSnapshot": requirement_snapshot,
+        }
+    )
+    database["customers"].documents.append(
+        {"_id": "bank-group-customer", "fullName": "Ratha Kong"}
+    )
+
+    async def skip_document_refresh(*_args, **_kwargs) -> None:
+        return None
+
+    monkeypatch.setattr(
+        documents_api, "_persist_initial_bank_statement_analysis", skip_document_refresh
+    )
+    monkeypatch.setattr(
+        documents_api,
+        "_persist_bank_statement_requirement_validation",
+        skip_document_refresh,
+    )
+
+    shared_fields = {
+        "accountHolderName": "Ratha Kong",
+        "accountNumber": "123456789",
+        "bankName": "Example Bank",
+        "currency": "USD",
+        "statementStartDate": "2026-01-01",
+        "statementEndDate": "2026-03-31",
+        "openingBalance": 4000,
+        "closingBalance": 5000,
+        "transactionHistory": [
+            {
+                "date": "2026-03-01",
+                "description": "Salary payment",
+                "amount": 2000,
+                "type": "credit",
+                "balance": 5000,
+                "referenceNumber": "RATHA-TX-1",
+            }
+        ],
+    }
+    bank_files = [
+        (
+            "bank-file-1",
+            "Ratha Kong - Bank Statement 3 Months.pdf",
+            shared_fields,
+        ),
+        (
+            "bank-file-2",
+            "Kom Dalin - Bank Statement 3 Months.pdf",
+            shared_fields,
+        ),
+        (
+            "bank-file-3",
+            "Pin Pitou Sopheak Neath - Bank Statement This Month.pdf",
+            {
+                **shared_fields,
+                "accountHolderName": "Pin Pitou Sopheak Neath",
+                "accountNumber": "987654321",
+                "statementStartDate": "2026-03-01",
+                "transactionHistory": [
+                    {
+                        "date": "2026-03-15",
+                        "description": "Business payment",
+                        "amount": 1500,
+                        "type": "credit",
+                        "balance": 6000,
+                        "referenceNumber": "PIN-TX-1",
+                    }
+                ],
+            },
+        ),
+    ]
+    database["documents"].documents.extend(
+        [
+            {
+                "_id": document_id,
+                "applicationId": application_id,
+                "requirementId": "bank-statement-requirement",
+                "status": (
+                    "VERIFIED" if document_id == "bank-file-3" else "NEEDS_REVIEW"
+                ),
+                "fileName": file_name,
+                "ocrStatus": "OCR_COMPLETED",
+                "ocrTotalPages": 1,
+                "ocrPagesProcessed": 1,
+                "ocrProgressPercent": 100,
+                "ocrPageNumbers": [1],
+                "ocrText": f"Original OCR text for {file_name}",
+                "extractedFields": dict(fields),
+                "bankStatementAnalysis": {
+                    "manualReviewRequired": True,
+                    "transactionSourceReviews": [
+                        {
+                            "status": (
+                                "CONFIRMED"
+                                if document_id == "bank-file-3"
+                                else "UNVERIFIED"
+                            ),
+                            "reviewHistory": [
+                                {
+                                    "action": "mark_unverified",
+                                    "reviewer": (
+                                        "staff-3"
+                                        if document_id == "bank-file-3"
+                                        else "staff-1"
+                                    ),
+                                }
+                            ],
+                        }
+                    ],
+                },
+                "manualReviewHistory": [
+                    {
+                        "status": (
+                            "VERIFIED" if document_id == "bank-file-3" else "NEEDS_REVIEW"
+                        ),
+                        "reviewerId": (
+                            "staff-3" if document_id == "bank-file-3" else "staff-1"
+                        ),
+                    }
+                ],
+            }
+            for document_id, file_name, fields in bank_files
+        ]
+    )
+    database["documents"].documents.append(
+        {
+            "_id": "fixed-deposit-file",
+            "applicationId": application_id,
+            "requirementId": "fixed-deposit-requirement",
+            "status": "NEEDS_REVIEW",
+            "fileName": "Bank 3 Month Fixed Deposit.pdf",
+            "ocrStatus": "OCR_COMPLETED",
+            "ocrTotalPages": 1,
+            "ocrPagesProcessed": 1,
+            "ocrProgressPercent": 100,
+            "ocrPageNumbers": [1],
+            "extractedFields": dict(shared_fields),
+        }
+    )
+
+    response = client.get(
+        f"/api/verification/results/{application_id}",
+        headers=_headers("STAFF"),
+    )
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    groups = result["summary"]["bankStatementGroups"]
+    assert len(groups) == 1
+    assert groups[0]["requirementId"] == "bank-statement-requirement"
+    assert groups[0]["documentIds"] == ["bank-file-1", "bank-file-2", "bank-file-3"]
+    assert groups[0]["status"] == "NEEDS_REVIEW"
+    assert groups[0]["compatible"] is False
+    assert groups[0]["transactionCount"] == 3
+    assert groups[0]["computedBankScore"]["maximum"] == 45
+    assert groups[0]["computedBankScore"]["available"] is False
+    assert [item["fileName"] for item in result["documents"][:2]] == [
+        "Ratha Kong - Bank Statement 3 Months.pdf",
+        "Kom Dalin - Bank Statement 3 Months.pdf",
+    ]
+    assert result["documents"][2]["fileName"] == (
+        "Pin Pitou Sopheak Neath - Bank Statement This Month.pdf"
+    )
+    assert result["documents"][0]["ocrStatus"] == "OCR_COMPLETED"
+    assert result["documents"][0]["status"] == "NEEDS_REVIEW"
+    assert result["documents"][2]["status"] == "VERIFIED"
+    assert result["documents"][2]["extractedFields"]["accountHolderName"] == (
+        "Pin Pitou Sopheak Neath"
+    )
+    assert result["documents"][0]["extractedText"] == (
+        "Original OCR text for Ratha Kong - Bank Statement 3 Months.pdf"
+    )
+    assert result["documents"][0]["manualReviewHistory"][0]["reviewerId"] == "staff-1"
+    assert result["documents"][0]["bankStatementAnalysis"][
+        "transactionSourceReviews"
+    ][0]["reviewHistory"][0]["reviewer"] == "staff-1"
+    assert result["documents"][2]["bankStatementAnalysis"][
+        "transactionSourceReviews"
+    ][0]["status"] == "CONFIRMED"
+    assert result["documents"][2]["manualReviewHistory"][0]["reviewerId"] == "staff-3"
+
+
+@pytest.mark.parametrize("application_status", ["DRAFT", "SUBMITTED"])
 def test_application_list_shows_metrics_only_after_verification(
     entity_client: tuple[TestClient, FakeDatabase],
+    application_status: str,
 ) -> None:
     client, database = entity_client
     database["customers"].documents.append(
@@ -1066,7 +1600,7 @@ def test_application_list_shows_metrics_only_after_verification(
             "_id": "metrics-application",
             "customer": "metrics-customer",
             "visaTypeId": "metrics-visa",
-            "status": "DRAFT",
+            "status": application_status,
             "createdAt": datetime.now(timezone.utc),
             "requirementSnapshot": [
                 {
@@ -1078,6 +1612,7 @@ def test_application_list_shows_metrics_only_after_verification(
                 {
                     "requirementId": "bank",
                     "name": "Bank statement",
+                    "code": "bank_statement",
                     "required": True,
                     "weight": 60,
                 },
@@ -1137,7 +1672,17 @@ def test_application_list_shows_metrics_only_after_verification(
     updated_application = updated_response.json()["applications"][0]
     assert updated_application["hasVerificationResult"] is True
     assert updated_application["documentReadiness"] == 62.5
-    assert updated_application["verificationPercentage"] == 50
+    assert updated_application["verificationPercentage"] == 0
+    if application_status == "SUBMITTED":
+        result_status = verification.json()["verification"]["status"]
+        assert updated_application["verificationStatus"] == (
+            result_status
+            if result_status in {"VERIFIED", "NEEDS_REVIEW", "REJECTED"}
+            else "NEEDS_REVIEW"
+        )
+        assert updated_application["verificationJobStatus"] == "COMPLETED"
+    else:
+        assert "verificationStatus" not in updated_application
     assert "provisionalStatus" not in updated_application
     dashboard = client.get("/api/dashboard", headers=_headers("STAFF"))
     assert dashboard.status_code == 200
@@ -1402,7 +1947,7 @@ def test_verification_honors_justified_conditional_exceptions(
     assert exception["explanationEn"] == "Applicant is currently unemployed"
 
 
-def test_verification_recalculates_and_saves_score_from_current_document_statuses(
+def test_verification_scores_ordinary_documents_by_upload_presence(
     entity_client: tuple[TestClient, FakeDatabase],
 ) -> None:
     client, database = entity_client
@@ -1452,13 +1997,13 @@ def test_verification_recalculates_and_saves_score_from_current_document_statuse
     )
     assert first_response.status_code == 200
     first_verification = first_response.json()["verification"]
-    assert first_verification["completenessScore"] == 60
+    assert first_verification["completenessScore"] == 100
     assert first_verification["totalPoints"] == 100
-    assert first_verification["earnedPoints"] == 60
-    assert first_verification["status"] == "NEEDS_REVIEW"
-    assert first_verification["verificationMethod"] == "OCR_COMPLETENESS"
+    assert first_verification["earnedPoints"] == 100
+    assert first_verification["status"] == "READY_FOR_STAFF_REVIEW"
+    assert first_verification["verificationMethod"] == "REQUIREMENT_COMPLETENESS"
     assert "provisionalStatus" not in first_verification
-    assert database["visaapplications"].documents[0]["completenessScore"] == 60
+    assert database["visaapplications"].documents[0]["completenessScore"] == 100
 
     database["documents"].documents[1]["status"] = "VERIFIED"
     database["documents"].documents[1]["awardedPoints"] = 40
@@ -1475,10 +2020,1059 @@ def test_verification_recalculates_and_saves_score_from_current_document_statuse
     assert second_verification["earnedPoints"] == 100
     assert second_verification["status"] == "READY_FOR_STAFF_REVIEW"
     assert database["visaapplications"].documents[0]["completenessScore"] == 100
+    assert second_verification["verificationPercentage"] == 0
     assert len(database["verifications"].documents) == 2
 
 
-def test_ocr_completed_documents_get_immediate_check_without_staff_review(
+def test_submitted_ordinary_requirements_persist_upload_assessment_statuses(
+    entity_client: tuple[TestClient, FakeDatabase],
+) -> None:
+    client, database = entity_client
+    application = {
+        "_id": "submission-status-application",
+        "status": "DRAFT",
+        "customer": "customer-1",
+        "requirementSnapshot": [
+            {
+                "requirementId": "passport-slot",
+                "code": "passport",
+                "name": "Passport",
+                "required": True,
+                "weight": 40,
+            },
+            {
+                "requirementId": "future-slot",
+                "code": "future_configured_evidence",
+                "name": "Future configured evidence",
+                "required": True,
+                "weight": 30,
+            },
+            {
+                "requirementId": "optional-slot",
+                "code": "optional_evidence",
+                "name": "Optional evidence",
+                "required": False,
+                "weight": 10,
+            },
+            {
+                "requirementId": "applicant-bound-slot",
+                "code": "applicant_bound_evidence",
+                "name": "Applicant-bound evidence",
+                "applicantId": "applicant-one",
+                "required": True,
+                "weight": 20,
+            },
+        ],
+    }
+    database["visaapplications"].documents.append(application)
+    database["documents"].documents.append(
+        {
+            "_id": "submitted-passport",
+            "applicationId": application["_id"],
+            "customerId": "customer-1",
+            "requirementId": "passport-slot",
+            "requirementCode": "passport",
+            "fileName": "passport-copy.pdf",
+            "status": "UPLOADED",
+            "ocrStatus": "NOT_REQUIRED",
+        }
+    )
+    database["documents"].documents.append(
+        {
+            "_id": "other-applicant-document",
+            "applicationId": application["_id"],
+            "customerId": "customer-1",
+            "applicantId": "applicant-two",
+            "requirementId": "applicant-bound-slot",
+            "requirementCode": "applicant_bound_evidence",
+            "fileName": "other-applicant.pdf",
+            "status": "UPLOADED",
+            "ocrStatus": "NOT_REQUIRED",
+        }
+    )
+
+    before_submit = client.post(
+        "/api/verification/run",
+        json={"applicationId": application["_id"]},
+        headers=_headers("STAFF"),
+    )
+
+    assert before_submit.status_code == 200, before_submit.text
+    before_scores = {
+        item["requirementId"]: item
+        for item in before_submit.json()["verification"]["requirementScores"]
+    }
+    assert before_scores["passport-slot"]["status"] == "UPLOADED"
+
+    application["status"] = "SUBMITTED"
+    submitted = client.post(
+        "/api/verification/run",
+        json={"applicationId": application["_id"]},
+        headers=_headers("STAFF"),
+    )
+
+    assert submitted.status_code == 200, submitted.text
+    verification = submitted.json()["verification"]
+    scores = {
+        item["requirementId"]: item for item in verification["requirementScores"]
+    }
+    checks = {
+        item["requirementId"]: item for item in verification["results"]
+    }
+    assert scores["passport-slot"]["status"] == "VERIFIED"
+    assert scores["passport-slot"]["earnedPoints"] == 40
+    assert scores["future-slot"]["status"] == "MISSING"
+    assert scores["future-slot"]["earnedPoints"] == 0
+    assert scores["optional-slot"]["status"] == "OPTIONAL"
+    assert scores["optional-slot"]["earnedPoints"] == 0
+    assert scores["applicant-bound-slot"]["status"] == "MISSING"
+    assert scores["applicant-bound-slot"]["earnedPoints"] == 0
+    assert scores["applicant-bound-slot"]["documentIds"] == []
+    assert checks["passport-slot"]["status"] == "VERIFIED"
+    assert checks["future-slot"]["status"] == "MISSING"
+    assert checks["optional-slot"]["status"] == "OPTIONAL"
+    assert checks["applicant-bound-slot"]["status"] == "MISSING"
+    assert checks["applicant-bound-slot"]["documentIds"] == []
+    assert verification["verifiedOrdinaryDocuments"] == 1
+    assert verification["totalOrdinaryRequirements"] == 4
+
+    stored = database["verifications"].documents[-1]
+    stored_scores = {
+        item["requirementId"]: item for item in stored["requirementScores"]
+    }
+    assert stored_scores["passport-slot"]["status"] == "VERIFIED"
+    assert stored_scores["passport-slot"]["earnedPoints"] == 40
+
+    results = client.get(
+        f"/api/verification/results/{application['_id']}",
+        headers=_headers("STAFF"),
+    )
+    assert results.status_code == 200, results.text
+    result_scores = {
+        item["requirementId"]: item
+        for item in results.json()["summary"]["requirementScores"]
+    }
+    assert result_scores["passport-slot"]["status"] == "VERIFIED"
+    result_document = next(
+        item
+        for item in results.json()["documents"]
+        if item["documentId"] == "submitted-passport"
+    )
+    assert result_document["verificationStatus"] == "VERIFIED"
+    other_applicant_document = next(
+        item
+        for item in results.json()["documents"]
+        if item["documentId"] == "other-applicant-document"
+    )
+    assert other_applicant_document["verificationStatus"] == "UPLOADED"
+
+
+def test_unselected_employment_requirements_do_not_block_or_reduce_readiness(
+    entity_client: tuple[TestClient, FakeDatabase],
+) -> None:
+    client, database = entity_client
+    database["visaapplications"].documents.append(
+        {
+            "_id": "employment-selection-application",
+            "customer": "test-user",
+            "applicableRequirementIds": ["passport", "employee-letter"],
+            "requirementSnapshot": [
+                {
+                    "requirementId": "passport",
+                    "name": "Passport",
+                    "required": True,
+                    "weight": 40,
+                },
+                {
+                    "requirementId": "employee-letter",
+                    "name": "Employment Letter",
+                    "required": True,
+                    "weight": 60,
+                    "category": "employment",
+                    "employmentSubcategory": "employee",
+                },
+                {
+                    "requirementId": "business-registration",
+                    "name": "Business Registration",
+                    "required": True,
+                    "weight": 30,
+                    "category": "employment",
+                    "employmentSubcategory": "businessOwner",
+                },
+            ],
+        }
+    )
+    database["documents"].documents.extend(
+        [
+            {
+                "_id": "selected-passport",
+                "applicationId": "employment-selection-application",
+                "requirementId": "passport",
+                "status": "VERIFIED",
+                "ocrStatus": "OCR_COMPLETED",
+                "ocrPagesProcessed": 1,
+                "ocrTotalPages": 1,
+                "ocrProgressPercent": 100,
+                "ocrPageNumbers": [1],
+            },
+            {
+                "_id": "selected-employment-letter",
+                "applicationId": "employment-selection-application",
+                "requirementId": "employee-letter",
+                "status": "VERIFIED",
+                "ocrStatus": "OCR_COMPLETED",
+                "ocrPagesProcessed": 1,
+                "ocrTotalPages": 1,
+                "ocrProgressPercent": 100,
+                "ocrPageNumbers": [1],
+            },
+            {
+                "_id": "hidden-business-registration",
+                "applicationId": "employment-selection-application",
+                "requirementId": "business-registration",
+                "status": "PROCESSING",
+                "ocrStatus": "OCR_PROCESSING",
+            },
+        ]
+    )
+
+    response = client.post(
+        "/api/verification/run",
+        json={"applicationId": "employment-selection-application"},
+        headers=_headers("STAFF"),
+    )
+
+    assert response.status_code == 200, response.json()
+    verification = response.json()["verification"]
+    assert all(
+        item["requirementId"] != "business-registration"
+        for item in verification["results"]
+    )
+    assert verification["totalPoints"] == 100
+    assert verification["earnedPoints"] == 100
+    assert verification["completenessScore"] == 100
+    assert verification["status"] == "READY_FOR_STAFF_REVIEW"
+
+
+def test_optional_bank_statement_does_not_block_verification_when_missing_or_processing(
+    entity_client: tuple[TestClient, FakeDatabase],
+    monkeypatch,
+) -> None:
+    client, database = entity_client
+    document_collection = database["documents"]
+    monkeypatch.setattr(
+        document_collection,
+        "find",
+        lambda query: FakeCursor(
+            [
+                document
+                for document in document_collection.documents
+                if FakeCollection._matches(document, query)
+            ]
+        ),
+    )
+    database["visaapplications"].documents.append(
+        {
+            "_id": "optional-bank-application",
+            "requirementSnapshot": [
+                {
+                    "requirementId": "optional-bank",
+                    "name": "Bank Statement",
+                    "code": "bank_statement",
+                    "documentType": "BANK_STATEMENT",
+                    "documentConfiguration": {
+                        "minimumStatementPeriodMonths": 3,
+                        "minimumBalanceUsd": 4000,
+                    },
+                    "required": False,
+                    "weight": 0,
+                },
+                {
+                    "requirementId": "optional-fixed-deposit",
+                    "name": "Fixed Deposit",
+                    "code": "fixed_deposit",
+                    "documentType": "FIXED_DEPOSIT",
+                    "documentConfiguration": {"minimumDepositAmountUsd": 4000},
+                    "required": False,
+                    "weight": 0,
+                },
+            ],
+        }
+    )
+
+    missing_response = client.post(
+        "/api/verification/run",
+        json={"applicationId": "optional-bank-application"},
+        headers=_headers("STAFF"),
+    )
+    assert missing_response.status_code == 200
+    missing_verification = missing_response.json()["verification"]
+    assert missing_verification["status"] == "READY_FOR_STAFF_REVIEW"
+    optional_bank_check = next(
+        result
+        for result in missing_verification["results"]
+        if result["requirementId"] == "optional-bank"
+    )
+    optional_deposit_check = next(
+        result
+        for result in missing_verification["results"]
+        if result["requirementId"] == "optional-fixed-deposit"
+    )
+    assert optional_bank_check["status"] == "NOT_APPLICABLE"
+    assert optional_bank_check["bankFinancialRequirementStatus"] is None
+    assert optional_deposit_check["status"] == "OPTIONAL"
+
+    database["documents"].documents.append(
+        {
+            "_id": "optional-bank-processing",
+            "applicationId": "optional-bank-application",
+            "requirementId": "optional-bank",
+            "status": "PROCESSING",
+            "ocrStatus": "OCR_PROCESSING",
+        }
+    )
+    processing_response = client.post(
+        "/api/verification/run",
+        json={"applicationId": "optional-bank-application"},
+        headers=_headers("STAFF"),
+    )
+    assert processing_response.status_code == 200
+    assert (
+        processing_response.json()["verification"]["status"]
+        == "READY_FOR_STAFF_REVIEW"
+    ), processing_response.json()["verification"]
+
+    database["visaapplications"].documents.append(
+        {
+            "_id": "japan-independent-requirement-application",
+            "requirementSnapshot": [
+                {
+                    "requirementId": "required-japan-bank",
+                    "name": "Bank Statement",
+                    "code": "bank_statement",
+                    "documentType": "BANK_STATEMENT",
+                    "documentConfiguration": {
+                        "minimumStatementPeriodMonths": 3,
+                        "minimumBalanceUsd": 4000,
+                    },
+                    "required": True,
+                    "weight": 40,
+                },
+                {
+                    "requirementId": "optional-japan-deposit",
+                    "name": "Fixed Deposit",
+                    "code": "fixed_deposit",
+                    "documentType": "FIXED_DEPOSIT",
+                    "documentConfiguration": {"minimumDepositAmountUsd": 4000},
+                    "required": False,
+                    "weight": 0,
+                },
+            ],
+        }
+    )
+    japan_response = client.post(
+        "/api/verification/run",
+        json={"applicationId": "japan-independent-requirement-application"},
+        headers=_headers("STAFF"),
+    )
+    assert japan_response.status_code == 200
+    japan_results = japan_response.json()["verification"]["results"]
+    assert japan_response.json()["verification"]["status"] != "READY_FOR_STAFF_REVIEW"
+    assert next(
+        item for item in japan_results if item["requirementId"] == "required-japan-bank"
+    )["status"] == "INSUFFICIENT_DATA"
+    assert next(
+        item
+        for item in japan_results
+        if item["requirementId"] == "optional-japan-deposit"
+    )["status"] == "OPTIONAL"
+    database["documents"].documents.append(
+        {
+            "_id": "japan-bank-evidence",
+            "applicationId": "japan-independent-requirement-application",
+            "requirementId": "required-japan-bank",
+            "requirementCode": "bank_statement",
+            "status": "VERIFIED",
+            "ocrStatus": "OCR_COMPLETED",
+            "ocrTotalPages": 1,
+            "ocrPagesProcessed": 1,
+            "ocrProgressPercent": 100,
+            "ocrPageNumbers": [1],
+            "bankStatementAnalysis": {
+                "financialRequirementStatus": "BELOW_MINIMUM",
+                "statementPeriod": {
+                    "startDate": "2026-01-01",
+                    "endDate": "2026-03-31",
+                    "completeThreeMonths": True,
+                },
+                "monthlyBalanceChecks": [
+                    {
+                        "month": "2026-03",
+                        "closingBalance": 4000,
+                        "currency": "USD",
+                        "status": "AVAILABLE",
+                    }
+                ],
+                "minimumBalanceAssessment": {
+                    "balance": 4000,
+                    "currency": "USD",
+                    "minimum": 4000,
+                },
+            },
+        }
+    )
+    japan_complete_response = client.post(
+        "/api/verification/run",
+        json={"applicationId": "japan-independent-requirement-application"},
+        headers=_headers("STAFF"),
+    )
+    assert japan_complete_response.status_code == 200, japan_complete_response.json()
+    japan_complete = japan_complete_response.json()["verification"]
+    assert japan_complete["status"] == "READY_FOR_STAFF_REVIEW"
+    assert next(
+        item
+        for item in japan_complete["results"]
+        if item["requirementId"] == "required-japan-bank"
+    )["bankFinancialRequirementStatus"] == "PASS"
+    assert next(
+        item
+        for item in japan_complete["results"]
+        if item["requirementId"] == "optional-japan-deposit"
+    )["status"] == "OPTIONAL"
+
+
+def test_verification_uses_saved_one_month_requirement_when_bank_score_is_unavailable(
+    entity_client: tuple[TestClient, FakeDatabase],
+) -> None:
+    client, database = entity_client
+    application_id = "custom-one-month-application"
+    requirement_id = "custom-bank-requirement"
+    document_id = "custom-bank-document"
+    database["visaapplications"].documents.append(
+        {
+            "_id": application_id,
+            "customer": "test-user",
+            "visaTypeId": "custom-visa-type",
+            "visaTypeCode": "VISA-CUSTOM-TOURIST",
+            "requirementsConfigurationVersion": 7,
+            "requirementSnapshot": [
+                {
+                    "requirementId": requirement_id,
+                    "name": "Custom financial evidence",
+                    "code": "custom_bank_statement",
+                    "documentType": "BANK_STATEMENT",
+                    "documentConfiguration": {
+                        "minimumStatementPeriodMonths": 1,
+                        "minimumBalanceUsd": 1000,
+                    },
+                    "required": True,
+                    "weight": 40,
+                }
+            ],
+        }
+    )
+    database["visarequirements"].documents.append(
+        {
+            "_id": "newer-live-bank-requirement",
+            "visaTypeId": "custom-visa-type",
+            "name": "Custom financial evidence",
+            "code": "custom_bank_statement",
+            "documentType": "BANK_STATEMENT",
+            "documentConfiguration": {
+                "minimumStatementPeriodMonths": 3,
+                "minimumBalanceUsd": 4000,
+            },
+            "required": True,
+            "status": "ACTIVE",
+        }
+    )
+    database["documents"].documents.append(
+        {
+            "_id": document_id,
+            "applicationId": application_id,
+            "requirementId": requirement_id,
+            "requirementCode": "custom_bank_statement",
+            "fileName": "statement.pdf",
+            "status": "VERIFIED",
+            "ocrStatus": "OCR_COMPLETED",
+            "ocrTotalPages": 1,
+            "ocrPagesProcessed": 1,
+            "ocrProgressPercent": 100,
+            "ocrPageNumbers": [1],
+            "bankStatementAnalysis": {
+                "financialRequirementStatus": "INSUFFICIENT_DATA",
+                "statementPeriod": {
+                    "startDate": "2026-08-01",
+                    "endDate": "2026-08-27",
+                    "completeThreeMonths": False,
+                    "status": "INSUFFICIENT_DATA",
+                },
+                "monthlyBalanceChecks": [
+                    {
+                        "month": "2026-08",
+                        "closingBalance": 1500,
+                        "currency": "USD",
+                        "status": "AVAILABLE",
+                    }
+                ],
+                "minimumBalanceAssessment": {
+                    "balance": 1500,
+                    "currency": "USD",
+                    "minimum": 1000,
+                },
+                "bankStatementScore": {
+                    "available": False,
+                    "assessment": "INSUFFICIENT_DATA",
+                    "points": None,
+                    "maximum": 45,
+                },
+            },
+        }
+    )
+
+    response = client.post(
+        "/api/verification/run",
+        json={"applicationId": application_id},
+        headers=_headers("STAFF"),
+    )
+
+    assert response.status_code == 200, response.json()
+    verification = response.json()["verification"]
+    bank_check = next(
+        item
+        for item in verification["results"]
+        if item["requirementId"] == requirement_id
+    )
+    period_check = bank_check["bankStatementRequirementChecks"][0]
+    assert period_check["documentId"] == document_id
+    assert period_check["status"] == "PASS"
+    assert period_check["balanceStatus"] == "PASS"
+    assert period_check["minimumBalanceUsd"] == 1000
+    assert "periodStatus" not in period_check
+    assert "minimumStatementPeriodMonths" not in period_check
+    assert bank_check["bankFinancialRequirementStatus"] == "PASS"
+    assert bank_check["documentStatuses"] == [
+        {
+            "documentId": document_id,
+            "status": "VERIFIED",
+            "ocrStatus": "OCR_COMPLETED",
+        }
+    ]
+    score = bank_check["bankStatements"][0]["analysis"]["bankStatementScore"]
+    assert score["available"] is False
+    assert score["points"] is None
+
+
+def test_document_configuration_isolated_by_visa_code_and_snapshotted(
+    entity_client: tuple[TestClient, FakeDatabase],
+    monkeypatch,
+) -> None:
+    client, database = entity_client
+    admin_headers = _headers("ADMIN")
+    staff_headers = _headers("STAFF")
+    requirement_collection = database["visarequirements"]
+    monkeypatch.setattr(
+        requirement_collection,
+        "find",
+        lambda query: FakeCursor(
+            [
+                requirement
+                for requirement in requirement_collection.documents
+                if FakeCollection._matches(requirement, query)
+            ]
+        ),
+    )
+
+    def create_country(name: str, iso_code: str) -> str:
+        response = client.post(
+            "/api/countries",
+            json={
+                "name": name,
+                "isoCode": iso_code,
+                "nationality": "KHM",
+            },
+            headers=admin_headers,
+        )
+        assert response.status_code == 201
+        return response.json()["country"]["_id"]
+
+    def bank_requirement(
+        name: str,
+        months: int,
+        balance: int,
+        *,
+        required: bool = True,
+        weight: int = 40,
+    ) -> dict:
+        return {
+            "name": name,
+            "code": name.lower().replace(" ", "_"),
+            "documentType": "BANK_STATEMENT",
+            "documentConfiguration": {
+                "minimumStatementPeriodMonths": months,
+                "minimumBalanceUsd": balance,
+            },
+            "required": required,
+            "acceptedFormats": ["pdf"],
+            "maxFileSize": 10_000_000,
+            "status": "ACTIVE",
+            "weight": weight,
+            "displayOrder": 0,
+        }
+
+    def save_program(
+        country_id: str,
+        code: str,
+        requirements: list[dict],
+        applicant_fields: list[dict] | None = None,
+    ) -> dict:
+        response = client.post(
+            "/api/visa-types/with-requirements",
+            json={
+                "name": f"{code} visa",
+                "countryId": country_id,
+                "visaTypeCode": code,
+                "category": "Tourist",
+                "requirements": requirements,
+                "applicantFieldConfiguration": applicant_fields or [],
+            },
+            headers=admin_headers,
+        )
+        assert response.status_code == 201
+        return response.json()
+
+    hk_country_id = create_country("Hong Kong", "HK")
+    jp_country_id = create_country("Japan", "JP")
+    custom_country_id = create_country("Korea", "KR")
+    hk_code = "VISA-HK-TOU-SIN-V90D-15D-VS-KHM"
+    jp_code = "VISA-JP-TOU-SIN-V90D-15D-S-KHM"
+    custom_code = "VISA-KR-CUSTOM-DOCUMENTS"
+    hk_applicant_fields = [
+        {
+            "key": "visit_reason",
+            "label": "Visit reason",
+            "inputType": "select",
+            "options": ["Tourism", "Family"],
+            "required": True,
+            "visible": True,
+        }
+    ]
+    jp_applicant_fields = [
+        {
+            "key": "employer_name",
+            "label": "Employer name",
+            "inputType": "text",
+            "validation": {"minLength": 2, "maxLength": 80},
+            "required": True,
+            "visible": True,
+        }
+    ]
+
+    hk_bank_requirement = bank_requirement("Bank Statement", 1, 1000)
+    hk_bank_requirement["documentConfiguration"].update(
+        {
+            "moneyInThresholdUsd": 2000,
+            "moneyOutThresholdUsd": 1000,
+            "lowBalanceThresholdUsd": 1000,
+            "currency": "USD",
+        }
+    )
+    hk = save_program(
+        hk_country_id,
+        hk_code,
+        [hk_bank_requirement],
+        hk_applicant_fields,
+    )
+    jp_fixed_deposit = {
+        "name": "Fixed Deposit",
+        "code": "fixed_deposit",
+        "documentType": "FIXED_DEPOSIT",
+        "documentConfiguration": {"minimumDepositAmountUsd": 4000},
+        "required": False,
+        "acceptedFormats": ["pdf"],
+        "maxFileSize": 10_000_000,
+        "status": "ACTIVE",
+        "weight": 0,
+        "displayOrder": 1,
+    }
+    jp_bank_requirement = bank_requirement("Bank Statement", 3, 4000)
+    jp_bank_requirement["documentConfiguration"].update(
+        {
+            "moneyInThresholdUsd": 2500,
+            "moneyOutThresholdUsd": 1500,
+            "lowBalanceThresholdUsd": 500,
+            "currency": "USD",
+        }
+    )
+    jp = save_program(
+        jp_country_id,
+        jp_code,
+        [
+            jp_bank_requirement,
+            jp_fixed_deposit,
+        ],
+        jp_applicant_fields,
+    )
+    custom = save_program(
+        custom_country_id,
+        custom_code,
+        [bank_requirement("Financial Evidence", 2, 2500)],
+    )
+
+    for saved, expected in (
+        (
+            hk,
+            {
+                "minimumBalanceUsd": 1000,
+                "moneyInThresholdUsd": 2000,
+                "moneyOutThresholdUsd": 1000,
+                "lowBalanceThresholdUsd": 1000,
+                "currency": "USD",
+            },
+        ),
+        (
+            jp,
+            {
+                "minimumBalanceUsd": 4000,
+                "moneyInThresholdUsd": 2500,
+                "moneyOutThresholdUsd": 1500,
+                "lowBalanceThresholdUsd": 500,
+                "currency": "USD",
+            },
+        ),
+        (custom, {"minimumBalanceUsd": 2500}),
+    ):
+        visa_id = saved["visaType"]["_id"]
+        loaded = client.get(
+            "/api/requirements",
+            params={"visaTypeId": visa_id},
+            headers=admin_headers,
+        )
+        assert loaded.status_code == 200
+        bank = next(
+            requirement
+            for requirement in loaded.json()["requirements"]
+            if requirement["documentType"] == "BANK_STATEMENT"
+        )
+        assert bank["visaTypeCode"] == saved["visaType"]["visaTypeCode"]
+        assert bank["documentConfiguration"] == expected
+        assert loaded.json()["requirementsConfigurationVersion"] == (
+            saved["visaType"]["requirementsConfigurationVersion"]
+        )
+        expected_fields = (
+            hk_applicant_fields
+            if saved is hk
+            else jp_applicant_fields
+            if saved is jp
+            else []
+        )
+        assert loaded.json()["applicantFieldConfiguration"] == expected_fields
+
+    jp_id = jp["visaType"]["_id"]
+    updated_hk = client.put(
+        f"/api/visa-types/{hk['visaType']['_id']}/requirements",
+        json={
+            "name": hk["visaType"]["name"],
+            "countryId": hk_country_id,
+            "visaTypeCode": hk_code,
+            "category": "Tourist",
+            "requirements": [hk_bank_requirement],
+        },
+        headers=admin_headers,
+    )
+    assert updated_hk.status_code == 200
+    reload_hk = client.get(
+        "/api/requirements",
+        params={"visaTypeId": hk["visaType"]["_id"]},
+        headers=admin_headers,
+    )
+    assert reload_hk.json()["requirements"][0]["documentConfiguration"] == {
+        "minimumBalanceUsd": 1000,
+        "moneyInThresholdUsd": 2000,
+        "moneyOutThresholdUsd": 1000,
+        "lowBalanceThresholdUsd": 1000,
+        "currency": "USD",
+    }
+
+    database["customers"].documents.append(
+        {"_id": "configuration-customer", "fullName": "Snapshot Applicant"}
+    )
+    jp_rows = [
+        requirement
+        for requirement in requirement_collection.documents
+        if str(requirement.get("visaTypeId")) == jp_id
+    ]
+    assert len(jp_rows) == 2, [
+        (str(requirement.get("visaTypeId")), jp_id)
+        for requirement in requirement_collection.documents
+    ]
+    applications_by_code = {}
+    for saved in (hk, jp, custom):
+        code = saved["visaType"]["visaTypeCode"]
+        current_visa = client.get(
+            f"/api/visa-types/{saved['visaType']['_id']}",
+            headers=admin_headers,
+        )
+        assert current_visa.status_code == 200
+        configuration_version = current_visa.json()["visaType"][
+            "requirementsConfigurationVersion"
+        ]
+        field_values = (
+            {"visit_reason": "Tourism"}
+            if code == hk_code
+            else {"employer_name": "Acme Corporation"}
+            if code == jp_code
+            else {}
+        )
+        if code == jp_code:
+            invalid_application = client.post(
+                "/api/visa-types/applications",
+                json={
+                    "customerId": "configuration-customer",
+                    "visaTypeId": saved["visaType"]["_id"],
+                    "requirementsConfigurationVersion": configuration_version,
+                    "applicantFieldValues": {},
+                },
+                headers=staff_headers,
+            )
+            assert invalid_application.status_code == 400
+            assert "Employer name is required" in invalid_application.json()["message"]
+            short_value_application = client.post(
+                "/api/visa-types/applications",
+                json={
+                    "customerId": "configuration-customer",
+                    "visaTypeId": saved["visaType"]["_id"],
+                    "requirementsConfigurationVersion": configuration_version,
+                    "applicantFieldValues": {"employer_name": "A"},
+                },
+                headers=staff_headers,
+            )
+            assert short_value_application.status_code == 400
+            assert "at least 2 characters" in short_value_application.json()["message"]
+        created_application = client.post(
+            "/api/visa-types/applications",
+            json={
+                "customerId": "configuration-customer",
+                "visaTypeId": saved["visaType"]["_id"],
+                "requirementsConfigurationVersion": configuration_version,
+                "applicantFieldValues": field_values,
+            },
+            headers=staff_headers,
+        )
+        assert created_application.status_code == 201, created_application.json()
+        application = created_application.json()["application"]
+        assert application["visaTypeCode"] == code
+        assert application["visaTypeId"] == saved["visaType"]["_id"]
+        expected_fields = (
+            hk_applicant_fields
+            if code == hk_code
+            else jp_applicant_fields
+            if code == jp_code
+            else []
+        )
+        assert application["applicantFieldSnapshot"] == expected_fields
+        assert application["applicantFieldValues"] == field_values
+        applications_by_code[code] = application
+        bank_snapshot = next(
+            item
+            for item in application["requirementSnapshot"]
+            if item["documentType"] == "BANK_STATEMENT"
+        )
+        expected_bank_configuration = {
+            "minimumBalanceUsd": (
+                1000 if code == hk_code else 4000 if code == jp_code else 2500
+            ),
+        }
+        if code == hk_code:
+            expected_bank_configuration.update(
+                {
+                    "moneyInThresholdUsd": 2000,
+                    "moneyOutThresholdUsd": 1000,
+                    "lowBalanceThresholdUsd": 1000,
+                    "currency": "USD",
+                }
+            )
+        elif code == jp_code:
+            expected_bank_configuration.update(
+                {
+                    "moneyInThresholdUsd": 2500,
+                    "moneyOutThresholdUsd": 1500,
+                    "lowBalanceThresholdUsd": 500,
+                    "currency": "USD",
+                }
+            )
+        assert bank_snapshot["documentConfiguration"] == expected_bank_configuration
+
+    application = applications_by_code[jp_code]
+    application_snapshot = application["requirementSnapshot"]
+    saved_application = next(
+        row
+        for row in database["visaapplications"].documents
+        if row["_id"] == application["_id"]
+    )
+    assert saved_application["requirementSnapshot"][0]["documentConfiguration"] == {
+        "minimumBalanceUsd": 4000,
+        "moneyInThresholdUsd": 2500,
+        "moneyOutThresholdUsd": 1500,
+        "lowBalanceThresholdUsd": 500,
+        "currency": "USD",
+    }
+    assert saved_application["applicantFieldSnapshot"] == jp_applicant_fields
+    assert saved_application["applicantFieldValues"] == {
+        "employer_name": "Acme Corporation"
+    }
+    assert application_snapshot[1]["required"] is False
+    assert application_snapshot[1]["documentConfiguration"] == {
+        "minimumDepositAmountUsd": 4000
+    }
+    fixed_deposit = next(
+        requirement
+        for requirement in client.get(
+            "/api/requirements",
+            params={"visaTypeId": jp_id},
+            headers=admin_headers,
+        ).json()["requirements"]
+        if requirement["documentType"] == "FIXED_DEPOSIT"
+    )
+    assert fixed_deposit["required"] is False
+    assert fixed_deposit["documentConfiguration"] == {
+        "minimumDepositAmountUsd": 4000
+    }
+
+    updated_jp_bank_requirement = bank_requirement("Bank Statement", 4, 4500)
+    updated_jp_bank_requirement["documentConfiguration"].update(
+        {
+            "moneyInThresholdUsd": 3000,
+            "moneyOutThresholdUsd": 2000,
+            "lowBalanceThresholdUsd": 750,
+            "currency": "USD",
+        }
+    )
+    updated_payload = {
+        "name": jp["visaType"]["name"],
+        "countryId": jp_country_id,
+        "visaTypeCode": jp_code,
+        "category": "Tourist",
+        "applicantFieldConfiguration": [
+            {
+                **jp_applicant_fields[0],
+                "label": "Current employer",
+            }
+        ],
+        "requirements": [
+            updated_jp_bank_requirement,
+            jp_fixed_deposit,
+        ],
+    }
+    updated = client.put(
+        f"/api/visa-types/{jp_id}/requirements",
+        json=updated_payload,
+        headers=admin_headers,
+    )
+    assert updated.status_code == 200
+    reload_jp = client.get(
+        "/api/requirements",
+        params={"visaTypeId": jp_id},
+        headers=admin_headers,
+    )
+    updated_bank = next(
+        item
+        for item in reload_jp.json()["requirements"]
+        if item["documentType"] == "BANK_STATEMENT"
+    )
+    assert updated_bank["documentConfiguration"] == {
+        "minimumBalanceUsd": 4500,
+        "moneyInThresholdUsd": 3000,
+        "moneyOutThresholdUsd": 2000,
+        "lowBalanceThresholdUsd": 750,
+        "currency": "USD",
+    }
+    reload_hk_after_jp_update = client.get(
+        "/api/requirements",
+        params={"visaTypeId": hk["visaType"]["_id"]},
+        headers=admin_headers,
+    )
+    hk_bank_after_jp_update = next(
+        item
+        for item in reload_hk_after_jp_update.json()["requirements"]
+        if item["documentType"] == "BANK_STATEMENT"
+    )
+    assert hk_bank_after_jp_update["documentConfiguration"] == {
+        "minimumBalanceUsd": 1000,
+        "moneyInThresholdUsd": 2000,
+        "moneyOutThresholdUsd": 1000,
+        "lowBalanceThresholdUsd": 1000,
+        "currency": "USD",
+    }
+    assert reload_jp.json()["applicantFieldConfiguration"][0]["label"] == (
+        "Current employer"
+    )
+    assert application["applicantFieldSnapshot"] == jp_applicant_fields
+    old_application_bank_snapshot = next(
+        item
+        for item in application["requirementSnapshot"]
+        if item["documentType"] == "BANK_STATEMENT"
+    )
+    assert old_application_bank_snapshot["documentConfiguration"] == {
+        "minimumBalanceUsd": 4000,
+        "moneyInThresholdUsd": 2500,
+        "moneyOutThresholdUsd": 1500,
+        "lowBalanceThresholdUsd": 500,
+        "currency": "USD",
+    }
+    stale_version_application = client.post(
+        "/api/visa-types/applications",
+        json={
+            "customerId": "configuration-customer",
+            "visaTypeId": jp_id,
+            "requirementsConfigurationVersion": application[
+                "requirementsConfigurationVersion"
+            ],
+            "applicantFieldValues": {"employer_name": "Acme Corporation"},
+        },
+        headers=staff_headers,
+    )
+    assert stale_version_application.status_code == 409
+    assert stale_version_application.json()["requirementsChanged"] is True
+    current_version_application = client.post(
+        "/api/visa-types/applications",
+        json={
+            "customerId": "configuration-customer",
+            "visaTypeId": jp_id,
+            "requirementsConfigurationVersion": reload_jp.json()[
+                "requirementsConfigurationVersion"
+            ],
+            "applicantFieldValues": {"employer_name": "Acme Corporation"},
+        },
+        headers=staff_headers,
+    )
+    assert current_version_application.status_code == 201
+    current_bank_snapshot = next(
+        item
+        for item in current_version_application.json()["application"][
+            "requirementSnapshot"
+        ]
+        if item["documentType"] == "BANK_STATEMENT"
+    )
+    assert current_bank_snapshot["documentConfiguration"] == {
+        "minimumBalanceUsd": 4500,
+        "moneyInThresholdUsd": 3000,
+        "moneyOutThresholdUsd": 2000,
+        "lowBalanceThresholdUsd": 750,
+        "currency": "USD",
+    }
+    assert application_snapshot[0]["documentConfiguration"] == {
+        "minimumBalanceUsd": 4000,
+        "moneyInThresholdUsd": 2500,
+        "moneyOutThresholdUsd": 1500,
+        "lowBalanceThresholdUsd": 500,
+        "currency": "USD",
+    }
+    assert hk["requirements"][0]["weight"] == 40
+    assert jp["requirements"][1]["weight"] == 0
+
+
+def test_legacy_ordinary_verification_statuses_do_not_gate_submission_scoring(
     entity_client: tuple[TestClient, FakeDatabase],
 ) -> None:
     client, database = entity_client
@@ -1530,11 +3124,11 @@ def test_ocr_completed_documents_get_immediate_check_without_staff_review(
 
     assert response.status_code == 200
     verification = response.json()["verification"]
-    assert verification["status"] == "NEEDS_REVIEW"
-    assert verification["completenessScore"] == 0
+    assert verification["status"] == "READY_FOR_STAFF_REVIEW"
+    assert verification["completenessScore"] == 100
     assert verification["verificationPercentage"] == 0
-    assert all(result["status"] == "INSUFFICIENT_DATA" for result in verification["results"])
-    assert database["visaapplications"].documents[0]["completenessScore"] == 0
+    assert all(result["status"] == "UPLOADED" for result in verification["results"])
+    assert database["visaapplications"].documents[0]["completenessScore"] == 100
     assert "provisionalStatus" not in database["visaapplications"].documents[0]
     assert all(
         document["status"] == "PENDING"
@@ -1542,7 +3136,7 @@ def test_ocr_completed_documents_get_immediate_check_without_staff_review(
     )
 
 
-def test_rejected_document_fails_verification_instead_of_appearing_missing(
+def test_legacy_ordinary_rejection_does_not_run_content_verification(
     entity_client: tuple[TestClient, FakeDatabase],
 ) -> None:
     client, database = entity_client
@@ -1577,8 +3171,8 @@ def test_rejected_document_fails_verification_instead_of_appearing_missing(
 
     assert response.status_code == 200
     verification = response.json()["verification"]
-    assert verification["status"] == "NEEDS_REVIEW"
-    assert verification["results"][0]["status"] == "FAIL"
+    assert verification["status"] == "READY_FOR_STAFF_REVIEW"
+    assert verification["results"][0]["status"] == "UPLOADED"
 
 
 def test_verification_is_blocked_until_all_ocr_pages_are_complete(
@@ -1590,8 +3184,9 @@ def test_verification_is_blocked_until_all_ocr_pages_are_complete(
             "_id": "application-ocr",
             "requirementSnapshot": [
                 {
-                    "requirementId": "passport",
-                    "name": "Passport",
+                    "requirementId": "bank",
+                    "name": "Bank Statement",
+                    "code": "bank_statement",
                     "required": True,
                     "weight": 100,
                 }
@@ -1601,7 +3196,8 @@ def test_verification_is_blocked_until_all_ocr_pages_are_complete(
     document = {
         "_id": "passport-ocr",
         "applicationId": "application-ocr",
-        "requirementId": "passport",
+        "requirementId": "bank",
+        "requirementCode": "bank_statement",
         "fileName": "passport.pdf",
         "status": "PENDING",
         "workflowStatus": "OCR_PROCESSING",
@@ -1654,7 +3250,7 @@ def test_verification_is_blocked_until_all_ocr_pages_are_complete(
         ("passport.pdf", b"%PDF-1.7\nfile", "application/pdf"),
     ],
 )
-def test_upload_starts_ocr_instead_of_waiting_for_it(
+def test_ordinary_document_upload_does_not_start_ocr(
     entity_client: tuple[TestClient, FakeDatabase],
     monkeypatch,
     temporary_model_dir: Path,
@@ -1668,6 +3264,7 @@ def test_upload_starts_ocr_instead_of_waiting_for_it(
         "customer": "test-user",
         "visaTypeId": "visa-type",
         "verificationMetricsCurrent": True,
+        "ordinaryRequirementAssessmentCurrent": True,
         "documentReadiness": 100,
         "verificationPercentage": 100,
     }
@@ -1684,10 +3281,11 @@ def test_upload_starts_ocr_instead_of_waiting_for_it(
     monkeypatch.setattr(
         documents_api, "_PRIVATE_DIR", temporary_model_dir
     )
+    scheduled: list[str] = []
     monkeypatch.setattr(
         documents_api,
         "_schedule_document_ocr",
-        lambda _document, _database, _attempt: True,
+        lambda document, *_args: scheduled.append(document["_id"]) or True,
     )
 
     response = client.post(
@@ -1702,14 +3300,36 @@ def test_upload_starts_ocr_instead_of_waiting_for_it(
 
     assert response.status_code == 201
     document = response.json()["document"]
-    assert document["workflowStatus"] == "PROCESSING"
-    assert document["ocrStatus"] == "OCR_PENDING"
-    assert document["status"] == "PROCESSING"
+    assert document["workflowStatus"] == "UPLOADED"
+    assert document["ocrStatus"] == "NOT_REQUIRED"
+    assert document["status"] == "UPLOADED"
+    assert document["ocrConfidence"] is None
+    assert response.json()["ocr"]["confidence"] is None
     assert document["ocrProgressPercent"] == 0
+    assert scheduled == []
     assert Path(document["fileName"]).name == filename
+    reopened_documents = client.get(
+        "/api/documents",
+        params={"applicationId": "application-upload"},
+        headers=_headers("CUSTOMER"),
+    )
+    assert reopened_documents.status_code == 200
+    assert reopened_documents.json()["documents"][0]["_id"] == document["_id"]
+    preview = client.get(
+        f"/api/documents/{document['_id']}/content",
+        headers=_headers("CUSTOMER"),
+    )
+    assert preview.status_code == 200
+    assert preview.content == content
     stored_document = database["documents"].documents[0]
     stored_application = database["visaapplications"].documents[0]
     assert stored_application["verificationMetricsCurrent"] is False
+    current_application = next(
+        item
+        for item in database["visaapplications"].documents
+        if item["_id"] == "application-upload"
+    )
+    assert current_application["ordinaryRequirementAssessmentCurrent"] is False
     stored_document.update(
         {
             "workflowStatus": "OCR_PROCESSING",
@@ -1728,8 +3348,837 @@ def test_upload_starts_ocr_instead_of_waiting_for_it(
     assert progress.json()["totalPages"] == 5
     assert progress.json()["progressPercent"] == 40
 
+    failed_replacement = client.post(
+        "/api/documents/upload",
+        data={
+            "applicationId": "application-upload",
+            "requirementId": "passport-requirement",
+            "replaceDocumentId": document["_id"],
+        },
+        files={"file": ("invalid.txt", b"invalid", "text/plain")},
+        headers=_headers("CUSTOMER"),
+    )
+    assert failed_replacement.status_code == 400
+    replacement_response = client.post(
+        "/api/documents/upload",
+        data={
+            "applicationId": "application-upload",
+            "requirementId": "passport-requirement",
+            "replaceDocumentId": document["_id"],
+        },
+        files={"file": (filename, content, mime_type)},
+        headers=_headers("CUSTOMER"),
+    )
+    assert replacement_response.status_code == 201
+    replacement = replacement_response.json()["document"]
+    original_document = next(
+        item
+        for item in database["documents"].documents
+        if item["_id"] == document["_id"]
+    )
+    replacement_document = next(
+        item
+        for item in database["documents"].documents
+        if item["_id"] == replacement["_id"]
+    )
+    assert original_document["status"] == "REPLACED"
+    assert replacement["_id"] != document["_id"]
 
-def test_photo_upload_uses_photo_checks_without_starting_ocr(
+    stored_application["ordinaryRequirementAssessmentCurrent"] = True
+    removed = client.delete(
+        f"/api/documents/{replacement['_id']}",
+        headers=_headers("CUSTOMER"),
+    )
+    assert removed.status_code == 200
+    assert next(
+        item
+        for item in database["documents"].documents
+        if item["_id"] == replacement["_id"]
+    )["status"] == "DELETED"
+    current_application = next(
+        item
+        for item in database["visaapplications"].documents
+        if item["_id"] == "application-upload"
+    )
+    assert current_application["ordinaryRequirementAssessmentCurrent"] is False
+    assert not Path(replacement_document["storagePath"]).exists()
+
+
+@pytest.mark.parametrize(
+    ("requirement_code", "filename", "content", "mime_type"),
+    [
+        ("passport", "passport.pdf", b"%PDF-1.7\nfile", "application/pdf"),
+        ("photo", "photo.png", b"\x89PNG\r\n\x1a\nimage", "image/png"),
+    ],
+)
+def test_deferred_upload_saves_only_without_ocr_or_scoring(
+    entity_client: tuple[TestClient, FakeDatabase],
+    monkeypatch,
+    temporary_model_dir: Path,
+    requirement_code: str,
+    filename: str,
+    content: bytes,
+    mime_type: str,
+) -> None:
+    client, database = entity_client
+    application = {
+        "_id": "application-deferred-upload",
+        "customer": "test-user",
+        "visaTypeId": "visa-type",
+        "verificationMetricsCurrent": True,
+        "documentReadiness": 83,
+    }
+    requirement = {
+        "_id": "deferred-requirement",
+        "visaTypeId": "visa-type",
+        "code": requirement_code,
+        "acceptedFormats": [filename.rsplit(".", 1)[-1]],
+        "maxFileSize": 10 * 1024 * 1024,
+        "allowMultiple": False,
+    }
+    database["visaapplications"].documents.append(application)
+    database["visarequirements"].documents.append(requirement)
+    monkeypatch.setattr(documents_api, "_PRIVATE_DIR", temporary_model_dir)
+    scheduled: list[str] = []
+    photo_checks: list[str] = []
+    score_refreshes: list[str] = []
+    monkeypatch.setattr(
+        documents_api,
+        "_schedule_document_ocr",
+        lambda document, _database, _attempt: scheduled.append(document["_id"])
+        or True,
+    )
+
+    async def verify_photo(document, *_args, **_kwargs):
+        photo_checks.append(document["_id"])
+
+    async def refresh_score(_database, target_application):
+        score_refreshes.append(str(target_application["_id"]))
+
+    monkeypatch.setattr(
+        documents_api, "_run_automated_document_verification", verify_photo
+    )
+    monkeypatch.setattr(documents_api, "_refresh_application_score", refresh_score)
+
+    response = client.post(
+        "/api/documents/upload",
+        data={
+            "applicationId": application["_id"],
+            "requirementId": requirement["_id"],
+            "deferProcessing": "true",
+        },
+        files={"file": (filename, content, mime_type)},
+        headers=_headers("CUSTOMER"),
+    )
+
+    assert response.status_code == 201
+    saved = response.json()["document"]
+    assert saved["status"] == "UPLOADED"
+    assert saved["workflowStatus"] == "UPLOADED"
+    assert saved["ocrStatus"] == "NOT_REQUIRED"
+    assert saved["extractedFields"] == {}
+    assert saved["ocrProgressPercent"] == 0
+    assert scheduled == []
+    assert photo_checks == []
+    assert score_refreshes == []
+    stored_document = database["documents"].documents[0]
+    assert Path(stored_document["storagePath"]).read_bytes() == content
+
+
+def test_submitted_verification_does_not_process_ordinary_document_contents(
+    monkeypatch,
+) -> None:
+    database = FakeDatabase()
+    application = {
+        "_id": "submitted-application",
+        "status": "SUBMITTED",
+        "verificationJobStatus": "QUEUED",
+        "requirementSnapshot": [
+            {"requirementId": "passport-requirement", "required": True}
+        ],
+        "applicableRequirementIds": ["passport-requirement"],
+    }
+    document = {
+        "_id": "submitted-passport",
+        "applicationId": application["_id"],
+        "requirementId": "passport-requirement",
+        "requirementCode": "passport",
+        "status": "UPLOADED",
+        "ocrStatus": "NOT_REQUIRED",
+        "storagePath": "retained-original.pdf",
+    }
+    database["visaapplications"].documents.append(application)
+    database["documents"].documents.append(document)
+    task_registry = {}
+    verification_calls = []
+    monkeypatch.setattr(verification_api, "_OCR_TASKS", task_registry)
+
+    def schedule_ocr(*_args):
+        raise AssertionError("Ordinary documents must not be sent for OCR")
+
+    async def verify_application(*_args):
+        verification_calls.append(True)
+        return SimpleNamespace(
+            status_code=200,
+            body=b'{"verification":{"status":"READY_FOR_STAFF_REVIEW"}}',
+        )
+
+    monkeypatch.setattr(verification_api, "_schedule_document_ocr", schedule_ocr)
+    monkeypatch.setattr(verification_api, "run_verification", verify_application)
+
+    asyncio.run(
+        verification_api.process_submitted_application_verification(
+            application["_id"], database, {"id": "staff-user", "role": "STAFF"}
+        )
+    )
+
+    saved_application = database["visaapplications"].documents[0]
+    saved_document = database["documents"].documents[0]
+    assert saved_application["verificationStatus"] == "READY_FOR_STAFF_REVIEW"
+    assert saved_application["verificationJobStatus"] == "COMPLETED"
+    assert saved_document["storagePath"] == "retained-original.pdf"
+    assert saved_document["status"] == "UPLOADED"
+    assert saved_document["ocrStatus"] == "NOT_REQUIRED"
+    assert verification_calls == [True]
+
+
+def test_automatic_review_verification_does_not_queue_duplicate_jobs(
+    entity_client: tuple[TestClient, FakeDatabase],
+    monkeypatch,
+) -> None:
+    client, database = entity_client
+    application = {
+        "_id": "draft-review-application",
+        "customer": "test-user",
+        "status": "DRAFT",
+    }
+    database["visaapplications"].documents.append(application)
+    queued: list[str] = []
+
+    async def process_review(application_id, _database, _principal, **_kwargs):
+        queued.append(application_id)
+
+    monkeypatch.setattr(
+        verification_api, "process_application_review_verification", process_review
+    )
+    headers = _headers("CUSTOMER")
+
+    first = client.post(
+        "/api/verification/auto",
+        json={"applicationId": application["_id"]},
+        headers=headers,
+    )
+    application["verificationJobStatus"] = "COMPLETED"
+    application["verificationStatus"] = "NEEDS_REVIEW"
+    second = client.post(
+        "/api/verification/auto",
+        json={"applicationId": application["_id"]},
+        headers=headers,
+    )
+    application["travelPurpose"] = "Business travel"
+    third = client.post(
+        "/api/verification/auto",
+        json={"applicationId": application["_id"]},
+        headers=headers,
+    )
+
+    assert first.status_code == 202
+    assert second.status_code == 202
+    assert third.status_code == 202
+    assert first.json()["verificationJobStatus"] == "QUEUED"
+    assert second.json()["verificationJobStatus"] == "COMPLETED"
+    assert third.json()["verificationJobStatus"] == "QUEUED"
+    assert queued == [application["_id"], application["_id"]]
+
+
+def test_submission_preserves_completed_needs_review_without_requeueing(
+    entity_client: tuple[TestClient, FakeDatabase],
+    monkeypatch,
+) -> None:
+    client, database = entity_client
+    application = {
+        "_id": "reviewed-needs-review",
+        "customer": "test-user",
+        "status": "DRAFT",
+        "verificationStatus": "NEEDS_REVIEW",
+        "verificationJobStatus": "COMPLETED",
+        "requirementSnapshot": [],
+        "applicableRequirementIds": [],
+        "applicantFieldSnapshot": [],
+    }
+    database["visaapplications"].documents.append(application)
+    queued: list[str] = []
+
+    async def process_submission(application_id, *_args, **_kwargs):
+        queued.append(application_id)
+
+    monkeypatch.setattr(
+        verification_api,
+        "process_submitted_application_verification",
+        process_submission,
+    )
+
+    response = client.put(
+        f"/api/applications/{application['_id']}",
+        json={"status": "SUBMITTED"},
+        headers=_headers("STAFF"),
+    )
+
+    assert response.status_code == 200
+    submitted = response.json()["application"]
+    assert submitted["status"] == "SUBMITTED"
+    assert submitted["verificationStatus"] == "NEEDS_REVIEW"
+    assert submitted["verificationJobStatus"] == "COMPLETED"
+    assert queued == []
+
+
+def test_review_verification_does_not_schedule_ocr_for_ordinary_documents(
+    monkeypatch,
+) -> None:
+    database = FakeDatabase()
+    application = {
+        "_id": "draft-review-ocr-failure",
+        "status": "DRAFT",
+        "verificationJobStatus": "QUEUED",
+        "requirementSnapshot": [],
+    }
+    document = {
+        "_id": "review-ocr-failure-document",
+        "applicationId": application["_id"],
+        "fileName": "passport.pdf",
+        "storagePath": "original-private-file.pdf",
+        "requirementCode": "passport",
+        "status": "UPLOADED",
+        "ocrStatus": "NOT_REQUIRED",
+    }
+    database["visaapplications"].documents.append(application)
+    database["documents"].documents.append(document)
+    verification_calls: list[bool] = []
+
+    async def verify_application(*_args):
+        verification_calls.append(True)
+        return SimpleNamespace(
+            status_code=200,
+            body=b'{"verification":{"status":"NEEDS_REVIEW"}}',
+        )
+
+    monkeypatch.setattr(verification_api, "_OCR_TASKS", {})
+    scheduled: list[str] = []
+
+    def schedule_ocr(document, *_args):
+        scheduled.append(document["_id"])
+        return False
+
+    monkeypatch.setattr(verification_api, "_schedule_document_ocr", schedule_ocr)
+    monkeypatch.setattr(verification_api, "run_verification", verify_application)
+
+    asyncio.run(
+        verification_api.process_application_review_verification(
+            application["_id"], database, {"id": "test-user", "role": "STAFF"}
+        )
+    )
+
+    saved_application = database["visaapplications"].documents[0]
+    saved_document = database["documents"].documents[0]
+    assert saved_application["status"] == "DRAFT"
+    assert saved_application["verificationStatus"] == "NEEDS_REVIEW"
+    assert saved_application["verificationJobStatus"] == "COMPLETED"
+    assert saved_document["ocrStatus"] == "NOT_REQUIRED"
+    assert saved_document["storagePath"] == "original-private-file.pdf"
+    assert verification_calls == [True]
+    assert scheduled == []
+
+
+def test_additional_document_upload_is_application_scoped_without_a_requirement(
+    entity_client: tuple[TestClient, FakeDatabase],
+    monkeypatch,
+    temporary_model_dir: Path,
+) -> None:
+    client, database = entity_client
+    database["visaapplications"].documents.append(
+        {
+            "_id": "application-additional-upload",
+            "customer": "test-user",
+            "visaTypeId": "visa-type",
+        }
+    )
+    scheduled_documents = []
+    monkeypatch.setattr(documents_api, "_PRIVATE_DIR", temporary_model_dir)
+    monkeypatch.setattr(
+        documents_api,
+        "_schedule_document_ocr",
+        lambda document, _database, _attempt: scheduled_documents.append(document)
+        or True,
+    )
+
+    response = client.post(
+        "/api/documents/upload",
+        data={
+            "applicationId": "application-additional-upload",
+            "additionalDocumentName": "Company Profile",
+            "employmentType": "company",
+        },
+        files={
+            "file": (
+                "company-profile.pdf",
+                b"%PDF-1.7\nadditional document",
+                "application/pdf",
+            )
+        },
+        headers=_headers("CUSTOMER"),
+    )
+
+    assert response.status_code == 201, response.text
+    document = response.json()["document"]
+    assert document["applicationId"] == "application-additional-upload"
+    assert document["requirementId"] == ""
+    assert document["requirementCode"] == "other_supporting_document"
+    assert (
+        documents_api._document_type({"code": document["requirementCode"]})
+        == "other"
+    )
+    assert document["requirementMaximumPoints"] == 0
+    assert document["isAdditionalDocument"] is True
+    assert document["additionalDocumentName"] == "Company Profile"
+    assert document["employmentType"] == "company"
+    assert document["fileName"] == "company-profile.pdf"
+    assert document["ocrStatus"] == "NOT_REQUIRED"
+    assert database["visarequirements"].documents == []
+    assert scheduled_documents == []
+
+
+def test_additional_document_metadata_is_preserved_in_verification_results() -> None:
+    result = verification_reports_api._public_document_result(
+        {
+            "_id": "additional-document-report",
+            "applicationId": "application-additional-upload",
+            "requirementId": "",
+            "requirementCode": "other_supporting_document",
+            "fileName": "company-profile.pdf",
+            "isAdditionalDocument": True,
+            "additionalDocumentName": "Company Profile",
+            "employmentType": "company",
+            "status": "PROCESSING",
+            "ocrStatus": "OCR_PENDING",
+        },
+        [],
+    )
+
+    assert result["isAdditionalDocument"] is True
+    assert result["additionalDocumentName"] == "Company Profile"
+    assert result["employmentType"] == "company"
+    assert result["requirementId"] == ""
+    assert result["assignedPoints"] == 0
+    assert result["awardedPoints"] == 0
+
+
+@pytest.mark.parametrize(
+    "requirement_code",
+    [
+        "passport",
+        "national_id",
+        "employment_letter",
+        "salary_slip",
+        "leave_letter",
+        "patent",
+        "business_registration",
+        "marriage_certificate",
+        "family_book",
+        "birth_certificate",
+        "other_supporting_document",
+        "photo",
+        "future_configured_evidence",
+    ],
+)
+def test_ordinary_document_upload_never_starts_ocr_or_content_verification(
+    entity_client: tuple[TestClient, FakeDatabase],
+    monkeypatch,
+    temporary_model_dir: Path,
+    requirement_code: str,
+) -> None:
+    client, database = entity_client
+    application = {
+        "_id": f"application-{requirement_code}",
+        "customer": "test-user",
+        "visaTypeId": "visa-type",
+    }
+    requirement = {
+        "_id": f"requirement-{requirement_code}",
+        "visaTypeId": "visa-type",
+        "code": requirement_code,
+        "acceptedFormats": ["png"],
+        "maxFileSize": 1024 * 1024,
+    }
+    database["visaapplications"].documents.append(application)
+    database["visarequirements"].documents.append(requirement)
+    monkeypatch.setattr(documents_api, "_PRIVATE_DIR", temporary_model_dir)
+    scheduled: list[str] = []
+    content_checks: list[str] = []
+    monkeypatch.setattr(
+        documents_api,
+        "_schedule_document_ocr",
+        lambda document, *_args: scheduled.append(document["_id"]) or True,
+    )
+
+    async def verify_content(document, *_args, **_kwargs):
+        content_checks.append(document["_id"])
+
+    monkeypatch.setattr(
+        documents_api, "_run_automated_document_verification", verify_content
+    )
+    response = client.post(
+        "/api/documents/upload",
+        data={
+            "applicationId": application["_id"],
+            "requirementId": requirement["_id"],
+        },
+        files={
+            "file": (
+                f"{requirement_code}.png",
+                b"\x89PNG\r\n\x1a\nsynthetic evidence",
+                "image/png",
+            )
+        },
+        headers=_headers("CUSTOMER"),
+    )
+
+    assert response.status_code == 201, response.text
+    document = response.json()["document"]
+    assert document["status"] == "UPLOADED"
+    assert document["workflowStatus"] == "UPLOADED"
+    assert document["ocrStatus"] == "NOT_REQUIRED"
+    assert document["extractedFields"] == {}
+    assert scheduled == []
+    assert content_checks == []
+
+
+def test_generic_ocr_endpoint_rejects_ordinary_documents_but_keeps_bank_ocr(
+    entity_client: tuple[TestClient, FakeDatabase],
+    monkeypatch,
+) -> None:
+    client, _database = entity_client
+    calls: list[str] = []
+
+    async def run_ocr(_content, _filename, requirement_code):
+        calls.append(requirement_code)
+        return {"fields": {}, "status": "completed"}
+
+    monkeypatch.setattr(documents_api, "_run_ocr", run_ocr)
+    headers = _headers("STAFF")
+
+    ordinary = client.post(
+        "/api/documents/ocr",
+        data={"requirement_code": "future_configured_evidence"},
+        files={"file": ("evidence.pdf", b"%PDF-1.7\nsynthetic", "application/pdf")},
+        headers=headers,
+    )
+    bank_statement = client.post(
+        "/api/documents/ocr",
+        data={"requirement_code": "bank_statement"},
+        files={"file": ("statement.pdf", b"%PDF-1.7\nsynthetic", "application/pdf")},
+        headers=headers,
+    )
+
+    assert ordinary.status_code == 409
+    assert bank_statement.status_code == 200
+    assert calls == ["bank_statement"]
+
+
+def test_bank_statement_upload_still_starts_ocr(
+    entity_client: tuple[TestClient, FakeDatabase],
+    monkeypatch,
+    temporary_model_dir: Path,
+) -> None:
+    client, database = entity_client
+    application = {
+        "_id": "application-bank-ocr",
+        "customer": "test-user",
+        "visaTypeId": "visa-type",
+    }
+    requirement = {
+        "_id": "requirement-bank-ocr",
+        "visaTypeId": "visa-type",
+        "code": "bank_statement",
+        "documentType": "BANK_STATEMENT",
+        "acceptedFormats": ["pdf"],
+        "maxFileSize": 1024 * 1024,
+        "maxFiles": 3,
+    }
+    database["visaapplications"].documents.append(application)
+    database["visarequirements"].documents.append(requirement)
+    monkeypatch.setattr(documents_api, "_PRIVATE_DIR", temporary_model_dir)
+    scheduled: list[str] = []
+    monkeypatch.setattr(
+        documents_api,
+        "_schedule_document_ocr",
+        lambda document, *_args: scheduled.append(document["_id"]) or True,
+    )
+
+    response = client.post(
+        "/api/documents/upload",
+        data={
+            "applicationId": application["_id"],
+            "requirementId": requirement["_id"],
+        },
+        files={
+            "file": (
+                "statement.pdf",
+                b"%PDF-1.7\nsynthetic statement",
+                "application/pdf",
+            )
+        },
+        headers=_headers("CUSTOMER"),
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["document"]["ocrStatus"] == "OCR_PENDING"
+    assert scheduled == [response.json()["document"]["_id"]]
+
+
+def test_ordinary_document_retry_endpoints_do_not_run_ocr_or_content_checks(
+    entity_client: tuple[TestClient, FakeDatabase],
+    monkeypatch,
+) -> None:
+    client, database = entity_client
+    database["documents"].documents.extend(
+        [
+            {
+                "_id": "retry-passport-ocr",
+                "applicationId": "retry-application",
+                "customerId": "test-user",
+                "requirementCode": "passport",
+                "status": "FAILED",
+                "workflowStatus": "OCR_FAILED",
+                "ocrStatus": "OCR_FAILED",
+                "ocrAttempt": 1,
+            },
+            {
+                "_id": "retry-passport-verification",
+                "applicationId": "retry-application",
+                "customerId": "test-user",
+                "requirementCode": "passport",
+                "status": "UPLOADED",
+                "workflowStatus": "UPLOADED",
+                "ocrStatus": "OCR_COMPLETED",
+                "extractedFields": {"surname": "SYNTHETIC"},
+            },
+        ]
+    )
+    scheduled: list[str] = []
+    content_checks: list[str] = []
+    monkeypatch.setattr(
+        documents_api,
+        "_schedule_document_ocr",
+        lambda document, *_args: scheduled.append(document["_id"]) or True,
+    )
+
+    async def verify_content(document, *_args, **_kwargs):
+        content_checks.append(document["_id"])
+
+    monkeypatch.setattr(
+        documents_api, "_run_automated_document_verification", verify_content
+    )
+    ocr_retry = client.post(
+        "/api/documents/retry-passport-ocr/ocr/retry",
+        headers=_headers("CUSTOMER"),
+    )
+    verification_retry = client.post(
+        "/api/documents/retry-passport-verification/verification/retry",
+        headers=_headers("STAFF"),
+    )
+
+    assert ocr_retry.status_code == 409
+    assert verification_retry.status_code == 409
+    assert scheduled == []
+    assert content_checks == []
+
+
+def test_application_review_does_not_schedule_ocr_for_ordinary_documents(
+    monkeypatch,
+) -> None:
+    database = FakeDatabase()
+    application = {
+        "_id": "evidence-only-review",
+        "status": "SUBMITTED",
+        "verificationJobStatus": "QUEUED",
+        "requirementSnapshot": [
+            {
+                "requirementId": "passport-requirement",
+                "code": "passport",
+                "required": True,
+            },
+        ],
+        "applicableRequirementIds": ["passport-requirement"],
+    }
+    document = {
+        "_id": "evidence-only-passport",
+        "applicationId": application["_id"],
+        "requirementId": "passport-requirement",
+        "requirementCode": "passport",
+        "status": "UPLOADED",
+        "ocrStatus": "NOT_REQUIRED",
+    }
+    database["visaapplications"].documents.append(application)
+    database["documents"].documents.append(document)
+    scheduled: list[str] = []
+    verification_calls: list[bool] = []
+
+    def schedule_ocr(document, *_args):
+        scheduled.append(document["_id"])
+        return False
+
+    async def verify_application(*_args):
+        verification_calls.append(True)
+        return SimpleNamespace(
+            status_code=200,
+            body=b'{"verification":{"status":"READY_FOR_STAFF_REVIEW"}}',
+        )
+
+    monkeypatch.setattr(verification_api, "_OCR_TASKS", {})
+    monkeypatch.setattr(verification_api, "_schedule_document_ocr", schedule_ocr)
+    monkeypatch.setattr(verification_api, "run_verification", verify_application)
+    asyncio.run(
+        verification_api.process_submitted_application_verification(
+            application["_id"],
+            database,
+            {"id": "staff-user", "role": "STAFF"},
+        )
+    )
+
+    assert scheduled == []
+    assert verification_calls == [True]
+    assert database["documents"].documents[0]["ocrStatus"] == "NOT_REQUIRED"
+
+
+def test_additional_document_upload_rejects_an_unknown_employment_type(
+    entity_client: tuple[TestClient, FakeDatabase],
+) -> None:
+    client, database = entity_client
+    database["visaapplications"].documents.append(
+        {
+            "_id": "application-invalid-additional-upload",
+            "customer": "test-user",
+            "visaTypeId": "visa-type",
+        }
+    )
+
+    response = client.post(
+        "/api/documents/upload",
+        data={
+            "applicationId": "application-invalid-additional-upload",
+            "additionalDocumentName": "Company Profile",
+            "employmentType": "company-owner",
+        },
+        files={
+            "file": (
+                "company-profile.pdf",
+                b"%PDF-1.7\nadditional document",
+                "application/pdf",
+            )
+        },
+        headers=_headers("CUSTOMER"),
+    )
+
+    assert response.status_code == 400
+    assert response.json()["message"] == (
+        "A valid employment type is required for additional documents"
+    )
+    assert database["documents"].documents == []
+
+
+def test_bank_statement_requirement_accepts_up_to_three_files(
+    entity_client: tuple[TestClient, FakeDatabase],
+    monkeypatch,
+    temporary_model_dir: Path,
+) -> None:
+    client, database = entity_client
+    database["visaapplications"].documents.append(
+        {
+            "_id": "application-bank-uploads",
+            "customer": "test-user",
+            "visaTypeId": "visa-type",
+        }
+    )
+    database["visarequirements"].documents.append(
+        {
+            "_id": "bank-requirement",
+            "visaTypeId": "visa-type",
+            "name": "Bank Statement",
+            "documentType": "BANK_STATEMENT",
+            "acceptedFormats": ["pdf"],
+            "maxFileSize": 10 * 1024 * 1024,
+            "allowMultiple": False,
+        }
+    )
+    monkeypatch.setattr(documents_api, "_PRIVATE_DIR", temporary_model_dir)
+    monkeypatch.setattr(
+        documents_api,
+        "_schedule_document_ocr",
+        lambda _document, _database, _attempt: True,
+    )
+
+    responses = [
+        client.post(
+            "/api/documents/upload",
+            data={
+                "applicationId": "application-bank-uploads",
+                "requirementId": "bank-requirement",
+            },
+            files={"file": (f"statement-{index}.pdf", b"%PDF-1.7\nstatement", "application/pdf")},
+            headers=_headers("CUSTOMER"),
+        )
+        for index in range(1, 5)
+    ]
+
+    assert [response.status_code for response in responses] == [
+        201,
+        201,
+        201,
+        409,
+    ]
+    assert "maximum of 3" in responses[-1].json()["message"]
+
+    database["documents"].documents.clear()
+    database["visaapplications"].documents.append(
+        {
+            "_id": "application-bank-uploads-limited",
+            "customer": "test-user",
+            "visaTypeId": "visa-type",
+        }
+    )
+    database["visarequirements"].documents.append(
+        {
+            "_id": "bank-requirement-limited",
+            "visaTypeId": "visa-type",
+            "name": "Limited Bank Statement",
+            "documentType": "BANK_STATEMENT",
+            "acceptedFormats": ["pdf"],
+            "maxFileSize": 10 * 1024 * 1024,
+            "maxFiles": 2,
+            "status": "ACTIVE",
+        }
+    )
+    limited_responses = [
+        client.post(
+            "/api/documents/upload",
+            data={
+                "applicationId": "application-bank-uploads-limited",
+                "requirementId": "bank-requirement-limited",
+            },
+            files={"file": (f"limited-{index}.pdf", b"%PDF-1.7\nstatement", "application/pdf")},
+            headers=_headers("CUSTOMER"),
+        )
+        for index in range(1, 4)
+    ]
+    assert [response.status_code for response in limited_responses] == [
+        201,
+        201,
+        409,
+    ], [response.json() for response in limited_responses]
+    assert "maximum of 2" in limited_responses[-1].json()["message"]
+
+
+def test_photo_upload_is_saved_without_content_verification(
     entity_client: tuple[TestClient, FakeDatabase],
     monkeypatch,
     temporary_model_dir: Path,
@@ -1759,21 +4208,10 @@ def test_photo_upload_uses_photo_checks_without_starting_ocr(
         lambda *_args: scheduled.append(True) or True,
     )
 
-    async def verify_photo(document, db, *, ocr_status, content_hash):
-        assert ocr_status == "NOT_REQUIRED"
-        await db["documents"].update_one(
-            {"_id": document["_id"]},
-            {
-                "$set": {
-                    "status": "NEEDS_REVIEW",
-                    "workflowStatus": "NEEDS_REVIEW",
-                    "ocrStatus": "NOT_REQUIRED",
-                    "ocrMessage": "OCR is not required for applicant photos.",
-                    "contentHash": content_hash,
-                }
-            },
-        )
-        return {"status": "NEEDS_REVIEW"}
+    content_checks = []
+
+    async def verify_photo(*_args, **_kwargs):
+        content_checks.append(True)
 
     monkeypatch.setattr(
         documents_api, "_run_automated_document_verification", verify_photo
@@ -1792,12 +4230,13 @@ def test_photo_upload_uses_photo_checks_without_starting_ocr(
     document = response.json()["document"]
     assert document["requirementCode"] == "photo"
     assert document["ocrStatus"] == "NOT_REQUIRED"
-    assert document["status"] == "NEEDS_REVIEW"
+    assert document["status"] == "UPLOADED"
     assert scheduled == []
+    assert content_checks == []
     assert documents_api._document_type({"code": "applicant_photo"}) == "photo"
 
 
-def test_retrying_photo_revalidates_image_without_starting_ocr(
+def test_retrying_photo_does_not_run_ocr_or_content_verification(
     entity_client: tuple[TestClient, FakeDatabase],
     monkeypatch,
 ) -> None:
@@ -1821,21 +4260,10 @@ def test_retrying_photo_revalidates_image_without_starting_ocr(
         "_schedule_document_ocr",
         lambda *_args: scheduled.append(True) or True,
     )
+    content_checks = []
 
-    async def verify_photo(document, db, *, ocr_status, content_hash):
-        assert ocr_status == "NOT_REQUIRED"
-        await db["documents"].update_one(
-            {"_id": document["_id"]},
-            {
-                "$set": {
-                    "status": "NEEDS_REVIEW",
-                    "workflowStatus": "NEEDS_REVIEW",
-                    "ocrStatus": "NOT_REQUIRED",
-                    "ocrMessage": "OCR is not required for applicant photos.",
-                }
-            },
-        )
-        return {"status": "NEEDS_REVIEW"}
+    async def verify_photo(*_args, **_kwargs):
+        content_checks.append(True)
 
     monkeypatch.setattr(
         documents_api, "_run_automated_document_verification", verify_photo
@@ -1845,10 +4273,9 @@ def test_retrying_photo_revalidates_image_without_starting_ocr(
         headers=_headers("CUSTOMER"),
     )
 
-    assert response.status_code == 200
-    assert response.json()["document"]["ocrStatus"] == "NOT_REQUIRED"
-    assert response.json()["document"]["status"] == "NEEDS_REVIEW"
+    assert response.status_code == 409
     assert scheduled == []
+    assert content_checks == []
 
 
 def test_verification_rejects_a_duplicate_in_progress_request(
@@ -1883,6 +4310,7 @@ def test_ocr_retry_clears_stale_results_and_returns_to_processing(
         "_id": "retry-document",
         "applicationId": "retry-application",
         "customerId": "test-user",
+        "requirementCode": "bank_statement",
         "status": "FAILED",
         "workflowStatus": "FAILED",
         "ocrStatus": "OCR_FAILED",
@@ -1924,6 +4352,7 @@ def test_manual_document_review_requires_a_reason_and_records_overrides(
         "_id": "document-review",
         "applicationId": "application-review",
         "customerId": "test-user",
+        "requirementCode": "bank_statement",
         "status": "PENDING",
         "ocrStatus": "OCR_PROCESSING",
         "ocrPagesProcessed": 0,
@@ -1985,7 +4414,7 @@ def test_manual_document_review_requires_a_reason_and_records_overrides(
     assert len(document["manualReviewHistory"]) == 2
 
 
-def test_source_review_report_reload_uses_current_persisted_bank_score(
+def test_source_review_report_reload_keeps_last_finalized_bank_score(
     entity_client: tuple[TestClient, FakeDatabase],
     monkeypatch,
 ) -> None:
@@ -2127,10 +4556,16 @@ def test_source_review_report_reload_uses_current_persisted_bank_score(
         json={"action": "SOURCE_UNVERIFIED", "sourceCategory": "UNKNOWN"},
     )
     assert saved.status_code == 200, saved.text
-    assert saved.json()["bankStatementAnalysis"]["computedBankScore"]["points"] == 29.54
-    assert saved.json()["bankStatementAnalysis"]["bankStatementScore"]["pendingTransactionReviews"] == 39
-    assert saved.json()["bankStatementAnalysis"]["bankStatementScore"]["totalPenaltyPoints"] == 0.5
-    assert saved.json()["bankStatementAnalysis"]["sourceReviewStatus"] == "UNVERIFIED"
+    assert "bankStatementAnalysis" not in saved.json()
+    assert saved.json()["transactionReview"]["status"] == "UNVERIFIED"
+    assert saved.json()["transactionReview"]["sourceDeduction"]["points"] == 0
+    assert saved.json()["sourceReviewRecalculationStatus"] == "NOT_FINALIZED"
+    persisted_document = next(
+        item
+        for item in database["documents"].documents
+        if item["_id"] == document_id
+    )
+    assert persisted_document["bankStatementAnalysis"] == pre_review_analysis
 
     database["verifications"].documents.append(
         {
@@ -2176,8 +4611,8 @@ def test_source_review_report_reload_uses_current_persisted_bank_score(
         for item in detailed_score["computedBankScore"]["components"]
     }
 
-    assert report_score["computedBankScore"]["points"] == 29.54
-    assert report_score["requirementContribution"]["points"] == 29.54
+    assert report_score["computedBankScore"]["points"] == 30.04
+    assert report_score["requirementContribution"]["points"] == 30.04
     assert report_score["computedBankScore"]["maximum"] == 45
     assert report_score["score"]["points"] == report_score["computedBankScore"]["points"]
     assert (
@@ -2187,19 +4622,405 @@ def test_source_review_report_reload_uses_current_persisted_bank_score(
     assert displayed_categories == {
         "ending_balance": 7.88,
         "starting_balance": 6.66,
-        "transaction_history": 8.25,
+        "transaction_history": 8.75,
         "transaction_period": 6.75,
     }
-    assert history["points"] == 8.25
-    assert sum(displayed_categories.values()) == 29.54
-    assert detailed_score["bankStatementScore"]["points"] == 29.54
-    assert detailed_score["computedBankScore"]["points"] == 29.54
-    assert detailed_score["requirementContribution"]["points"] == 29.54
-    assert detailed_score["bankStatementScore"]["pendingTransactionReviews"] == 39
+    assert history["points"] == 8.75
+    assert sum(displayed_categories.values()) == 30.04
+    assert detailed_score["bankStatementScore"]["points"] == 30.04
+    assert detailed_score["computedBankScore"]["points"] == 30.04
+    assert detailed_score["requirementContribution"]["points"] == 30.04
+    assert detailed_score["bankStatementScore"]["pendingTransactionReviews"] == 40
     assert detailed_score["confirmedBankScore"]["status"] == "NOT_YET_CONFIRMED"
     assert detailed_score["staffReviewStatus"] == "PENDING_REVIEW"
     assert detailed_score["documentReviewStatus"] == "PENDING_REVIEW"
     assert detailed_score["authenticityStatus"] == "NOT_VERIFIED"
+
+
+def test_saved_bank_requirement_validation_is_persisted_and_returned(
+    entity_client: tuple[TestClient, FakeDatabase],
+    monkeypatch,
+) -> None:
+    client, database = entity_client
+    visa_code = "VISA-HK-TOU-SIN-V90D-15D-VS-KHM"
+    requirement = {
+        "requirementId": "bank-requirement",
+        "code": "bank_statement",
+        "documentType": "BANK_STATEMENT",
+        "name": "Bank statement",
+        "required": True,
+        "weight": 60,
+        "documentConfiguration": {
+            "minimumStatementPeriodMonths": 1,
+            "minimumBalanceUsd": 1000,
+            "moneyInThresholdUsd": 2000,
+            "moneyOutThresholdUsd": 1000,
+            "lowBalanceThresholdUsd": 1000,
+            "currency": "USD",
+        },
+    }
+    database["visaapplications"].documents.append(
+        {
+            "_id": "bank-case",
+            "customer": "test-user",
+            "visaTypeId": "hk-visa",
+            "visaTypeCode": visa_code,
+            "requirementSnapshot": [requirement],
+            "status": "DRAFT",
+        }
+    )
+    database["visatypes"].documents.append(
+        {"_id": "hk-visa", "visaTypeCode": visa_code, "name": "Hong Kong"}
+    )
+    database["documents"].documents.append(
+        {
+            "_id": "bank-document",
+            "applicationId": "bank-case",
+            "requirementId": "bank-requirement",
+            "requirementCode": "bank_statement",
+            "documentReference": "DOC-C004B09A6C0B",
+            "fileName": "statement.pdf",
+            "status": "NEEDS_REVIEW",
+            "ocrStatus": "OCR_COMPLETED",
+            "ocrTotalPages": 5,
+            "ocrPagesProcessed": 5,
+            "ocrProgressPercent": 100,
+            "ocrPageNumbers": [1, 2, 3, 4, 5],
+            "extractedFields": {
+                "statementStartDate": "2026-08-01",
+                "statementEndDate": "2026-08-27",
+                "closingBalance": 21125.60,
+                "currency": "USD",
+            },
+            "bankStatementAnalysis": {
+                "statementPeriod": {
+                    "startDate": "2026-08-01",
+                    "endDate": "2026-08-27",
+                },
+                "monthlyBalanceChecks": [],
+            },
+        }
+    )
+
+    async def keep_analysis(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(
+        documents_api, "_persist_initial_bank_statement_analysis", keep_analysis
+    )
+    response = client.get(
+        "/api/verification/results/bank-case", headers=_headers("STAFF")
+    )
+
+    assert response.status_code == 200, response.text
+    result_document = response.json()["documents"][0]
+    validation = result_document["bankStatementRequirementValidation"]
+    assert validation["status"] == "PASS"
+    assert validation["balanceStatus"] == "PASS"
+    assert "periodStatus" not in validation
+    assert "minimumStatementPeriodMonths" not in validation
+    assert validation["applicationId"] == "bank-case"
+    assert validation["documentReference"] == "DOC-C004B09A6C0B"
+    assert result_document["status"] == "NEEDS_REVIEW"
+    saved = next(
+        item
+        for item in database["documents"].documents
+        if item["_id"] == "bank-document"
+    )
+    persisted_validation = saved["bankStatementRequirementValidation"]
+    assert persisted_validation["applicationId"] == validation["applicationId"]
+    assert persisted_validation["documentReference"] == validation["documentReference"]
+    assert persisted_validation["configurationFingerprint"] == validation[
+        "configurationFingerprint"
+    ]
+    saved_application = next(
+        item
+        for item in database["visaapplications"].documents
+        if item["_id"] == "bank-case"
+    )
+    assert (
+        saved_application["requirementSnapshot"][0]["documentConfiguration"][
+            "minimumStatementPeriodMonths"
+        ]
+        == 1
+    )
+
+
+def test_results_reconcile_stale_finalized_bank_statement_status(
+    entity_client: tuple[TestClient, FakeDatabase],
+    monkeypatch,
+) -> None:
+    client, database = entity_client
+    bank_requirement = {
+        "requirementId": "bank-requirement",
+        "code": "bank_statement",
+        "documentType": "BANK_STATEMENT",
+        "name": "Bank_statement",
+        "required": True,
+        "maximumEarnedPoints": 45,
+        "weight": 45,
+        "acceptedFormats": ["pdf"],
+    }
+    passport_requirement = {
+        "requirementId": "passport-requirement",
+        "code": "passport",
+        "name": "Passport",
+        "required": True,
+        "maximumEarnedPoints": 5,
+        "weight": 5,
+    }
+    database["visaapplications"].documents.append(
+        {
+            "_id": "stale-bank-case",
+            "customer": "test-user",
+            "visaTypeId": "stale-bank-visa",
+            "status": "SUBMITTED",
+            "requirementSnapshot": [bank_requirement, passport_requirement],
+            "ordinaryRequirementAssessmentCurrent": True,
+        }
+    )
+    database["customers"].documents.append(
+        {"_id": "test-user", "fullName": "SUY MENGLY"}
+    )
+    database["visatypes"].documents.append(
+        {"_id": "stale-bank-visa", "name": "Japan Tourist Visa"}
+    )
+    database["documents"].documents.append(
+        {
+            "_id": "stale-bank-document",
+            "applicationId": "stale-bank-case",
+            "requirementId": "bank-requirement",
+            "requirementCode": "bank_statement",
+            "fileName": "Kom Dalin - Bank Statement 3 Months.pdf",
+            "mimeType": "application/pdf",
+            "status": "NEEDS_REVIEW",
+            "workflowStatus": "NEEDS_REVIEW",
+            "ocrStatus": "OCR_COMPLETED",
+            "ocrTotalPages": 1,
+            "ocrPagesProcessed": 1,
+            "ocrProgressPercent": 100,
+            "ocrPageNumbers": [1],
+            "extractedFields": {
+                "accountHolderName": "KOM DALIN",
+                "statementStartDate": "2026-01-01",
+                "statementEndDate": "2026-03-31",
+            },
+            "staffReviewStatus": "CONFIRMED",
+            "documentReviewStatus": "CONFIRMED",
+            "financialEvidenceStatus": "VERIFIED",
+            "abaStatementAnalysis": {
+                "analysisRevision": "verified-revision",
+                "reviewStatus": "VERIFIED",
+                "reconciliationStatus": "RECONCILED",
+                "statementStrengthScore": 5.5,
+                "score": {"provisional": False},
+                "reviewBlockers": [],
+                "staffReviewStatus": "CONFIRMED",
+                "documentReviewStatus": "CONFIRMED",
+                "financialEvidenceStatus": "VERIFIED",
+            },
+            "bankStatementAnalysis": {
+                "financialRequirementStatus": "PASS",
+                "bankStatementScore": {
+                    "available": True,
+                    "points": 42.5,
+                    "maximum": 45,
+                    "components": {
+                        "ending_balance": {
+                            "available": True,
+                            "points": 22.5,
+                            "maximum": 22.5,
+                        },
+                        "starting_balance": {
+                            "available": True,
+                            "points": 6.75,
+                            "maximum": 6.75,
+                        },
+                        "transaction_history": {
+                            "available": True,
+                            "points": 6.5,
+                            "maximum": 9,
+                        },
+                        "transaction_period": {
+                            "available": True,
+                            "points": 6.75,
+                            "maximum": 6.75,
+                        },
+                    },
+                },
+            },
+            "automatedVerification": {
+                "status": "NEEDS_REVIEW",
+                "baseStatus": "VERIFIED",
+                "checks": [{"code": "BANK_INTERNAL", "status": "PASSED"}],
+                "crossDocumentChecks": [
+                    {
+                        "code": "CROSS_PASSPORT_MISSING",
+                        "status": "NEEDS_REVIEW",
+                        "reason": "The passport requirement is missing.",
+                    }
+                ],
+                "reasons": ["The passport requirement is missing."],
+            },
+        }
+    )
+
+    async def keep_analysis(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(
+        documents_api, "_persist_initial_bank_statement_analysis", keep_analysis
+    )
+    response = client.get(
+        "/api/verification/results/stale-bank-case",
+        headers=_headers("STAFF"),
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    bank_document = body["documents"][0]
+    assert bank_document["status"] == "VERIFIED"
+    assert bank_document["awardedPoints"] == 42.5
+    bank_score = next(
+        item
+        for item in body["summary"]["requirementScores"]
+        if item["requirementId"] == "bank-requirement"
+    )
+    assert bank_score["earnedPoints"] == 42.5
+    assert body["summary"]["earnedPoints"] == 42.5
+    assert body["summary"]["maximumPoints"] == 50
+    assert body["summary"]["status"] == "NEEDS_REVIEW"
+    saved = next(
+        item
+        for item in database["documents"].documents
+        if item["_id"] == "stale-bank-document"
+    )
+    assert saved["status"] == "VERIFIED"
+    assert saved["automatedVerification"]["status"] == "NEEDS_REVIEW"
+
+
+def test_profile_assessment_returns_persisted_bank_requirement_validation(
+    entity_client: tuple[TestClient, FakeDatabase],
+) -> None:
+    client, database = entity_client
+    requirement = {
+        "requirementId": "profile-bank",
+        "code": "bank_statement",
+        "documentType": "BANK_STATEMENT",
+        "name": "Bank statement",
+        "required": True,
+        "scoringMode": "FIXED",
+        "maximumEarnedPoints": "60",
+        "minimumEarnedPoints": "0",
+        "weight": 60,
+        "documentConfiguration": {
+            "minimumStatementPeriodMonths": 1,
+            "minimumBalanceUsd": 1000,
+            "moneyInThresholdUsd": 2000,
+            "moneyOutThresholdUsd": 1000,
+            "lowBalanceThresholdUsd": 1000,
+            "currency": "USD",
+        },
+    }
+    snapshot = {
+        "id": "profile-bank-v1",
+        "status": "PUBLISHED",
+        "scoringVersion": "evidence-v3",
+        "version": "1",
+        "name": "Bank validation profile",
+        "visaTypeId": "hk-visa",
+        "countryId": "HK",
+        "timezone": "Asia/Phnom_Penh",
+        "requirements": [requirement],
+    }
+    application = {
+        "_id": "profile-bank-case",
+        "customer": "test-user",
+        "visaTypeId": "hk-visa",
+        "visaTypeCode": "VISA-HK-TOU-SIN-V90D-15D-VS-KHM",
+        "policyVersionId": snapshot["id"],
+        "evidencePolicySnapshot": snapshot,
+        "requirementSnapshot": [requirement],
+        "status": "DRAFT",
+    }
+    document = {
+        "_id": "profile-bank-document",
+        "applicationId": application["_id"],
+        "requirementId": "profile-bank",
+        "requirementCode": "bank_statement",
+        "documentReference": "DOC-C004B09A6C0B",
+        "fileName": "statement.pdf",
+        "status": "NEEDS_REVIEW",
+        "ocrStatus": "OCR_COMPLETED",
+        "ocrTotalPages": 5,
+        "ocrPagesProcessed": 5,
+        "ocrProgressPercent": 100,
+        "ocrPageNumbers": [1, 2, 3, 4, 5],
+        "extractedFields": {
+            "statementStartDate": "2026-08-01",
+            "statementEndDate": "2026-08-27",
+            "closingBalance": 21125.60,
+            "currency": "USD",
+        },
+        "bankStatementAnalysis": {
+            "statementPeriod": {
+                "startDate": "2026-08-01",
+                "endDate": "2026-08-27",
+            },
+            "monthlyBalanceChecks": [],
+        },
+    }
+    database["visaapplications"].documents.append(application)
+    database["documents"].documents.append(document)
+
+    assessed = client.post(
+        "/api/verification/run",
+        json={"applicationId": application["_id"]},
+        headers=_headers("STAFF"),
+    )
+
+    assert assessed.status_code == 200, assessed.text
+    verification = assessed.json()["verification"]
+    assert verification["results"], verification
+    assert verification["results"][0]["bankStatementRequirementChecks"], verification
+    check = verification["results"][0]["bankStatementRequirementChecks"][0]
+    assert check["status"] == "PASS"
+    assert check["balanceStatus"] == "PASS"
+    assert "periodStatus" not in check
+    assert "minimumStatementPeriodMonths" not in check
+    assert check["applicationId"] == application["_id"]
+    assert check["documentId"] == document["_id"]
+    assert check["documentReference"] == "DOC-C004B09A6C0B"
+    assert verification["results"][0]["bankStatements"][0]["documentId"] == (
+        document["_id"]
+    )
+    saved_validation = database["documents"].documents[0][
+        "bankStatementRequirementValidation"
+    ]
+    assert saved_validation["applicationId"] == check["applicationId"]
+    assert saved_validation["documentId"] == check["documentId"]
+    assert saved_validation["status"] == check["status"]
+    assert saved_validation["configurationFingerprint"] == check[
+        "configurationFingerprint"
+    ]
+    assert database["documents"].documents[0]["status"] == "NEEDS_REVIEW"
+
+    refreshed = client.get(
+        "/api/verification/results/profile-bank-case",
+        headers=_headers("STAFF"),
+    )
+    assert refreshed.status_code == 200, refreshed.text
+    returned_validation = refreshed.json()["documents"][0][
+        "bankStatementRequirementValidation"
+    ]
+    assert returned_validation["status"] == "PASS"
+    assert returned_validation["applicationId"] == application["_id"]
+    assert returned_validation["documentId"] == document["_id"]
+    returned_at = datetime.fromisoformat(
+        returned_validation["evaluatedAt"].replace("Z", "+00:00")
+    )
+    assessed_at = datetime.fromisoformat(check["evaluatedAt"].replace("Z", "+00:00"))
+    assert abs((returned_at - assessed_at).total_seconds()) < 0.001
 
 
 def test_verification_results_are_customer_scoped_and_mask_passport(
@@ -2250,11 +5071,13 @@ def test_verification_results_are_customer_scoped_and_mask_passport(
             "applicationId": "report-application",
             "requirementId": "passport",
             "status": "PENDING",
-            "ocrStatus": "OCR_COMPLETED",
-            "ocrTotalPages": 1,
-            "ocrPagesProcessed": 1,
+            "ocrStatus": "OCR_PARTIAL",
+            "ocrTotalPages": 8,
+            "ocrPagesProcessed": 8,
             "ocrProgressPercent": 100,
-            "ocrPageNumbers": [1],
+            "ocrPageNumbers": list(range(1, 9)),
+            "ocrMessage": "Some extracted evidence requires review.",
+            "ocrFailedPages": [5],
         }
     )
     database["verifications"].documents.append(
@@ -2273,7 +5096,13 @@ def test_verification_results_are_customer_scoped_and_mask_passport(
     assert checked.status_code == 200
     assert checked.json()["summary"]["verificationPercentage"] == 0
     assert checked.json()["summary"]["submissionCompleteness"] == 100
-    assert checked.json()["summary"]["documentReadiness"] == 0
+    assert checked.json()["summary"]["documentReadiness"] == 100
+    result_document = checked.json()["documents"][0]
+    assert result_document["ocrCompleted"] is False
+    assert result_document["ocrStatus"] == "OCR_PARTIAL"
+    assert result_document["pagesProcessed"] == result_document["totalPages"] == 8
+    assert result_document["ocrMessage"] == "Some extracted evidence requires review."
+    assert result_document["ocrFailedPages"] == [5]
     assert "staffVerificationPercentage" not in checked.json()["summary"]
     assert "staffDocumentReadiness" not in checked.json()["summary"]
 
@@ -2285,7 +5114,7 @@ def test_verification_results_are_customer_scoped_and_mask_passport(
     assert hidden.status_code == 404
 
 
-def test_prediction_and_finalization_are_blocked_while_ocr_is_pending(
+def test_stale_ordinary_ocr_state_does_not_block_prediction_or_finalization(
     entity_client: tuple[TestClient, FakeDatabase],
 ) -> None:
     client, database = entity_client
@@ -2293,13 +5122,23 @@ def test_prediction_and_finalization_are_blocked_while_ocr_is_pending(
         {
             "_id": "pending-application",
             "customer": "test-user",
-            "requirementSnapshot": [],
+            "requirementSnapshot": [
+                {
+                    "requirementId": "passport",
+                    "name": "Passport",
+                    "code": "passport",
+                    "required": True,
+                    "weight": 100,
+                }
+            ],
         }
     )
     database["documents"].documents.append(
         {
             "_id": "pending-document",
             "applicationId": "pending-application",
+            "requirementId": "passport",
+            "requirementCode": "passport",
             "status": "PENDING",
             "ocrStatus": "OCR_PROCESSING",
             "ocrPagesProcessed": 1,
@@ -2317,10 +5156,10 @@ def test_prediction_and_finalization_are_blocked_while_ocr_is_pending(
         headers=_headers("STAFF"),
     )
 
-    assert prediction.status_code == 409
-    assert "OCR" in prediction.json()["message"]
+    assert prediction.status_code == 200
+    assert prediction.json()["prediction"]["status"] == "UNAVAILABLE"
     assert finalization.status_code == 409
-    assert "OCR" in finalization.json()["message"]
+    assert "OCR" not in finalization.json()["message"]
 
 
 def test_finalization_generates_one_receipt_and_public_qr_verifies_it(

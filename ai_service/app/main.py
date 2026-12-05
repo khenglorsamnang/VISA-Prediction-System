@@ -27,6 +27,7 @@ from mrz_parser import clean_mrz_line, parse_mrz
 from .ocr_engine import (
     OCRCancelledError,
     OCRDocument,
+    OCRPage,
     OCRProcessingError,
     OCRService,
     PDFPageLimitError,
@@ -239,7 +240,9 @@ app.add_middleware(
 class OCRResponse(BaseModel):
     filename: str
     extracted_text: str = ""
-    confidence: float = 0.0
+    # None means text came from an embedded PDF layer or the engine did not
+    # provide recognition scores; it is not equivalent to a 0% OCR score.
+    confidence: float | None = None
     document_type: str = "unknown"
     fields: dict[str, Any] = Field(default_factory=dict)
     field_evidence: dict[str, dict[str, Any]] = Field(default_factory=dict)
@@ -848,6 +851,82 @@ def fallback_extract_fields(
         )[0].strip(" \t,;|")
         return value or None
 
+    def find_passport_label_value(labels: str, *, max_length: int = 120):
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        label = re.compile(rf"^\s*(?:{labels})\s*(?:[:#|–—-]\s*)?(.*)$", re.I)
+        any_passport_label = re.compile(
+            r"^\s*(?:passport\s*(?:number|no\.?|#)|document\s*(?:number|no\.?|#)|"
+            r"full\s+name|name\s+of\s+holder|surname|last\s+name|family\s+name|"
+            r"given\s+names?|first\s+names?|nationality|issuing\s+country|"
+            r"country\s+of\s+issue|date\s+of\s+birth|birth\s+date|DOB|"
+            r"date\s+of\s+expiry|expiry\s+date|expiration\s+date|valid\s+until|"
+            r"sex|gender|date\s+of\s+issue|issue\s+date|issued\s+on|"
+            r"issuing\s+authority|authority\s+of\s+issue|passport\s+authority)"
+            r"\b\s*(?:[:#|–—-]|$)",
+            re.I,
+        )
+        for index, line in enumerate(lines):
+            match = label.match(line)
+            if not match:
+                continue
+            value = match.group(1).strip(" \t,;|:")
+            if not value and index + 1 < len(lines):
+                candidate = lines[index + 1].strip(" \t,;|:")
+                if candidate and not any_passport_label.match(candidate):
+                    value = candidate
+            if not value:
+                continue
+            value = re.split(r"\s{2,}|\s+\|\s+", value, maxsplit=1)[0]
+            value = value.strip(" \t,;|")
+            if value:
+                return value[:max_length]
+        return None
+
+    def find_passport_name() -> tuple[str | None, str | None, str | None]:
+        """Read only labelled visible name values; never guess from nearby text."""
+        def valid_name(value: str | None) -> str | None:
+            if (
+                value
+                and not re.search(
+                    r"\b(?:nationality|date|birth|expiry|passport|document|sex|gender)\b",
+                    value,
+                    re.I,
+                )
+                and re.fullmatch(
+                    r"[^\W\d_](?:[^\W\d_]|[ .,'’-]){0,98}",
+                    value,
+                    re.UNICODE,
+                )
+            ):
+                return re.sub(r"\s+", " ", value)
+            return None
+
+        full_name = valid_name(find_passport_label_value(
+            r"(?:full\s+name|name\s+of\s+holder|nom\s+complet)"
+            r"(?:\s*/\s*[A-Za-zÀ-ÖØ-öø-ÿ]+)?"
+        ))
+        if full_name:
+            return None, None, full_name
+        combined_name = valid_name(find_passport_label_value(
+            r"(?:surname\s*/\s*given\s+names?|nom\s*/\s*prénoms?)"
+        ))
+        if combined_name:
+            return None, None, combined_name
+        surname = valid_name(find_passport_label_value(
+            r"(?:surname|last\s+name|family\s+name|nom\s+de\s+famille|nom)"
+            r"(?:\s*/\s*[A-Za-zÀ-ÖØ-öø-ÿ]+)?"
+        ))
+        given_names = valid_name(find_passport_label_value(
+            r"(?:given\s+names?|first\s+names?|prénoms?|prenom)"
+            r"(?:\s*/\s*[A-Za-zÀ-ÖØ-öø-ÿ]+)?"
+        ))
+        combined_name = (
+            " ".join((surname, given_names))
+            if surname and given_names
+            else None
+        )
+        return surname, given_names, combined_name
+
     requirement_code = _normalize_document_type(requirement_code)
 
     # -----------------------------------------------------
@@ -1012,24 +1091,46 @@ def fallback_extract_fields(
     # -----------------------------------------------------
 
     elif requirement_code == "passport":
-        passport_number = find_text(
+        passport_number = find_passport_label_value(
             r"(?:passport\s*(?:number|no\.?|#)|document\s*(?:number|no\.?))",
             max_length=40,
         )
-        full_name = find_text(
-            r"(?:full\s+name|name\s+of\s+holder|surname\s*/?\s*given\s+names?)",
-            max_length=100,
+        surname, given_names, full_name = find_passport_name()
+        nationality = find_passport_label_value(r"nationality", max_length=50)
+        issuing_country = find_passport_label_value(
+            r"(?:issuing\s+country|country\s+of\s+issue)",
+            max_length=50,
         )
-        nationality = find_text(r"nationality", max_length=50)
-        birth = find_date(
+        birth_text = find_passport_label_value(
             r"(?:date\s+of\s+birth|birth\s+date|DOB)"
         )
-
-        expiry = find_date(
+        expiry_text = find_passport_label_value(
             r"(?:date\s+of\s+expiry|expiry\s+date|"
-            r"expiration\s+date|valid\s+until)"
+            r"expiration\s+date|valid\s+until|validity)"
         )
-
+        issue_text = find_passport_label_value(
+            r"(?:date\s+of\s+issue|issue\s+date|issued\s+on)"
+        )
+        birth_match = DATE_PATTERN.search(birth_text or "")
+        expiry_match = DATE_PATTERN.search(expiry_text or "")
+        issue_match = DATE_PATTERN.search(issue_text or "")
+        birth = normalize_date(birth_match.group(0)) if birth_match else None
+        expiry = normalize_date(expiry_match.group(0)) if expiry_match else None
+        issue_date = normalize_date(issue_match.group(0)) if issue_match else None
+        sex_value = find_passport_label_value(r"(?:sex|gender)", max_length=20)
+        if sex_value:
+            normalized_sex = sex_value.strip().upper()
+            sex_value = (
+                "F"
+                if normalized_sex in {"F", "FEMALE"}
+                else "M"
+                if normalized_sex in {"M", "MALE"}
+                else sex_value.strip()
+            )
+        issuing_authority = find_passport_label_value(
+            r"(?:issuing\s+authority|passport\s+authority|authority\s+of\s+issue|authority)",
+            max_length=100,
+        )
         if birth:
             fields["dateOfBirth"] = birth
         if passport_number:
@@ -1038,11 +1139,23 @@ def fallback_extract_fields(
             )
         if full_name:
             fields["fullName"] = full_name
+        if surname:
+            fields["surname"] = surname
+        if given_names:
+            fields["givenNames"] = given_names
         if nationality:
             fields["nationality"] = nationality
-
+        if issuing_country:
+            fields["issuingCountry"] = issuing_country
         if expiry:
             fields["expiryDate"] = expiry
+        if issue_date:
+            fields["issueDate"] = issue_date
+        if sex_value:
+            fields["sex"] = sex_value
+            fields["gender"] = sex_value
+        if issuing_authority:
+            fields["issuingAuthority"] = issuing_authority
 
     elif requirement_code == "national_id":
         national_id_number = find_text(
@@ -1117,24 +1230,100 @@ def fallback_extract_fields(
             fields["expiryDate"] = expiry
 
     elif requirement_code == "employment_letter":
-        for field, labels in (
-            ("fullName", r"(?:employee|staff|applicant)\s+name|full\s+name"),
-            ("employerName", r"(?:employer|company|organization)\s+name"),
-            ("jobTitle", r"(?:job|position|designation)\s+title|occupation"),
-        ):
-            value = find_text(labels)
+        employment_labels = {
+            "fullName": (
+                r"(?:employee|staff|applicant)\s+name|full\s+name|"
+                r"name\s+of\s+(?:employee|applicant)"
+            ),
+            "employerName": (
+                r"(?:employer(?:\s+name)?|company(?:\s+name)?|"
+                r"organization(?:\s+name)?|organisation(?:\s+name)?|"
+                r"name\s+of\s+(?:employer|company|organization))"
+            ),
+            "jobTitle": (
+                r"(?:job\s+title|job\s+position|position(?:\s+title)?|"
+                r"designation|occupation|title\s+of\s+(?:job|position))"
+            ),
+            "monthlySalary": (
+                r"(?:gross\s+monthly\s+salary|monthly\s+(?:salary|income|"
+                r"remuneration)|(?:salary|income)\s+per\s+month|"
+                r"basic\s+salary|salary)"
+            ),
+            "documentDate": (
+                r"(?:date\s+of\s+(?:issue|issuance)|issue\s+date|"
+                r"issued\s+on|certificate\s+date|letter\s+date|document\s+date|date)"
+            ),
+        }
+
+        def find_employment_value(field: str) -> str | None:
+            label_patterns = employment_labels[field]
+            label_pattern = re.compile(
+                rf"^\s*(?:{label_patterns})(?:\s*[:#|\-–—]\s*|\s*$)(.*)$",
+                re.I,
+            )
+            all_labels = re.compile(
+                rf"^\s*(?:{'|'.join(employment_labels.values())})"
+                r"(?:\s*[:#|\-–—]|\s*$)",
+                re.I,
+            )
+            lines = text.splitlines()
+            for line_index, line in enumerate(lines):
+                cells = re.split(r"\s*\|\s*|\t+", line.strip())
+                for cell_index, cell in enumerate(cells):
+                    match = label_pattern.match(cell)
+                    if not match:
+                        continue
+                    value = match.group(1).strip(" \t,;|:")
+                    candidates = [
+                        *cells[cell_index + 1:],
+                        *lines[line_index + 1:],
+                    ]
+                    if not value:
+                        for candidate in candidates:
+                            candidate = candidate.strip(" \t,;|:")
+                            if not candidate:
+                                continue
+                            if all_labels.match(candidate):
+                                break
+                            value = candidate
+                            break
+                    if not value or re.match(
+                        r"^(?:address|phone|email|telephone)\b",
+                        value,
+                        re.I,
+                    ):
+                        continue
+                    value = re.split(r"\s{2,}|\s+\|\s+", value, maxsplit=1)[0]
+                    return value.strip(" \t,;|")[:120] or None
+            return None
+
+        for field in ("fullName", "employerName", "jobTitle"):
+            value = find_employment_value(field)
             if value:
                 fields[field] = value
-        salary = find_amount(
-            r"(?:monthly\s+salary|salary\s+per\s+month|monthly\s+income|salary)"
-        )
-        if salary:
-            fields["monthlySalary"] = salary["amount"]
-            if salary["currency"]:
-                fields["currency"] = salary["currency"]
-        document_date = find_date(
-            r"(?:date\s+of\s+issue|issued\s+on|certificate\s+date|date)"
-        )
+        salary_text = find_employment_value("monthlySalary")
+        salary_match = AMOUNT_TOKEN.search(salary_text or "")
+        if salary_match:
+            salary = normalize_amount(salary_match.group(0))
+            if salary is not None:
+                fields["monthlySalary"] = salary
+                currency_match = re.search(
+                    r"\b(USD|KHR|RIEL|EUR|THB)\b|[$៛]",
+                    salary_text or "",
+                    re.I,
+                )
+                if currency_match:
+                    currency = currency_match.group(0).upper()
+                    fields["currency"] = (
+                        "USD"
+                        if currency in {"$", "USD"}
+                        else "KHR"
+                        if currency in {"៛", "RIEL"}
+                        else currency
+                    )
+        date_text = find_employment_value("documentDate")
+        date_match = DATE_PATTERN.search(date_text or "")
+        document_date = normalize_date(date_match.group(0)) if date_match else None
         if document_date:
             fields["documentDate"] = document_date
 
@@ -1279,11 +1468,9 @@ def extract_fields(
     if not isinstance(text, str) or not text.strip():
         return {}
 
-    document_type = (
-        document_type.strip().lower()
-        if isinstance(document_type, str)
-        else ""
-    )
+    # Use the same canonical document-type normalization as the upload/API
+    # path, so "Passport", "passport", and configured aliases behave alike.
+    document_type = _normalize_document_type(document_type)
 
     fields = fallback_extract_fields(
         text,
@@ -1291,16 +1478,14 @@ def extract_fields(
     )
 
     if document_type == "passport":
-
-        result = {}
-
+        fields = _merge_mrz_fields(fields, text, "passport")
+        # Preserve legacy aliases while returning the complete canonical API
+        # contract used by the backend and OCR endpoint.
         if "dateOfBirth" in fields:
-            result["passportDateOfBirth"] = fields["dateOfBirth"]
-
+            fields.setdefault("passportDateOfBirth", fields["dateOfBirth"])
         if "expiryDate" in fields:
-            result["passportExpiryDate"] = fields["expiryDate"]
-
-        return result
+            fields.setdefault("passportExpiryDate", fields["expiryDate"])
+        return fields
 
     return fields
 
@@ -1369,7 +1554,10 @@ def _merge_mrz_fields(
                 fields[field] = value
         return fields
 
-    if not requirement_code or requirement_code in {"passport", "unknown"}:
+    if requirement_code == "passport" and mrz.get("status") != "VALID":
+        return fields
+
+    if requirement_code == "passport":
         if data.get("passport_number"):
             fields.setdefault("passportNumber", str(data["passport_number"]))
         if data.get("date_of_birth"):
@@ -1378,13 +1566,124 @@ def _merge_mrz_fields(
             fields.setdefault("expiryDate", str(data["expiry_date"]))
         if data.get("nationality"):
             fields.setdefault("nationality", str(data["nationality"]))
+        if data.get("issuing_country"):
+            fields.setdefault("issuingCountry", str(data["issuing_country"]))
         if data.get("sex") and data.get("sex") != "<":
+            fields.setdefault("sex", str(data["sex"]))
             fields.setdefault("gender", str(data["sex"]))
-        if data.get("surname") or data.get("given_names"):
-            full_name = " ".join(part for part in [data.get("surname"), data.get("given_names")] if part)
-            if full_name:
-                fields.setdefault("fullName", full_name)
+
+        def normalize_mrz_name(value: Any) -> str | None:
+            if not isinstance(value, str):
+                return None
+            normalized = re.sub(r"\s+", " ", value.replace("<", " ")).strip()
+            if not normalized or not re.fullmatch(
+                r"[A-Za-z][A-Za-z .,'-]{0,98}", normalized
+            ):
+                return None
+            return normalized
+
+        surname = normalize_mrz_name(data.get("surname"))
+        given_names = normalize_mrz_name(data.get("given_names"))
+
+        def name_field_is_empty(value: Any) -> bool:
+            return (
+                value is None
+                or value == []
+                or isinstance(value, str) and not value.strip()
+            )
+
+        if surname and name_field_is_empty(fields.get("surname")):
+            fields["surname"] = surname
+        if given_names and name_field_is_empty(fields.get("givenNames")):
+            fields["givenNames"] = given_names
+
+        # A structurally parsed MRZ can contain a usable name even when one or
+        # more check digits fail. Extract it without changing MRZ validation.
+        mrz_name = normalize_mrz_name(data.get("full_name"))
+        if not mrz_name and surname and given_names:
+            mrz_name = f"{surname} {given_names}"
+        existing_name = fields.get("fullName")
+        if name_field_is_empty(existing_name):
+            if mrz_name:
+                fields["fullName"] = mrz_name
     return fields
+
+
+def _normalized_name_for_comparison(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    return " ".join(re.sub(r"[^\w]+", " ", value.casefold()).split())
+
+
+def _mrz_name_candidate(
+    result: dict[str, Any] | None,
+    pages: list[OCRPage],
+    source: str,
+) -> dict[str, Any] | None:
+    data = result.get("data") if isinstance(result, dict) else None
+    if not isinstance(data, dict):
+        return None
+
+    surname = str(data.get("surname") or "").strip()
+    given_names = str(data.get("given_names") or "").strip()
+    full_name = str(data.get("full_name") or "").strip()
+    if not full_name:
+        full_name = " ".join(part for part in (surname, given_names) if part)
+    if not full_name:
+        return None
+
+    field_lines = result.get("field_lines")
+    field_lines = field_lines if isinstance(field_lines, dict) else {}
+    mrz_lines = result.get("mrz_lines")
+    mrz_lines = mrz_lines if isinstance(mrz_lines, list) else []
+    name_row = str(field_lines.get("full_name") or (mrz_lines[0] if mrz_lines else ""))
+    normalized_row = clean_mrz_line(name_row)
+    source_page = None
+    confidence = None
+    if normalized_row:
+        for page in pages:
+            for box in page.boxes:
+                if not isinstance(box, dict):
+                    continue
+                box_confidence = box.get("confidence")
+                if (
+                    not isinstance(box_confidence, (int, float))
+                    or isinstance(box_confidence, bool)
+                    or not 0 <= box_confidence <= 1
+                ):
+                    continue
+                if clean_mrz_line(str(box.get("text") or "")) == normalized_row:
+                    source_page = page
+                    confidence = float(box_confidence)
+                    break
+            if source_page is not None:
+                break
+        if source_page is None:
+            source_page = next(
+                (
+                    page
+                    for page in pages
+                    if any(
+                        clean_mrz_line(line) == normalized_row
+                        for line in page.text.splitlines()
+                    )
+                ),
+                None,
+            )
+    if confidence is None and source_page is not None:
+        confidence = source_page.confidence
+
+    return {
+        "source": source,
+        "result": result,
+        "data": data,
+        "surname": surname,
+        "givenNames": given_names,
+        "fullName": full_name,
+        "nameRow": name_row,
+        "page": source_page,
+        "confidence": confidence,
+    }
 
 
 def _field_evidence(
@@ -1396,7 +1695,14 @@ def _field_evidence(
     """Persist field provenance without claiming evidence that OCR did not see."""
     evidence: dict[str, dict[str, Any]] = {}
     mrz_data = mrz.get("data") if isinstance(mrz, dict) else None
-    mrz_field_lines = mrz.get("field_lines") if isinstance(mrz, dict) else {}
+    if not isinstance(mrz_data, dict):
+        mrz_data = {}
+
+    mrz_field_lines = (
+        mrz.get("field_lines") if isinstance(mrz, dict) else None
+    )
+    if not isinstance(mrz_field_lines, dict):
+        mrz_field_lines = {}
     if document_type == "national_id":
         field_sources = {
             "nationalIdNumber": "national_id_number",
@@ -1521,7 +1827,9 @@ def _field_evidence(
                     if page_value not in (None, "", []) and same_value(
                         field, page_value, value
                     ):
-                        page_lines = page_mrz.get("field_lines") or {}
+                        page_lines = page_mrz.get("field_lines")
+                        if not isinstance(page_lines, dict):
+                            page_lines = {}
                         source = "mrz"
                         source_text = str(page_lines.get(mrz_key) or "")
                         source_page = page
@@ -1561,34 +1869,65 @@ def _field_evidence(
             }
         return evidence
 
+    if not isinstance(mrz, dict) or mrz.get("status") != "VALID":
+            mrz_data = {}
+            mrz_field_lines = {}
+
     mrz_fields = {
         "passportNumber": "passport_number",
-        "fullName": "name",
+        "surname": "surname",
+        "givenNames": "given_names",
+        "fullName": "full_name",
         "dateOfBirth": "date_of_birth",
         "expiryDate": "expiry_date",
         "nationality": "nationality",
+        "sex": "sex",
         "gender": "sex",
+        "issuingCountry": "issuing_country",
     }
     mrz_lines = mrz.get("mrz_lines") if isinstance(mrz, dict) else []
+    if not isinstance(mrz_lines, (list, tuple)):
+        mrz_lines = []
     for field, value in fields.items():
         if value in (None, "", []):
             continue
         source = "labelled_ocr"
         source_text = str(value)
-        if isinstance(mrz_data, dict) and mrz_data.get(mrz_fields.get(field, "")):
+        mrz_key = mrz_fields.get(field, "")
+        mrz_supports_value = isinstance(mrz_data, dict) and mrz_data.get(mrz_key)
+        if field in {"fullName", "surname", "givenNames"} and mrz_supports_value:
+            mrz_supports_value = set(
+                re.findall(r"[a-z0-9]+", str(mrz_data[mrz_key]).casefold())
+            ) == set(re.findall(r"[a-z0-9]+", str(value).casefold()))
+        if mrz_supports_value:
             source = "mrz"
-            source_text = "\n".join(str(line) for line in mrz_lines)
-        page = next(
-            (item for item in processed.pages if item.page == 1),
-            None,
-        )
-        page_confidence = page.confidence if page else None
+            source_text = str(mrz_field_lines.get(mrz_key) or "\n".join(str(line) for line in mrz_lines))
+        source_line = mrz_field_lines.get(mrz_key) if mrz_supports_value else None
+        source_page = None
+        if source_line:
+            for candidate_page in (*processed.pages, *processed.mrz_regions):
+                if any(
+                    clean_mrz_line(line) == clean_mrz_line(str(source_line))
+                    for line in candidate_page.text.splitlines()
+                ):
+                    source_page = candidate_page
+                    source = (
+                        "mrz_region"
+                        if any(candidate_page is region for region in processed.mrz_regions)
+                        else "mrz"
+                    )
+                    break
+        if source_page is None:
+            source_page = next(
+                (item for item in processed.pages if item.page == 1),
+                None,
+            )
         evidence[field] = {
             "value": value,
             "source": source,
             "evidenceText": source_text[:500],
-            "page": 1,
-            "confidence": page_confidence,
+            "page": source_page.page if source_page else 1,
+            "confidence": source_page.confidence if source_page else None,
             "documentType": document_type,
         }
     return evidence
@@ -1708,13 +2047,7 @@ def _build_ocr_response(
             status="partial" if is_partial else "manual_review",
             warnings=[
                 "No readable text was extracted.",
-                *(
-                    [
-                        "Some pages failed to process; this result is incomplete."
-                    ]
-                    if is_partial
-                    else []
-                ),
+                *(["Some pages failed to process; this result is incomplete."] if is_partial else []),
             ],
             pages=pages,
             failed_pages=failed_pages,
@@ -1745,19 +2078,11 @@ def _build_ocr_response(
     )
     fields = fallback_extract_fields(extracted_text, effective_type)
     mrz_result = (
-        parse_mrz(extracted_text)
-        if effective_type in {"passport", "national_id"}
+        parse_cambodian_national_id_mrz(extracted_text)
+        if effective_type == "national_id"
         else None
     )
     fields = _merge_mrz_fields(fields, extracted_text, effective_type, mrz_result)
-    if effective_type == "passport":
-        passport_date = fields.get("dateOfBirth") or fields.get("passportDateOfBirth")
-        if passport_date:
-            fields.setdefault("passportDateOfBirth", passport_date)
-        expiry_date = fields.get("expiryDate") or fields.get("passportExpiryDate")
-        if expiry_date:
-            fields.setdefault("passportExpiryDate", expiry_date)
-
     missing_fields = (
         get_missing_fields(fields, effective_type)
         if effective_type in DOCUMENT_REQUIRED_FIELDS
@@ -1777,9 +2102,7 @@ def _build_ocr_response(
     if missing_fields:
         warnings.append("Some required document fields are missing.")
     if is_partial:
-        failed_page_numbers = ", ".join(
-            str(item.get("page")) for item in failed_pages
-        )
+        failed_page_numbers = ", ".join(str(item.get("page")) for item in failed_pages)
         warnings.append(
             f"OCR failed on page(s) {failed_page_numbers}; the result is incomplete."
         )
@@ -1799,21 +2122,12 @@ def _build_ocr_response(
         or not fields
         or bool(low_confidence_pages)
     )
-    status = (
-        "partial"
-        if is_partial
-        else "manual_review"
-        if needs_review
-        else "success"
-    )
+    status = "partial" if is_partial else "manual_review" if needs_review else "success"
     required_fields = DOCUMENT_REQUIRED_FIELDS.get(effective_type, [])
     verification_score = (
         round(
             100
-            * sum(
-                fields.get(field) not in (None, "", [])
-                for field in required_fields
-            )
+            * sum(fields.get(field) not in (None, "", []) for field in required_fields)
             / len(required_fields)
         )
         if required_fields and not is_partial
@@ -1843,7 +2157,7 @@ def _build_ocr_response(
             },
             "mrz": mrz_result,
             "fieldEvidence": field_evidence,
-            "summary": "OCR extracted structured fields with rule-based validation and MRZ parsing; no external AI model is required.",
+            "summary": "OCR extracted structured fields with rule-based validation; no external AI model is required.",
             "inconsistencies": [],
             "manual_review_required": needs_review or is_partial,
             "authenticity_verified": False,
@@ -1862,8 +2176,7 @@ def _build_ocr_response(
         message=(
             "OCR partially completed. Some pages could not be read; retry or review them manually."
             if is_partial
-            else
-            "OCR completed successfully."
+            else "OCR completed successfully."
             if status == "success"
             else "Document requires manual verification."
         ),
@@ -1980,6 +2293,11 @@ async def extract_ocr(
                 data,
                 detected_type,
                 cancellation_event,
+                **(
+                    {"passport_mrz": True}
+                    if requirement_code == "passport"
+                    else {}
+                ),
             )
         )
         disconnect_watcher = asyncio.create_task(watch_disconnect())
@@ -2121,6 +2439,11 @@ async def _run_ocr_job(
                 file_type,
                 cancellation_event,
                 update_progress,
+                **(
+                    {"passport_mrz": True}
+                    if requirement_code == "passport"
+                    else {}
+                ),
             ),
             timeout=ocr_service.process_timeout,
         )

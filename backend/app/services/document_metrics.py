@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import math
 from datetime import datetime, timezone
 from typing import Any
 
 from ..api.document_workflow import has_completed_ocr
 from .bank_statement_scoring import calculate_bank_statement_score
-from .photo_validation import is_photo_document
+from .document_processing_policy import is_bank_statement_requirement
 
 _INACTIVE_DOCUMENT_STATES = {"DELETED", "REPLACED"}
 
@@ -65,46 +64,22 @@ def _points(requirement: dict[str, Any]) -> float:
         return 0.0
 
 
-def _is_bank_requirement(requirement: dict[str, Any], document: dict[str, Any]) -> bool:
-    identity = " ".join(
-        str(value or "")
-        for value in (
-            requirement.get("code"),
-            requirement.get("name"),
-            document.get("requirementCode"),
-            document.get("requirementName"),
-        )
-    ).casefold().replace("-", "_")
-    return "bank" in identity and (
-        "statement" in identity or "3 month" in identity or "3_month" in identity
-    )
-
-
 def requirement_awarded_points(
     requirement: dict[str, Any],
     document: dict[str, Any],
 ) -> float:
-    """Derive a document's current contribution from its saved verification evidence."""
+    """Score ordinary requirements by upload presence and bank statements by review."""
     maximum = _points(requirement)
-    if str(document.get("status") or "").upper() != "VERIFIED":
-        return 0.0
-    if _is_bank_requirement(requirement, document):
+    if is_bank_statement_requirement(requirement, document):
+        if str(document.get("status") or "").upper() != "VERIFIED":
+            return 0.0
         contribution = bank_requirement_points(
             document.get("bankStatementAnalysis"),
             maximum,
             str(document.get("status") or ""),
         )
         return contribution or 0.0
-    if is_photo_document(document, requirement):
-        verification = document.get("automatedVerification") or {}
-        try:
-            ratio = float(verification.get("photoPointsRatio", 1))
-        except (TypeError, ValueError):
-            ratio = 0.0
-        if not math.isfinite(ratio):
-            ratio = 0.0
-        return round(maximum * min(1.0, max(0.0, ratio)), 2)
-    return maximum if has_completed_ocr(document) else 0.0
+    return 0.0 if str(document.get("status") or "").upper() in _INACTIVE_DOCUMENT_STATES else maximum
 
 
 def _document_points(
@@ -125,6 +100,58 @@ def _requirement_id(requirement: dict[str, Any]) -> str:
     return str(requirement.get("requirementId") or requirement.get("_id") or "")
 
 
+def requirement_matches_applicant(
+    requirement: dict[str, Any],
+    document: dict[str, Any],
+) -> bool:
+    applicant_id = requirement.get("applicantId")
+    return not applicant_id or str(document.get("applicantId") or "") == str(applicant_id)
+
+
+def ordinary_requirement_assessment_statuses(
+    requirements: list[dict[str, Any]],
+    documents: list[dict[str, Any]],
+    *,
+    submitted: bool,
+    application_id: str | None = None,
+) -> dict[str, str]:
+    active_documents = [
+        document
+        for document in documents
+        if str(document.get("status") or "").upper() not in _INACTIVE_DOCUMENT_STATES
+        and (
+            application_id is None
+            or str(document.get("applicationId") or "") == application_id
+        )
+    ]
+    documents_by_requirement: dict[str, list[dict[str, Any]]] = {}
+    for document in active_documents:
+        requirement_id = str(
+            document.get("requirementId") or document.get("requirement") or ""
+        )
+        documents_by_requirement.setdefault(requirement_id, []).append(document)
+
+    statuses = {}
+    for requirement in requirements:
+        requirement_id = _requirement_id(requirement)
+        if not requirement_id:
+            continue
+        attached = [
+            document
+            for document in documents_by_requirement.get(requirement_id, [])
+            if requirement_matches_applicant(requirement, document)
+        ]
+        if is_bank_statement_requirement(requirement, attached[0] if attached else {}):
+            continue
+        if attached:
+            statuses[requirement_id] = "VERIFIED" if submitted else "UPLOADED"
+        else:
+            statuses[requirement_id] = (
+                "MISSING" if requirement.get("required", True) else "OPTIONAL"
+            )
+    return statuses
+
+
 def _non_negative_int(value: Any) -> int:
     try:
         return max(0, int(value or 0))
@@ -132,9 +159,11 @@ def _non_negative_int(value: Any) -> int:
         return 0
 
 
-def _status(documents: list[dict[str, Any]]) -> str:
+def _status(documents: list[dict[str, Any]], requirement: dict[str, Any]) -> str:
     if not documents:
         return "NOT_UPLOADED"
+    if not is_bank_statement_requirement(requirement, documents[0]):
+        return "UPLOADED"
     statuses = {str(item.get("status") or "PROCESSING").upper() for item in documents}
     if "VERIFIED" in statuses:
         return "VERIFIED"
@@ -167,46 +196,74 @@ def summarize_documents(
     requirement_scores: list[dict[str, Any]] = []
     missing: list[dict[str, Any]] = []
     total_points = earned_points = 0.0
-    completed_required = submitted_required = required_count = 0
+    completed_required = submitted_required = verified_required = required_count = 0
     for requirement in requirements:
         requirement_id = _requirement_id(requirement)
         if not requirement_id or requirement_id in excluded:
             continue
         required = bool(requirement.get("required", True))
         maximum = _points(requirement)
-        attached = by_requirement.get(requirement_id, [])
+        attached = [
+            document
+            for document in by_requirement.get(requirement_id, [])
+            if requirement_matches_applicant(requirement, document)
+        ]
         if not requirement.get("allowMultiple", False) and attached:
             attached = sorted(attached, key=lambda item: item.get("updatedAt") or item.get("createdAt") or "", reverse=True)[:1]
-        status = _status(attached)
+        bank_requirement = is_bank_statement_requirement(
+            requirement,
+            attached[0] if attached else {},
+        )
+        status = _status(attached, requirement)
         awarded = min(
             maximum,
             sum(_document_points(item, requirement) for item in attached),
         )
-        total_points += maximum
-        earned_points += awarded
+        counted_in_total = (
+            required
+            or include_optional
+            or bool(attached)
+            or is_bank_statement_requirement(requirement, {})
+        )
+        if counted_in_total:
+            total_points += maximum
+            earned_points += awarded
         if required:
             required_count += 1
             if attached:
                 submitted_required += 1
-            if status == "VERIFIED" and any(
-                str(item.get("status") or "").upper() == "VERIFIED"
-                and (
-                    is_photo_document(item, requirement)
-                    or has_completed_ocr(item)
+            if attached and (
+                not bank_requirement
+                or status == "VERIFIED"
+                and any(
+                    str(item.get("status") or "").upper() == "VERIFIED"
+                    and has_completed_ocr(item)
+                    for item in attached
                 )
-                for item in attached
             ):
                 completed_required += 1
+            if (
+                bank_requirement
+                and status == "VERIFIED"
+                and any(
+                    str(item.get("status") or "").upper() == "VERIFIED"
+                    and has_completed_ocr(item)
+                    for item in attached
+                )
+            ):
+                verified_required += 1
             if not attached:
                 missing.append({"requirementId": requirement_id, "name": requirement.get("name") or "Required document"})
         requirement_scores.append({
             "requirementId": requirement_id,
+            "applicantId": str(requirement.get("applicantId") or ""),
             "name": requirement.get("name") or "Requirement",
             "required": required,
             "optional": not required,
             "allowMultiple": bool(requirement.get("allowMultiple", False)),
             "configuredPoints": maximum,
             "earnedPoints": round(awarded, 2),
+            "countedInTotal": counted_in_total,
             "status": status,
             "documentIds": [str(item.get("_id")) for item in attached],
         })
@@ -217,67 +274,71 @@ def summarize_documents(
         for item in requirements
         if _requirement_id(item)
     }
+    is_bank_document = [
+        is_bank_statement_requirement(
+            requirement_by_id.get(
+                str(item.get("requirementId") or item.get("requirement") or ""),
+                {},
+            ),
+            item,
+        )
+        for item in current
+    ]
     processing = sum(
-        status == "PROCESSING"
-        or (
-            not is_photo_document(
-                item,
-                requirement_by_id.get(
-                    str(item.get("requirementId") or item.get("requirement") or "")
-                ),
-            )
-            and str(item.get("ocrStatus") or "").upper()
+        bank
+        and (
+            status == "PROCESSING"
+            or str(item.get("ocrStatus") or "").upper()
             in {"OCR_PENDING", "OCR_PROCESSING"}
         )
-        for item, status in zip(current, statuses)
+        for item, status, bank in zip(current, statuses, is_bank_document)
     )
-    rejected = sum(status == "REJECTED" for status in statuses)
-    needs_review = sum(status in {"NEEDS_REVIEW", "SUSPICIOUS"} for status in statuses)
-    insufficient = sum(status == "INSUFFICIENT_DATA" for status in statuses)
+    rejected = sum(bank and status == "REJECTED" for status, bank in zip(statuses, is_bank_document))
+    needs_review = sum(
+        bank and status in {"NEEDS_REVIEW", "SUSPICIOUS"}
+        for status, bank in zip(statuses, is_bank_document)
+    )
+    insufficient = sum(
+        bank and status == "INSUFFICIENT_DATA"
+        for status, bank in zip(statuses, is_bank_document)
+    )
     failed = sum(
-        status == "FAILED"
-        or (
-            not is_photo_document(
-                item,
-                requirement_by_id.get(
-                    str(item.get("requirementId") or item.get("requirement") or "")
-                ),
-            )
-            and str(item.get("ocrStatus") or "").upper() == "OCR_FAILED"
+        bank
+        and (
+            status == "FAILED"
+            or str(item.get("ocrStatus") or "").upper() == "OCR_FAILED"
         )
-        for item, status in zip(current, statuses)
+        for item, status, bank in zip(current, statuses, is_bank_document)
     )
     verified = sum(
-        status == "VERIFIED"
-        and (
-            is_photo_document(
-                item,
-                requirement_by_id.get(
-                    str(item.get("requirementId") or item.get("requirement") or "")
-                ),
-            )
-            or has_completed_ocr(item)
-        )
-        for item, status in zip(current, statuses)
+        bank
+        and status == "VERIFIED"
+        and has_completed_ocr(item)
+        for item, status, bank in zip(current, statuses, is_bank_document)
     )
-    processing_status = "PROCESSING" if processing else "FAILED" if failed else "REJECTED" if rejected else "NEEDS_REVIEW" if needs_review else "INSUFFICIENT_DATA" if insufficient else "VERIFIED" if current and verified == len(current) else "UPLOADED" if not current else "PENDING_VERIFICATION"
-    total_pages = sum(_non_negative_int(item.get("ocrTotalPages")) for item in current)
-    pages_processed = sum(_non_negative_int(item.get("ocrPagesProcessed")) for item in current)
+    complete = required_count == completed_required and processing == 0
+    processing_status = "PROCESSING" if processing else "FAILED" if failed else "REJECTED" if rejected else "NEEDS_REVIEW" if needs_review else "INSUFFICIENT_DATA" if insufficient else "VERIFIED" if current and all(is_bank_document) and verified == len(current) else "READY_FOR_STAFF_REVIEW" if complete else "UPLOADED"
+    bank_documents = [
+        item for item, is_bank in zip(current, is_bank_document) if is_bank
+    ]
+    total_pages = sum(_non_negative_int(item.get("ocrTotalPages")) for item in bank_documents)
+    pages_processed = sum(_non_negative_int(item.get("ocrPagesProcessed")) for item in bank_documents)
     calculated = calculated_at or datetime.now(timezone.utc)
     score = round(100 * earned_points / total_points, 2) if total_points else 0.0
-    complete = required_count == completed_required and processing == 0
     gates = [
         {
             "slotId": item["requirementId"],
             "name": item["name"],
             "reasons": (
                 []
-                if item["status"] == "VERIFIED"
-                else ["Required document is not verified"]
+                if item["status"] in {"VERIFIED", "UPLOADED"}
+                else ["Required document is not uploaded"]
+                if item["status"] == "NOT_UPLOADED"
+                else ["Required document has not completed review"]
             ),
         }
         for item in requirement_scores
-        if item["required"] and item["status"] != "VERIFIED"
+        if item["required"] and item["status"] not in {"VERIFIED", "UPLOADED"}
     ]
     return {
         "scoringVersion": "document-requirements-v3",
@@ -285,7 +346,8 @@ def summarize_documents(
         "complete": complete,
         "gates": gates,
         "totalDocuments": len(current),
-        "ocrCompletedDocuments": sum(has_completed_ocr(item) for item in current),
+        "uploadedDocuments": len(current),
+        "ocrCompletedDocuments": sum(has_completed_ocr(item) for item in bank_documents),
         "verifiedDocuments": verified,
         "rejectedDocuments": rejected,
         "needsReviewDocuments": needs_review,
@@ -295,9 +357,10 @@ def summarize_documents(
         "processingDocuments": processing,
         "totalRequiredDocuments": required_count,
         "submittedRequiredDocuments": submitted_required,
+        "uploadedRequiredDocuments": submitted_required,
         "submissionCompleteness": round(100 * submitted_required / required_count, 2) if required_count else 0,
-        "verifiedRequiredDocuments": completed_required,
-        "verificationPercentage": round(100 * completed_required / required_count, 2) if required_count else 0,
+        "verifiedRequiredDocuments": verified_required,
+        "verificationPercentage": round(100 * verified_required / required_count, 2) if required_count else 0,
         "totalAvailablePoints": round(total_points, 2),
         "maximumPoints": round(total_points, 2),
         "verifiedPoints": round(earned_points, 2),

@@ -7,6 +7,7 @@ from typing import Any
 import re
 
 from .bank_statement_scoring import calculate_bank_statement_score
+from .source_review_aggregation import source_review_progress
 
 TOTAL_WEIGHTS = {
     "passport": 15.0,
@@ -558,11 +559,14 @@ def calculate_bank_score_assessment(
         contribution_components.append(component)
     requirement_contribution = {
         "points": contribution_points,
+        "calculatedPoints": contribution_points,
         "maximum": contribution_maximum,
+        "maximumPoints": contribution_maximum,
         "availableMaximumPoints": round(
             float(computed_score["availableMaximumPoints"]) * contribution_ratio, 2
         ),
         "available": computed_score["available"],
+        "status": "CALCULATED" if computed_score["available"] else "UNAVAILABLE",
         "components": contribution_components,
     }
     bank_statement_score = {
@@ -571,7 +575,13 @@ def calculate_bank_score_assessment(
         "maximum": score_maximum,
         "percentage": score_calculation["percentage"],
         "available": score_available,
-        "assessment": "COMPUTED" if score_available else "INSUFFICIENT_DATA",
+        "assessment": (
+            "COMPUTED"
+            if score_calculation["complete"]
+            else "PARTIAL"
+            if score_available
+            else "INSUFFICIENT_DATA"
+        ),
         "availableMaximumPoints": score_calculation["availableMaximumPoints"],
         "components": score_calculation["components"],
         "triggeredFlags": computed_score["triggeredFlags"],
@@ -581,17 +591,20 @@ def calculate_bank_score_assessment(
         "manualReviewStatus": computed_score["manualReviewStatus"],
     }
     transaction_reviews = bank_statement_score.get("transactionReviews") or []
+    _, source_progress = source_review_progress(
+        document,
+        [
+            item
+            for item in transaction_reviews
+            if isinstance(item, dict)
+        ],
+    )
     review_statuses = [
-        str(item.get("status") or "PENDING_REVIEW").upper()
-        for item in transaction_reviews
-        if isinstance(item, dict)
-    ]
-    review_statuses = [
-        {
-            "SOURCE_CONFIRMED": "CONFIRMED",
-            "SOURCE_UNVERIFIED": "UNVERIFIED",
-        }.get(status, status)
-        for status in review_statuses
+        "CONFIRMED" for _ in range(int(source_progress["confirmed"]))
+    ] + [
+        "UNVERIFIED" for _ in range(int(source_progress["unverified"]))
+    ] + [
+        "PENDING_REVIEW" for _ in range(int(source_progress["pending"]))
     ]
     source_review_status = "NOT_REQUIRED"
     if review_statuses:
@@ -618,17 +631,8 @@ def calculate_bank_score_assessment(
         if review_statuses
         else True
     )
-    all_transaction_reviews_complete = (
-        bool(review_statuses) and pending_transaction_reviews == 0
-    )
-    if all_transaction_reviews_complete:
-        staff_review_status = "VERIFIED"
-        document_review_status = "VERIFIED"
-        bank_statement_score["staffReviewStatus"] = "VERIFIED"
-        bank_statement_score["documentReviewStatus"] = "VERIFIED"
-    else:
-        bank_statement_score["staffReviewStatus"] = staff_review_status
-        bank_statement_score["documentReviewStatus"] = document_review_status
+    bank_statement_score["staffReviewStatus"] = staff_review_status
+    bank_statement_score["documentReviewStatus"] = document_review_status
     confirmed = (
         document_review_status in {"VERIFIED", "CONFIRMED"}
         and staff_review_status in {"VERIFIED", "CONFIRMED"}

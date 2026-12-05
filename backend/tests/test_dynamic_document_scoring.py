@@ -1,3 +1,5 @@
+import pytest
+
 from backend.app.services.document_metrics import (
     bank_requirement_points,
     requirement_awarded_points,
@@ -10,7 +12,7 @@ REQS = [
     {"requirementId": "passport", "name": "Passport", "required": True, "weight": 5},
     {"requirementId": "photo", "name": "Applicant Photo", "required": True, "weight": 5},
     {"requirementId": "id", "name": "National ID Card", "required": True, "weight": 5},
-    {"requirementId": "bank", "name": "Bank Statement", "required": True, "weight": 60},
+    {"requirementId": "bank", "name": "Bank Statement", "code": "bank_statement", "required": True, "weight": 60},
 ]
 
 
@@ -37,10 +39,12 @@ def test_configured_four_requirements_total_75_and_no_uploads_are_zero():
     assert len(result["missingRequiredDocuments"]) == 4
 
 
-def test_uploaded_unreadable_passport_is_submitted_but_not_verified():
+def test_uploaded_passport_earns_configured_points_without_content_verification():
     result = summarize_documents(REQS, [doc("passport", status="INSUFFICIENT_DATA", points=0)])
     assert result["submissionCompleteness"] == 25
-    assert result["documentAssessmentScore"] == 0
+    assert result["uploadedRequiredDocuments"] == 1
+    assert result["verifiedRequiredDocuments"] == 0
+    assert result["documentAssessmentScore"] == 6.67
     assert not any(item["requirementId"] == "passport" for item in result["missingRequiredDocuments"])
 
 
@@ -89,17 +93,17 @@ def test_partial_and_rejected_points_are_evidence_based():
         REQS,
         [doc("passport", points=5), doc("photo", points=5), doc("bank", status="PARTIAL", points=30), doc("id", status="REJECTED", points=5)],
     )
-    assert result["earnedPoints"] == 10
-    assert result["documentAssessmentScore"] == 13.33
-    assert next(item for item in result["requirementScores"] if item["requirementId"] == "id")["status"] == "REJECTED"
+    assert result["earnedPoints"] == 15
+    assert result["documentAssessmentScore"] == 20
+    assert next(item for item in result["requirementScores"] if item["requirementId"] == "id")["status"] == "UPLOADED"
 
 
 def test_needs_review_and_insufficient_data_only_receive_confirmed_points():
     result = summarize_documents(REQS, [doc("passport", status="NEEDS_REVIEW", points=2), doc("photo", status="INSUFFICIENT_DATA", points=1)])
-    assert result["earnedPoints"] == 0
+    assert result["earnedPoints"] == 10
 
 
-def test_multiple_files_are_capped_and_single_file_uses_latest():
+def test_multiple_files_are_capped_and_single_file_uses_latest_upload():
     multi = summarize_documents(
         [{**REQS[0], "allowMultiple": True}],
         [doc("passport", points=5, file_id="a"), doc("passport", points=5, file_id="b")],
@@ -109,23 +113,36 @@ def test_multiple_files_are_capped_and_single_file_uses_latest():
         [REQS[0]],
         [doc("passport", points=5, file_id="old", updatedAt="2026-01-01"), doc("passport", status="REJECTED", points=0, file_id="new", updatedAt="2026-02-01")],
     )
-    assert single["earnedPoints"] == 0
+    assert single["earnedPoints"] == 5
+    assert single["requirementScores"][0]["status"] == "UPLOADED"
 
 
-def test_optional_requirements_are_included_in_the_configured_maximum():
+def test_optional_requirements_only_enter_the_maximum_when_submitted():
     requirements = [*REQS, {"requirementId": "optional", "name": "Optional", "required": False, "weight": 25}]
     excluded = summarize_documents(requirements, [])
     included = summarize_documents(requirements, [doc("optional", status="REJECTED", points=0)])
-    assert excluded["maximumPoints"] == 100
+    assert excluded["maximumPoints"] == 75
     assert included["maximumPoints"] == 100
+    assert summarize_documents(requirements, [], include_optional=True)["maximumPoints"] == 100
 
 
-def test_optional_maximum_is_stable_when_its_file_is_deleted():
+def test_deleted_optional_file_no_longer_enters_the_scored_maximum():
     requirements = [*REQS, {"requirementId": "optional", "required": False, "weight": 25}]
     active = summarize_documents(requirements, [doc("optional", status="REJECTED", points=0)])
     deleted = summarize_documents(requirements, [{**doc("optional", status="DELETED", points=0)}])
     assert active["maximumPoints"] == 100
-    assert deleted["maximumPoints"] == 100
+    assert deleted["maximumPoints"] == 75
+
+
+def test_missing_optional_bank_statement_keeps_its_existing_scoring_weight():
+    requirements = [
+        *REQS[:3],
+        {**REQS[3], "required": False},
+    ]
+
+    summary = summarize_documents(requirements, [])
+
+    assert summary["maximumPoints"] == 75
 
 
 def test_disabled_requirements_are_excluded_when_not_in_active_configuration():
@@ -182,8 +199,85 @@ def test_requirement_points_are_dynamic_and_bank_contribution_uses_configured_ma
     assert summarize_documents(deactivated, documents)["maximumPoints"] == 100
 
 
-def test_unverified_upload_never_earns_document_points():
+def test_ordinary_upload_earns_configured_points_regardless_of_legacy_status():
     requirement = {"requirementId": "passport", "name": "Passport", "required": True, "weight": 15}
     uploaded = doc("passport", status="NEEDS_REVIEW", points=15)
-    assert requirement_awarded_points(requirement, uploaded) == 0
-    assert summarize_documents([requirement], [uploaded])["earnedPoints"] == 0
+    assert requirement_awarded_points(requirement, uploaded) == 15
+    assert summarize_documents([requirement], [uploaded])["earnedPoints"] == 15
+
+
+@pytest.mark.parametrize(
+    "requirement_code",
+    [
+        "passport",
+        "national_id",
+        "photo",
+        "employment_letter",
+        "salary_slip",
+        "leave_letter",
+        "patent",
+        "business_registration",
+        "marriage_certificate",
+        "family_book",
+        "birth_certificate",
+        "other_supporting_document",
+        "future_configured_evidence",
+    ],
+)
+def test_every_non_bank_requirement_scores_by_upload_presence(requirement_code):
+    requirement = {
+        "requirementId": requirement_code,
+        "code": requirement_code,
+        "name": requirement_code,
+        "required": True,
+        "maximumEarnedPoints": 17,
+    }
+    uploaded = {
+        "_id": f"{requirement_code}-file",
+        "requirementId": requirement_code,
+        "status": "UPLOADED",
+        "ocrStatus": "NOT_REQUIRED",
+        "extractedFields": {},
+    }
+
+    summary = summarize_documents([requirement], [uploaded])
+
+    assert summary["earnedPoints"] == 17
+    assert summary["requirementScores"][0]["earnedPoints"] == 17
+    assert summary["requirementScores"][0]["status"] == "UPLOADED"
+
+
+def test_ordinary_dynamic_requirement_does_not_wait_for_manual_content_review():
+    from backend.app.services.evidence_scoring import calculate_evidence_assessment
+
+    requirement = {
+        "requirementId": "custom-work-evidence",
+        "code": "custom_work_evidence",
+        "name": "Custom work evidence",
+        "required": True,
+        "scoringMode": "DYNAMIC",
+        "qualityScorer": "MANUAL_RUBRIC",
+        "qualityRubric": {
+            "version": "1",
+            "levels": [{"id": "strong", "quality": 0.5}],
+        },
+        "minimumEarnedPoints": "0",
+        "maximumEarnedPoints": "20",
+    }
+    uploaded = {
+        "_id": "work-evidence-file",
+        "requirementId": "custom-work-evidence",
+        "status": "UPLOADED",
+        "ocrStatus": "NOT_REQUIRED",
+    }
+
+    result = calculate_evidence_assessment(
+        [requirement],
+        [uploaded],
+        policy={"id": "policy-1", "version": 1},
+        application={},
+    )
+
+    assert result["earnedPoints"] == 20
+    assert result["requirementScores"][0]["status"] == "UPLOADED"
+    assert result["complete"] is True

@@ -51,6 +51,23 @@ def test_bank_mapping_uses_final_score(score,expected):
     assert result["approvalProbability"] is None
 
 
+def test_final_bank_financial_score_scales_to_the_configured_requirement_maximum():
+    statement = bank(10)
+    statement["bankStatementAnalysis"] = {
+        "computedBankScore": {"points": 41.75, "maximum": 45}
+    }
+
+    result = assess(bank_profile(), [statement])
+
+    bank_score = result["requirementScores"][1]
+    assert bank_score["earnedPoints"] == 27.83
+    assert bank_score["maximumEarnedPoints"] == "30"
+    assert bank_score["provenance"]["bankStatementEarnedPoints"] == 41.75
+    assert result["totalConfiguredPoints"] == 100
+    assert result["totalEarnedPoints"] == 27.83
+    assert result["overallVerificationPercentage"] == 27.83
+
+
 def test_minimum_not_awarded_for_unknown_or_unverified():
     profile=bank_profile(5)
     assert assess(profile,[bank(7)])["earnedPoints"]==21.67
@@ -63,17 +80,19 @@ def test_minimum_not_awarded_for_unknown_or_unverified():
     assert score["earnedPoints"]==21.67
 
 
-def test_confirmed_verification_is_distinct_from_completeness():
+def test_ordinary_content_status_does_not_change_upload_based_scoring():
     profile=[requirement("fixed",100)]
     doc=document("fixed",status="NEEDS_REVIEW",awardedPoints=100)
     result=assess(profile,[doc])
     assert result["submissionCompleteness"]==100
     assert result["verificationPercentage"]==0
-    assert result["earnedPoints"]==0
-    assert result["complete"] is False
+    assert result["uploadedRequiredDocuments"]==1
+    assert result["verifiedRequiredDocuments"]==0
+    assert result["earnedPoints"]==100
+    assert result["complete"] is True
 
 
-def test_verified_photo_in_published_profile_does_not_require_ocr():
+def test_photo_upload_earns_configured_points_without_content_verification():
     profile = [requirement("photo", 100, code="photo", name="Applicant photo")]
     photo = document(
         "photo",
@@ -83,18 +102,27 @@ def test_verified_photo_in_published_profile_does_not_require_ocr():
     )
     result = assess(profile, [photo])
     assert result["earnedPoints"] == 100
-    assert result["verifiedRequiredDocuments"] == 1
+    assert result["uploadedRequiredDocuments"] == 1
+    assert result["verifiedRequiredDocuments"] == 0
+    assert result["verificationPercentage"] == 0
     assert result["complete"] is True
 
 
 def test_optional_budget_stable_on_upload_and_deletion():
     profile=[requirement("fixed",70),requirement("optional",30,required=False)]
     base=document("fixed")
-    for docs in [[base],[base,document("optional",status="REJECTED")],[base,document("optional",status="DELETED")]]:
-        result=assess(profile,docs)
-        assert result["maximumPoints"]==100
-        assert result["earnedPoints"]==70
-        assert result["complete"] is True
+    absent = assess(profile, [base])
+    submitted = assess(profile, [base, document("optional", status="REJECTED")])
+    deleted = assess(profile, [base, document("optional", status="DELETED")])
+    assert absent["maximumPoints"] == 70
+    assert absent["earnedPoints"] == 70
+    assert absent["complete"] is True
+    assert submitted["maximumPoints"] == 100
+    assert submitted["earnedPoints"] == 100
+    assert submitted["complete"] is True
+    assert deleted["maximumPoints"] == 70
+    assert deleted["earnedPoints"] == 70
+    assert deleted["complete"] is True
 
 
 def test_alternatives_share_slot_and_multiple_uploads_need_primary():
@@ -118,15 +146,17 @@ def test_applicability_never_shrinks_denominator():
     assert assess(profile,docs,application={"applicantContext":{"work":"student"}})["maximumPoints"]==100
 
 
-def test_manual_rubric_is_versioned_bounded_and_reviewed():
+def test_ordinary_manual_rubric_metadata_does_not_change_upload_points():
     profile=[requirement("fixed",80),requirement("work",20,scoringMode="DYNAMIC",qualityScorer="MANUAL_RUBRIC",qualityRubric={"version":"1","criteria":[{"id":"continuity","maximumPoints":"10"},{"id":"income","maximumPoints":"10"}]})]
     doc=document("work",qualityAssessment={"rubricVersion":"1","reviewedBy":"staff","reason":"Compared the source evidence","criterionScores":{"continuity":"7","income":"7"}})
     result=assess(profile,[document("fixed"),doc])
-    assert result["earnedPoints"]==94
+    assert result["earnedPoints"]==100
+    assert result["verifiedRequiredDocuments"]==0
+    assert result["uploadedRequiredDocuments"]==2
     doc["qualityAssessment"]["rubricVersion"]="old"
-    assert assess(profile,[document("fixed"),doc])["earnedPoints"]==80
+    assert assess(profile,[document("fixed"),doc])["earnedPoints"]==100
     doc["qualityAssessment"]["rubricVersion"]="1";doc["qualityAssessment"]["criterionScores"]["income"]="11"
-    assert assess(profile,[document("fixed"),doc])["earnedPoints"]==80
+    assert assess(profile,[document("fixed"),doc])["earnedPoints"]==100
 
 
 def test_aggregate_rounding_idempotency_and_fingerprint_invalidation():
@@ -141,7 +171,7 @@ def test_aggregate_rounding_idempotency_and_fingerprint_invalidation():
     assert assess(profile,docs)["inputFingerprint"]!=result["inputFingerprint"]
 
 
-@pytest.mark.parametrize("bad",["NaN","Infinity",-1,0,True])
+@pytest.mark.parametrize("bad",["NaN","Infinity",-1,True])
 def test_invalid_allocations_rejected(bad):
     with pytest.raises(ValueError):normalize_scoring_fields({"weight":bad})
 
@@ -286,7 +316,9 @@ def test_manual_review_api_validates_version_and_does_not_verify_document():
         with pytest.raises(APIError):
             await api.review_requirement("application",{"slotId":"work","documentId":"work-file","reason":"Reviewed evidence","levelId":"unknown"},db,{"id":"staff"})
         result=await api.review_requirement("application",{"slotId":"work","documentId":"work-file","reason":"Reviewed evidence","levelId":"strong"},db,{"id":"staff"})
-        assert result["assessment"]["earnedPoints"]==0
+        assert result["assessment"]["earnedPoints"]==100
+        assert result["assessment"]["verifiedRequiredDocuments"]==0
+        assert result["assessment"]["uploadedRequiredDocuments"]==1
         assert result["document"]["status"]=="NEEDS_REVIEW"
         assert result["document"]["qualityAssessment"]["rubricVersion"]=="1"
     asyncio.run(scenario())

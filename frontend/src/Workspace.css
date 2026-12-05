@@ -575,26 +575,6 @@
   color: var(--workspace-muted) !important;
   opacity: 1;
 }
-.workspace-ui [data-application-summary] {
-  background: var(--workspace-surface) !important;
-  color: var(--workspace-ink) !important;
-  border: 1px solid var(--workspace-line) !important;
-}
-.workspace-ui [data-application-summary] section {
-  background: transparent !important;
-  border-radius: 0;
-  padding: 16px 0;
-  border-bottom: 1px solid var(--workspace-line);
-}
-.workspace-ui [data-application-summary] :is(h3, h4, p, span) {
-  color: var(--workspace-ink) !important;
-}
-.workspace-ui [data-application-summary] p {
-  color: var(--workspace-muted) !important;
-}
-.workspace-ui [data-application-summary] .bg-violet-600 {
-  background: #126d68;
-}
 .workspace-ui input::file-selector-button {
   font: inherit;
   padding: 8px 12px;

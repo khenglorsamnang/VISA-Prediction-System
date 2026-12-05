@@ -13,6 +13,7 @@ from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from ..core.errors import APIError
+from ..services.assessment_context import applicable_requirement_ids
 from ..services.document_metrics import summarize_documents
 from ..services.evidence_scoring import SCORING_FIELDS, normalize_scoring_fields
 from .dependencies import get_mongo_database, require_roles
@@ -25,11 +26,16 @@ REQUIREMENT_FIELDS = (
     "name",
     "code",
     "description",
+    "documentType",
+    "category",
+    "employmentSubcategory",
+    "documentConfiguration",
     "required",
     "conditional",
     "weight",
     "displayOrder",
     "maxFileSize",
+    "maxFiles",
     "source",
     "sourceStatus",
     "effectiveFrom",
@@ -40,8 +46,128 @@ REQUIREMENT_FIELDS = (
     *SCORING_FIELDS,
 )
 
+DOCUMENT_TYPES = {
+    "PASSPORT",
+    "PHOTO",
+    "NATIONAL_ID",
+    "BANK_STATEMENT",
+    "FIXED_DEPOSIT",
+    "EMPLOYMENT_CERTIFICATE",
+    "BUSINESS_DOCUMENTS",
+    "TRAVEL_ITINERARY",
+    "ACCOMMODATION",
+    "OTHER_SUPPORTING_DOCUMENTS",
+}
+
+REQUIREMENT_CATEGORIES = {"personal", "employment", "family", "other"}
+EMPLOYMENT_SUBCATEGORIES = {"employee", "company", "businessOwner"}
+
+
+def _validate_document_configuration(payload: dict[str, Any]) -> str | None:
+    if "documentType" not in payload and "documentConfiguration" not in payload:
+        return None
+    document_type = str(payload.get("documentType") or "").upper()
+    if document_type not in DOCUMENT_TYPES:
+        return "documentType must be a supported document category"
+    configuration = payload.get("documentConfiguration") or {}
+    if not isinstance(configuration, dict):
+        return "documentConfiguration must be an object"
+    required_fields = {
+        "BANK_STATEMENT": {
+            "minimumBalanceUsd": (0, math.inf, False),
+        },
+        "FIXED_DEPOSIT": {
+            "minimumDepositAmountUsd": (0, math.inf, False),
+        },
+    }.get(document_type, {})
+    optional_fields = (
+        {
+            "moneyInThresholdUsd": (0, math.inf, False),
+            "moneyOutThresholdUsd": (0, math.inf, False),
+            "lowBalanceThresholdUsd": (0, math.inf, False),
+            "currency": None,
+        }
+        if document_type == "BANK_STATEMENT"
+        else {}
+    )
+    legacy_ignored_fields = (
+        {"minimumStatementPeriodMonths"}
+        if document_type == "BANK_STATEMENT"
+        else set()
+    )
+    expected_fields = {**required_fields, **optional_fields}
+    if set(configuration) - set(expected_fields) - legacy_ignored_fields:
+        return "documentConfiguration contains settings for another document category"
+    if not set(required_fields).issubset(configuration):
+        return f"{document_type} requires its complete documentConfiguration"
+    if "currency" in configuration:
+        if configuration["currency"] != "USD":
+            return "documentConfiguration.currency must be USD"
+        if not any(
+            field in configuration
+            for field in (
+                "moneyInThresholdUsd",
+                "moneyOutThresholdUsd",
+                "lowBalanceThresholdUsd",
+            )
+        ):
+            return "documentConfiguration.currency requires a transaction review threshold"
+    for field, limits in expected_fields.items():
+        if field not in configuration or field == "currency":
+            continue
+        minimum, maximum, integer_only = limits
+        value = configuration[field]
+        if isinstance(value, bool):
+            return f"documentConfiguration.{field} must be numeric"
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return f"documentConfiguration.{field} must be numeric"
+        if (
+            not math.isfinite(number)
+            or number < minimum
+            or number > maximum
+            or (integer_only and not number.is_integer())
+        ):
+            return f"documentConfiguration.{field} is out of range"
+    return None
+
+
+def _validate_requirement_category(payload: dict[str, Any]) -> str | None:
+    if "category" not in payload and "employmentSubcategory" not in payload:
+        return None
+    category = payload.get("category")
+    if not isinstance(category, str) or category not in REQUIREMENT_CATEGORIES:
+        return "category must be personal, employment, family, or other"
+    subcategory = payload.get("employmentSubcategory")
+    if category == "employment":
+        if (
+            not isinstance(subcategory, str)
+            or subcategory not in EMPLOYMENT_SUBCATEGORIES
+        ):
+            return "employment requirements need a supported employmentSubcategory"
+    elif subcategory not in (None, ""):
+        return "employmentSubcategory is only valid for employment requirements"
+    return None
+
+
+def _normalized_document_configuration(
+    document_type: Any,
+    configuration: dict[str, Any],
+) -> dict[str, Any]:
+    normalized = dict(configuration)
+    if str(document_type or "").upper() == "BANK_STATEMENT":
+        normalized.pop("minimumStatementPeriodMonths", None)
+    return normalized
+
 
 def _validate(payload: dict[str, Any], creating: bool = False) -> str | None:
+    configuration_error = _validate_document_configuration(payload)
+    if configuration_error:
+        return configuration_error
+    category_error = _validate_requirement_category(payload)
+    if category_error:
+        return category_error
     if creating and (not str(payload.get("name") or "").strip() or not payload.get("visaTypeId")):
         return "Requirement name and visa type are required"
     if "name" in payload and not str(payload.get("name") or "").strip():
@@ -91,6 +217,29 @@ def _validate(payload: dict[str, Any], creating: bool = False) -> str | None:
                 return f"{field} cannot be negative"
             if not number.is_integer():
                 return f"{field} must be an integer"
+    if "maxFiles" in payload:
+        if (
+            str(payload.get("documentType") or "").upper() != "BANK_STATEMENT"
+            and not re.search(
+                r"bank.?statement",
+                f"{payload.get('code') or ''} {payload.get('name') or ''}",
+                re.IGNORECASE,
+            )
+        ):
+            return "maxFiles is only configurable for Bank Statement requirements"
+        value = payload["maxFiles"]
+        if isinstance(value, bool):
+            return "maxFiles must be an integer between 1 and 3"
+        try:
+            maximum_files = float(value)
+        except (TypeError, ValueError):
+            return "maxFiles must be an integer between 1 and 3"
+        if (
+            not math.isfinite(maximum_files)
+            or not maximum_files.is_integer()
+            or not 1 <= maximum_files <= 3
+        ):
+            return "maxFiles must be an integer between 1 and 3"
     if "acceptedFormats" in payload and (
         not isinstance(payload["acceptedFormats"], list)
         or not payload["acceptedFormats"]
@@ -155,7 +304,12 @@ def _validate(payload: dict[str, Any], creating: bool = False) -> str | None:
             return "photoRules.minBrightness cannot exceed photoRules.maxBrightness"
     code = str(payload.get("code") or "").casefold()
     name = str(payload.get("name") or "").casefold()
-    if "photo" in code or "photo" in name or "photograph" in name:
+    if (
+        str(payload.get("documentType") or "").upper() == "PHOTO"
+        or "photo" in code
+        or "photo" in name
+        or "photograph" in name
+    ):
         allowed_photo_formats = {"jpg", "jpeg", "png"}
         if "acceptedFormats" in payload and (
             not payload["acceptedFormats"]
@@ -335,7 +489,29 @@ async def list_requirements(
         serialized["active"] = str(item.get("status", "ACTIVE")).upper() == "ACTIVE"
         result.append(serialized)
     result.sort(key=lambda item: (item.get("displayOrder", 0), item.get("name", "")))
-    return JSONResponse(content={"requirements": result, "count": len(result)})
+    response: dict[str, Any] = {"requirements": result, "count": len(result)}
+    if visa_type_id:
+        selected_visa = visa_types.get(visa_type_id)
+        if selected_visa is None:
+            try:
+                selected_visa = await database["visatypes"].find_one(
+                    id_query(visa_type_id)
+                )
+            except PyMongoError as error:
+                logger.exception(
+                    "Could not load VISA field configuration: %s",
+                    error.__class__.__name__,
+                )
+                raise APIError(503, "VISA field configuration is unavailable") from error
+        if selected_visa:
+            response["visaTypeCode"] = selected_visa.get("visaTypeCode")
+            response["applicantFieldConfiguration"] = selected_visa.get(
+                "applicantFieldConfiguration", []
+            )
+            response["requirementsConfigurationVersion"] = selected_visa.get(
+                "requirementsConfigurationVersion", 0
+            )
+    return JSONResponse(content=response)
 
 
 @router.get("/visa-type/{visa_type_id}")
@@ -408,6 +584,36 @@ async def create_requirement(
             "name": name,
             "code": code,
             "description": payload.get("description"),
+            **(
+                {"documentType": payload["documentType"]}
+                if "documentType" in payload
+                else {}
+            ),
+            **(
+                {"category": payload["category"]}
+                if "category" in payload
+                else {}
+            ),
+            **(
+                {"employmentSubcategory": payload["employmentSubcategory"]}
+                if "employmentSubcategory" in payload
+                else {}
+            ),
+            **(
+                {"maxFiles": int(payload["maxFiles"])}
+                if "maxFiles" in payload
+                else {}
+            ),
+            **(
+                {
+                    "documentConfiguration": _normalized_document_configuration(
+                        payload.get("documentType"),
+                        payload["documentConfiguration"],
+                    )
+                }
+                if "documentConfiguration" in payload
+                else {}
+            ),
             "required": payload.get("required", True),
             "conditional": payload.get("conditional", False),
             "weight": maximum,
@@ -423,7 +629,12 @@ async def create_requirement(
             "createdAt": now,
             "updatedAt": now,
         }
-        if "photo" in str(requirement["code"]).casefold() or "photo" in name.casefold() or "photograph" in name.casefold():
+        if (
+            str(payload.get("documentType") or "").upper() == "PHOTO"
+            or "photo" in str(requirement["code"]).casefold()
+            or "photo" in name.casefold()
+            or "photograph" in name.casefold()
+        ):
             requirement["acceptedFormats"] = ["jpg", "jpeg", "png"]
             requirement["photoRules"] = payload.get(
                 "photoRules",
@@ -545,6 +756,18 @@ async def update_requirement(
         for field in REQUIREMENT_FIELDS:
             if field in payload:
                 updated[field] = payload[field]
+        if "maxFiles" in payload:
+            updated["maxFiles"] = int(payload["maxFiles"])
+        elif str(updated.get("documentType") or "").upper() != "BANK_STATEMENT":
+            updated.pop("maxFiles", None)
+        if (
+            str(updated.get("documentType") or "").upper() == "BANK_STATEMENT"
+            and isinstance(updated.get("documentConfiguration"), dict)
+        ):
+            updated["documentConfiguration"] = _normalized_document_configuration(
+                updated.get("documentType"),
+                updated["documentConfiguration"],
+            )
         updated["name"] = name
         updated["code"] = code
         if any(field in payload or field in current for field in SCORING_FIELDS):
@@ -706,7 +929,26 @@ async def recalculate_application_requirements(
         logger.exception("Could not load application recalculation inputs")
         raise APIError(503, "Application requirements could not be recalculated") from error
 
-    assessment = summarize_documents(requirements, documents)
+    selected_requirement_ids = applicable_requirement_ids(
+        application,
+        requirements,
+    )
+    requirement_ids = {
+        str(item.get("requirementId") or item.get("_id") or "")
+        for item in requirements
+        if isinstance(item, dict)
+    }
+    assessment_documents = [
+        document
+        for document in documents
+        if str(document.get("requirementId") or document.get("requirement") or "")
+        in selected_requirement_ids
+    ]
+    assessment = summarize_documents(
+        requirements,
+        assessment_documents,
+        requirement_ids - selected_requirement_ids,
+    )
     now = datetime.now(timezone.utc)
     previous_snapshot = (
         application.get("requirementSnapshot")

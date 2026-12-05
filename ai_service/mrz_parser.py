@@ -15,9 +15,9 @@ def clean_mrz_line(line: str) -> str:
 
 
 def is_td3_first_line(line: str) -> bool:
-    """Accept ICAO passport variants such as P< and PN without guessing data."""
+    """Recognize complete or slightly truncated TD3 name rows."""
     return (
-        len(line) == 44
+        38 <= len(line) <= 44
         and line.startswith("P")
         and line[2:5].isalpha()
     )
@@ -97,6 +97,107 @@ def _optional_check(value: str, digit: str):
     return validate_check_digit(value, digit)
 
 
+def _correct_mrz_digits(value: str) -> str:
+    return value.translate(str.maketrans({
+        "O": "0",
+        "Q": "0",
+        "D": "0",
+        "I": "1",
+        "L": "1",
+        "Z": "2",
+        "S": "5",
+        "B": "8",
+    }))
+
+
+def _normalize_td3_document_number(value: str, check_digit: str) -> str:
+    check_digit = _correct_mrz_digits(check_digit)
+    alternatives = {
+        "O": "0",
+        "Q": "0",
+        "D": "0",
+        "I": "1",
+        "L": "1",
+        "Z": "2",
+        "S": "5",
+        "B": "8",
+    }
+    candidates = [value]
+    for index, character in enumerate(value):
+        alternative = alternatives.get(character)
+        if alternative:
+            candidates.extend(
+                candidate[:index] + alternative + candidate[index + 1:]
+                for candidate in candidates[:]
+            )
+    valid_candidates = list(dict.fromkeys(
+        candidate
+        for candidate in candidates
+        if validate_check_digit(candidate, check_digit)
+    ))
+    if len(valid_candidates) == 1:
+        return valid_candidates[0]
+    if value in valid_candidates:
+        return value
+    return value
+
+
+def _td3_line2_fields(line2: str) -> dict:
+    raw_number = line2[0:9]
+    number_digit = _correct_mrz_digits(line2[9])
+    passport_number = _normalize_td3_document_number(raw_number, number_digit)
+    birth_raw = _correct_mrz_digits(line2[13:19])
+    birth_digit = _correct_mrz_digits(line2[19])
+    expiry_raw = _correct_mrz_digits(line2[21:27])
+    expiry_digit = _correct_mrz_digits(line2[27])
+    optional_data = line2[28:42]
+    optional_digit = _correct_mrz_digits(line2[42])
+    composite_digit = (
+        _correct_mrz_digits(line2[43])
+        if len(line2) == 44
+        else None
+    )
+    checks = {
+        "passport_number": validate_check_digit(passport_number, number_digit),
+        "date_of_birth": validate_check_digit(birth_raw, birth_digit),
+        "expiry_date": validate_check_digit(expiry_raw, expiry_digit),
+        "optional_data": _optional_check(optional_data, optional_digit),
+        "composite": (
+            validate_check_digit(
+                passport_number + number_digit
+                + birth_raw + birth_digit
+                + expiry_raw + expiry_digit + optional_data + optional_digit,
+                composite_digit,
+            )
+            if composite_digit is not None
+            else None
+        ),
+    }
+    return {
+        "passport_number": passport_number,
+        "nationality": line2[10:13],
+        "date_of_birth_raw": birth_raw,
+        "sex": line2[20],
+        "expiry_date_raw": expiry_raw,
+        "check_digits": checks,
+    }
+
+
+def _is_truncated_td3_data_line(line: str) -> bool:
+    if len(line) != 43 or not line[10:13].isalpha() or line[20] not in "MF<":
+        return False
+
+    try:
+        checks = _td3_line2_fields(line)["check_digits"]
+    except (ValueError, IndexError):
+        return False
+
+    return all(
+        checks[field] is True
+        for field in ("passport_number", "date_of_birth", "expiry_date")
+    )
+
+
 def _common_result(fmt, document_code, issuing_country, surname, given_names,
                    document_number, nationality, dob_raw, sex, expiry_raw, checks):
     return {
@@ -105,6 +206,7 @@ def _common_result(fmt, document_code, issuing_country, surname, given_names,
         "issuing_country": issuing_country,
         "surname": surname,
         "given_names": given_names,
+        "full_name": " ".join(part for part in (surname, given_names) if part),
         "passport_number": document_number.replace("<", ""),
         "nationality": nationality,
         "date_of_birth": parse_mrz_date(dob_raw, "birth"),
@@ -115,34 +217,25 @@ def _common_result(fmt, document_code, issuing_country, surname, given_names,
 
 
 def parse_td3(lines):
-    """ICAO TD3: two lines of 44 characters."""
+    """Parse TD3 rows, allowing a truncated name row for review-only extraction."""
     line1, line2 = lines
-    if len(line1) != 44 or len(line2) != 44 or not is_td3_first_line(line1):
+    if not is_td3_first_line(line1) or len(line2) not in (43, 44):
+        raise ValueError("Invalid TD3 line length or document-code prefix.")
+    if len(line2) == 43 and not _is_truncated_td3_data_line(line2):
         raise ValueError("Invalid TD3 line length or document-code prefix.")
 
     name_parts = line1[5:].split("<<", 1)
     if len(name_parts) != 2:
         raise ValueError("TD3 name separator '<<' was not detected.")
 
-    passport_number = line2[0:9]
-    dob_raw = line2[13:19]
-    expiry_raw = line2[21:27]
-    optional_check = _optional_check(line2[28:42], line2[42])
-
-    checks = {
-        "passport_number": validate_check_digit(passport_number, line2[9]),
-        "date_of_birth": validate_check_digit(dob_raw, line2[19]),
-        "expiry_date": validate_check_digit(expiry_raw, line2[27]),
-        "optional_data": optional_check,
-        "composite": validate_check_digit(
-            line2[0:10] + line2[13:20] + line2[21:43], line2[43]
-        ),
-    }
+    data_line = _td3_line2_fields(line2)
 
     return _common_result(
         "TD3", line1[0:2], line1[2:5],
         normalize_name(name_parts[0]), normalize_name(name_parts[1]),
-        passport_number, line2[10:13], dob_raw, line2[20], expiry_raw, checks
+        data_line["passport_number"], data_line["nationality"],
+        data_line["date_of_birth_raw"], data_line["sex"],
+        data_line["expiry_date_raw"], data_line["check_digits"]
     )
 
 
@@ -154,22 +247,11 @@ def parse_td3_line2(line2: str):
     """
     if len(line2) != 44:
         raise ValueError("Invalid TD3 data-line length.")
-    passport_number = line2[0:9]
-    dob_raw = line2[13:19]
-    expiry_raw = line2[21:27]
-    optional_check = _optional_check(line2[28:42], line2[42])
-    checks = {
-        "passport_number": validate_check_digit(passport_number, line2[9]),
-        "date_of_birth": validate_check_digit(dob_raw, line2[19]),
-        "expiry_date": validate_check_digit(expiry_raw, line2[27]),
-        "optional_data": optional_check,
-        "composite": validate_check_digit(
-            line2[0:10] + line2[13:20] + line2[21:43], line2[43]
-        ),
-    }
+    data_line = _td3_line2_fields(line2)
     return _common_result(
-        "TD3", "PN", line2[10:13], "", "", passport_number,
-        line2[10:13], dob_raw, line2[20], expiry_raw, checks
+        "TD3", "PN", line2[10:13], "", "", data_line["passport_number"],
+        data_line["nationality"], data_line["date_of_birth_raw"], data_line["sex"],
+        data_line["expiry_date_raw"], data_line["check_digits"]
     )
 
 
@@ -233,7 +315,57 @@ def _line_candidates(text: str):
     found = []
     for raw in text.splitlines():
         line = clean_mrz_line(raw)
-        if len(line) in (30, 36, 44):
+        # Some OCR engines return both MRZ rows in one text line (spaces
+        # between rows are removed by clean_mrz_line). Recover exact ICAO row
+        # groups before considering individual rows.
+        recovered_group = False
+        if line.startswith(ALLOWED_STARTS):
+            for width, row_count in ((44, 2), (36, 2), (30, 3)):
+                if len(line) == width * row_count:
+                    group = [
+                        line[offset:offset + width]
+                        for offset in range(0, len(line), width)
+                    ]
+                    if all(len(row) == width for row in group):
+                        found.extend(group)
+                        recovered_group = True
+                        break
+        if recovered_group:
+            continue
+
+        # A TD3 name row and data row can also be concatenated when OCR
+        # drops the line break. Permit the ICAO name-row length range and
+        # validate the data row before accepting the split.
+        if line.startswith("P"):
+            for first_length in range(38, 45):
+                for second_length in (44, 43):
+                    if len(line) != first_length + second_length:
+                        continue
+                    first = line[:first_length]
+                    second = line[first_length:]
+                    if not is_td3_first_line(first):
+                        continue
+                    score, _ = _candidate_score("TD3", [first, second])
+                    if score >= 0 or (
+                        len(second) == 43
+                        and _is_truncated_td3_data_line(second)
+                    ):
+                        found.extend((first, second))
+                        recovered_group = True
+                        break
+                if recovered_group:
+                    break
+        if recovered_group:
+            continue
+
+        if len(line) in (30, 36, 44) or (
+            38 <= len(line) < 44
+            and is_td3_first_line(line)
+            and "<<" in line[5:]
+        ):
+            found.append(line)
+            continue
+        if _is_truncated_td3_data_line(line):
             found.append(line)
             continue
 
@@ -268,7 +400,7 @@ def find_mrz_lines(text: str):
     # TD3 and TD2 pairs.
     for i in range(len(candidates) - 1):
         first, second = candidates[i], candidates[i + 1]
-        if len(first) == len(second) == 44 and is_td3_first_line(first):
+        if is_td3_first_line(first) and len(second) in (43, 44):
             score, _ = _candidate_score("TD3", [first, second])
             possible.append((score, "TD3", [first, second]))
         if len(first) == len(second) == 36:
@@ -299,19 +431,6 @@ def find_mrz_lines(text: str):
 
     _, fmt, lines = max(possible, key=lambda item: item[0])
     return fmt, lines
-
-
-def _correct_mrz_digits(value: str) -> str:
-    return value.translate(str.maketrans({
-        "O": "0",
-        "Q": "0",
-        "D": "0",
-        "I": "1",
-        "L": "1",
-        "Z": "2",
-        "S": "5",
-        "B": "8",
-    }))
 
 
 def _parse_cambodian_national_id(text: str):
@@ -469,17 +588,55 @@ def parse_mrz(text: str):
     try:
         data = parser(lines)
         checks = data["check_digits"]
-        mandatory = [value for key, value in checks.items()
-                     if key != "optional_data" and value is not None]
-        valid_count = sum(mandatory)
+        if fmt == "TD3":
+            mandatory = [
+                checks.get(key)
+                for key in (
+                    "passport_number",
+                    "date_of_birth",
+                    "expiry_date",
+                    "composite",
+                )
+            ]
+        else:
+            mandatory = [
+                value for key, value in checks.items()
+                if key != "optional_data" and value is not None
+            ]
+        valid_count = sum(value is True for value in mandatory)
         total_count = len(mandatory)
+        check_digits_valid = bool(mandatory) and all(
+            value is True for value in mandatory
+        )
         dates_valid = bool(data["date_of_birth"] and data["expiry_date"])
-        all_valid = bool(mandatory) and all(mandatory) and dates_valid
+        expected_line_count = 3 if fmt == "TD1" else 2
+        expected_line_length = {"TD1": 30, "TD2": 36, "TD3": 44}[fmt]
+        line_lengths_valid = len(lines) == expected_line_count and all(
+            len(line) == expected_line_length for line in lines
+        )
+        all_valid = check_digits_valid and dates_valid and line_lengths_valid
 
         data["validation"] = {
-            "check_digits_valid": all_valid and all(mandatory),
+            "check_digits_valid": check_digits_valid,
             "dates_valid": dates_valid,
+            "line_lengths_valid": line_lengths_valid,
             "manual_review_required": not all_valid,
+        }
+
+        # Keep per-field provenance so downstream consumers can show exactly
+        # which MRZ row supplied a value.  TD1/TD2/TD3 all place names on the
+        # first row and the remaining passport identity values on the last row.
+        name_line = lines[2] if fmt == "TD1" else lines[0]
+        data_line = lines[1] if fmt in {"TD2", "TD3"} else lines[1]
+        field_lines = {
+            "full_name": name_line,
+            "surname": name_line,
+            "given_names": name_line,
+            "passport_number": data_line,
+            "nationality": data_line,
+            "date_of_birth": data_line,
+            "expiry_date": data_line,
+            "sex": data_line,
         }
 
         return {
@@ -489,6 +646,7 @@ def parse_mrz(text: str):
             "total_check_digits": total_count,
             "data": data,
             "mrz_lines": lines,
+            "field_lines": field_lines,
         }
     except (ValueError, IndexError) as error:
         return {

@@ -104,6 +104,8 @@ def test_bank_statement_analysis_routes_are_registered() -> None:
         "/api/bank-statements/documents/{document_id}/aba/corrections",
         "/api/bank-statements/documents/{document_id}/aba/review",
         "/api/bank-statements/documents/{document_id}/transactions/{transaction_index}/source-review",
+        "/api/bank-statements/documents/{document_id}/transactions/{transaction_index}/source-review-result",
+        "/api/bank-statements/documents/{document_id}/transactions/{transaction_index}/source-review-deduction-exemption",
         "/api/bank-statements/documents/{document_id}/aba/select-primary",
         "/api/bank-statements/documents/{document_id}/aba/verify",
     }

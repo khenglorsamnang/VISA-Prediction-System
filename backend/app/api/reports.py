@@ -20,6 +20,22 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+def _report_datetime(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        parsed = value
+    elif value:
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return None
+    else:
+        return None
+
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
 async def _report_rows(
     database: AsyncDatabase, start_date: str | None, end_date: str | None
 ) -> list[dict[str, Any]]:
@@ -33,11 +49,23 @@ async def _report_rows(
             str(item["_id"]): item
             for item in await database["visatypes"].find({}).to_list(length=None)
         }
+        documents = await database["documents"].find(
+            {"status": {"$nin": ["DELETED", "REPLACED"]}}
+        ).to_list(length=None)
     except PyMongoError as error:
         logger.exception("Could not prepare report: %s", error.__class__.__name__)
         raise APIError(503, "Report data is unavailable") from error
+    documents_by_application: dict[str, list[dict[str, Any]]] = {}
+    for document in documents:
+        application_id = str(
+            document.get("applicationId") or document.get("application_id") or ""
+        )
+        if application_id:
+            documents_by_application.setdefault(application_id, []).append(document)
     rows = []
     for application in applications:
+        if application.get("deletedAt"):
+            continue
         created = application.get("createdAt")
         created_text = created.isoformat() if isinstance(created, datetime) else str(created or "")
         if start_date and created_text[:10] < start_date:
@@ -50,6 +78,84 @@ async def _report_rows(
         result["applicant"] = customer.get("fullName", "") if customer else ""
         result["country"] = visa_type.get("destination", application.get("destination", "")) if visa_type else application.get("destination", "")
         result["visaTypeName"] = visa_type.get("name", "") if visa_type else ""
+        application_documents = documents_by_application.get(
+            str(application.get("_id") or ""), []
+        )
+        document_statuses = []
+        report_dates = []
+        for document in application_documents:
+            automated_verification = document.get("automatedVerification")
+            automated_verification_status = (
+                automated_verification.get("status")
+                if isinstance(automated_verification, dict)
+                else None
+            )
+            status = str(
+                document.get("status")
+                or document.get("automatedVerificationStatus")
+                or automated_verification_status
+                or document.get("verificationStatus")
+                or ""
+            ).upper()
+            document_statuses.append(status)
+            for field in (
+                "automatedVerificationAt",
+                "verifiedAt",
+                "reviewedAt",
+                "updatedAt",
+                "createdAt",
+                "uploadedAt",
+            ):
+                value = document.get(field)
+                parsed_date = _report_datetime(value)
+                if parsed_date is not None:
+                    report_dates.append(parsed_date)
+        report_status = "pending"
+        if any(status in {"REJECTED", "FAILED", "FAIL"} for status in document_statuses) or str(application.get("status") or "").upper() in {"REJECTED", "FINAL_FAIL", "FAILED"}:
+            report_status = "rejected"
+        else:
+            verification_percentage = application.get("verificationPercentage")
+            try:
+                verification_percentage = float(verification_percentage)
+            except (TypeError, ValueError):
+                verification_percentage = None
+            if str(application.get("status") or "").upper() in {"FINAL_PASS", "APPROVED", "VERIFIED"} or (
+                application.get("hasVerificationResult") is True
+                and verification_percentage is not None
+                and verification_percentage >= 100
+                and application_documents
+                and all(
+                    status in {"VERIFIED", "APPROVED", "PASSED", "PASS"}
+                    for status in document_statuses
+                )
+            ):
+                report_status = "verified"
+        score = (
+            application.get("completenessScore")
+            or application.get("documentAssessmentScore")
+        )
+        readiness = application.get("documentReadiness")
+        if readiness is not None:
+            score = readiness
+        try:
+            score = float(score) if score is not None else None
+        except (TypeError, ValueError):
+            score = None
+        latest_application_date = (
+            application.get("updatedAt")
+            or application.get("createdAt")
+        )
+        latest_date = max(report_dates, default=None)
+        if not latest_date and isinstance(latest_application_date, datetime):
+            latest_date = latest_application_date
+        result["documentCount"] = len(application_documents)
+        result["reportStatus"] = report_status
+        result["score"] = score
+        result["reportDate"] = (
+            latest_date.isoformat()
+            if isinstance(latest_date, datetime)
+            else str(latest_application_date or "")
+        )
         rows.append(result)
     return rows
 

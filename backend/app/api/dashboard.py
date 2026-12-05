@@ -71,6 +71,46 @@ async def dashboard(
                 in active_application_ids
             )
         ]
+        pending_sync_application_ids = {
+            str(document.get("applicationId") or "")
+            for document in documents
+            if isinstance(document.get("verificationSynchronization"), dict)
+            and document["verificationSynchronization"].get("status") == "PENDING"
+        }
+        if pending_sync_application_ids:
+            from .documents import _refresh_cross_document_consistency
+
+            for application_id in pending_sync_application_ids:
+                await _refresh_cross_document_consistency(
+                    database,
+                    application_id,
+                    raise_application_score_errors=True,
+                )
+            applications = [
+                application
+                for application in await database["visaapplications"].find(
+                    {}
+                ).to_list(length=None)
+                if not application.get("deletedAt")
+            ]
+            active_application_ids = {
+                str(application["_id"])
+                for application in applications
+                if application.get("_id") is not None
+            }
+            documents = [
+                document
+                for document in await database["documents"].find({}).to_list(
+                    length=None
+                )
+                if str(document.get("status") or "").upper()
+                not in {"DELETED", "REPLACED"}
+                and (
+                    not document.get("applicationId")
+                    or str(document["applicationId"])
+                    in active_application_ids
+                )
+            ]
         visa_types = await database["visatypes"].find({}).to_list(length=None)
 
         recent_applications: list[dict[str, Any]] = []

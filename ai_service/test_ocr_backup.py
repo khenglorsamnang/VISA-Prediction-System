@@ -353,7 +353,7 @@ def process_pdf(pdf_path):
     return _combine_pages(result["pages"])
 
 
-def test_ocr():
+def run_default_ocr_sample():
     initialize_ocr()
     initialize_poppler()
 

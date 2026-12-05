@@ -215,7 +215,7 @@ def test_37_page_ocr_and_171_transactions_share_one_normalized_analysis_dataset(
     assert bank_analysis["documentInformation"]["ocrPageCount"] == 37
 
 
-def test_partial_calendar_months_never_pass_three_complete_month_requirement():
+def test_partial_calendar_month_statement_can_pass_without_a_minimum_period():
     result = analyze_bank_statement(
         _three_month_fields(
             _three_month_transactions(),
@@ -225,8 +225,9 @@ def test_partial_calendar_months_never_pass_three_complete_month_requirement():
         applicant_name="Dara Sok Lee",
     )
 
-    assert result["financialRequirementStatus"] == "INSUFFICIENT_DATA"
-    assert result["statementPeriod"]["status"] == "INSUFFICIENT_DATA"
+    assert result["financialRequirementStatus"] == "PASS"
+    assert result["statementPeriod"]["status"] == "COMPLETE"
+    assert result["statementPeriod"]["completeThreeMonths"] is False
 
 
 def test_ocr_page_failure_keeps_rows_but_disables_final_scores():

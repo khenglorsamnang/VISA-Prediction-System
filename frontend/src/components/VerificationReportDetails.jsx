@@ -19,6 +19,30 @@ export function Metric({ label, value }) {
   );
 }
 
+function statementPeriodRange(startValue, endValue) {
+  const start = String(startValue || "").slice(0, 10);
+  const end = String(endValue || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end)) {
+    return null;
+  }
+  const startTime = Date.parse(`${start}T00:00:00Z`);
+  const endTime = Date.parse(`${end}T00:00:00Z`);
+  if (
+    !Number.isFinite(startTime) ||
+    !Number.isFinite(endTime) ||
+    new Date(startTime).toISOString().slice(0, 10) !== start ||
+    new Date(endTime).toISOString().slice(0, 10) !== end ||
+    endTime < startTime
+  ) {
+    return null;
+  }
+  return {
+    start,
+    end,
+    days: Math.floor((endTime - startTime) / 86400000) + 1,
+  };
+}
+
 export function AutomatedVerificationReport({ verification, isPhoto = false }) {
   const checks = verification.checks || [];
   return (
@@ -107,20 +131,20 @@ export function AutomatedVerificationReport({ verification, isPhoto = false }) {
 
 export function BankStatementAnalysis({
   analysis,
+  documentConfiguration = {},
   requirementScore,
   documentId,
   canManage = false,
-  onChange,
+  showDetailsByDefault = false,
 }) {
-  const [showDetails, setShowDetails] = useState(false);
+  const [showDetails, setShowDetails] = useState(showDetailsByDefault);
   const [sourceReviewInputs, setSourceReviewInputs] = useState({});
   const [expandedSourceReviews, setExpandedSourceReviews] = useState({});
   const [sourceReviewResults, setSourceReviewResults] = useState({});
-  const [sourceReviewAnalysis, setSourceReviewAnalysis] = useState(null);
+  const [sourceReviewSavingRows, setSourceReviewSavingRows] = useState({});
   const [sourceReviewError, setSourceReviewError] = useState("");
   const [sourceReviewNotice, setSourceReviewNotice] = useState("");
-  const [sourceReviewBusy, setSourceReviewBusy] = useState(false);
-  const sourceReviewSaving = useRef(false);
+  const sourceReviewSaving = useRef(new Set());
   const [query, setQuery] = useState("");
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
@@ -130,28 +154,18 @@ export function BankStatementAnalysis({
   const invalid = analysis.invalidTransactions || [];
   const monthly = analysis.transactionSummary?.monthly || [];
   const checks = analysis.monthlyBalanceChecks || [];
-  const currentBankScore =
-    analysis.bankStatementScore ||
-    requirementScore?.bankDiagnosticScore ||
-    requirementScore?.score ||
-    {};
-  const sourceReviewAnalysisIsAhead =
-    sourceReviewAnalysis &&
-    (sourceReviewAnalysis.bankStatementScore?.points !== currentBankScore.points ||
-      sourceReviewAnalysis.sourceReviewStatus !==
-        (analysis.sourceReviewStatus || requirementScore?.sourceReviewStatus) ||
-      (sourceReviewAnalysis.bankStatementScore?.transactionReviews || []).some(
-        (review) =>
-          (currentBankScore.transactionReviews || []).find(
-            (currentReview) =>
-              currentReview.transactionIndex === review.transactionIndex,
-          )?.status !== review.status,
-      ));
-  const activeSourceReviewAnalysis = sourceReviewAnalysisIsAhead
-    ? sourceReviewAnalysis
-    : null;
+  const requiredBalanceUsd = Number(documentConfiguration.minimumBalanceUsd);
+  const hasRequiredBalance =
+    Number.isFinite(requiredBalanceUsd) && requiredBalanceUsd >= 0;
+  const observedStatementPeriod = statementPeriodRange(
+    analysis.statementPeriod?.startDate || analysis.statementStartDate,
+    analysis.statementPeriod?.endDate || analysis.statementEndDate,
+  );
+  const scoringAnalysisPeriod = statementPeriodRange(
+    analysis.statementPeriod?.scoringStartDate,
+    analysis.statementPeriod?.scoringEndDate,
+  );
   const bankScore =
-    activeSourceReviewAnalysis?.bankStatementScore ||
     requirementScore?.bankDiagnosticScore ||
     requirementScore?.score ||
     analysis.bankStatementScore ||
@@ -159,23 +173,20 @@ export function BankStatementAnalysis({
   const documentScore =
     requirementScore?.documentScore || analysis.documentScore || bankScore;
   const computedBankScore =
-    activeSourceReviewAnalysis?.computedBankScore ||
     requirementScore?.computedBankScore ||
     analysis.computedBankScore;
-  const confirmedBankScore = activeSourceReviewAnalysis?.confirmedBankScore || requirementScore?.confirmedBankScore || analysis.confirmedBankScore || {
-    status: "NOT_YET_CONFIRMED",
-    maximum: bankScore.maximum,
-  };
+  const confirmedBankScore = requirementScore?.confirmedBankScore ||
+    analysis.confirmedBankScore || {
+      status: "NOT_YET_CONFIRMED",
+      maximum: bankScore.maximum,
+    };
   const requirementContribution =
-    activeSourceReviewAnalysis?.requirementContribution ||
     requirementScore?.requirementContribution ||
     analysis.requirementContribution;
   const requirementPointsEarned =
-    activeSourceReviewAnalysis?.bankRequirementPointsEarned ??
     requirementScore?.bankRequirementPointsEarned ??
     analysis.bankRequirementPointsEarned;
   const requirementPointsMaximum =
-    activeSourceReviewAnalysis?.bankRequirementPointsMaximum ??
     requirementScore?.bankRequirementPointsMaximum ??
     requirementScore?.maximumConfiguredPoints ??
     analysis.bankRequirementPointsMaximum ??
@@ -191,7 +202,8 @@ export function BankStatementAnalysis({
         ).toFixed(2)
       : null;
   const reviewRequirements = bankScore.transactionReviewRequirements || {};
-  const deductionPoints = reviewRequirements.unverifiedSourcePenaltyPoints ?? 0.5;
+  const deductionPoints =
+    reviewRequirements.unverifiedSourcePenaltyPoints ?? 0.5;
   const bankScoreMaximum =
     computedBankScore?.maximum ??
     bankScore.maximum ??
@@ -269,12 +281,16 @@ export function BankStatementAnalysis({
     (currentPage + 1) * pageSize,
   );
   async function reviewTransaction(transaction, action) {
-    if (sourceReviewSaving.current) return;
+    const index = transaction.transactionIndex;
+    if (sourceReviewSaving.current.has(index)) return;
     const input = sourceReviewInputs[transaction.transactionIndex] || {};
     const notes = (input.notes ?? transaction.reviewNotes ?? "").trim();
-    const sourceCategory = input.sourceCategory ?? transaction.sourceCategory ?? "";
+    const sourceCategory =
+      input.sourceCategory ?? transaction.sourceCategory ?? "";
     if (!sourceCategory) {
-      setSourceReviewError("Choose a source category before saving either decision.");
+      setSourceReviewError(
+        "Choose a source category before saving either decision.",
+      );
       return;
     }
     if (action === "CONFIRM_SOURCE" && sourceCategory === "UNKNOWN") {
@@ -282,15 +298,17 @@ export function BankStatementAnalysis({
       return;
     }
     if (sourceCategory === "OTHER" && !notes) {
-      setSourceReviewError("A Staff Review Note is required when “Other / ផ្សេងៗ” is selected.");
+      setSourceReviewError(
+        "A Staff Review Note is required when “Other / ផ្សេងៗ” is selected.",
+      );
       return;
     }
     if (action === "SOURCE_UNVERIFIED" && !deductionText) {
       setSourceReviewError("The source-review deduction is unavailable.");
       return;
     }
-    sourceReviewSaving.current = true;
-    setSourceReviewBusy(true);
+    sourceReviewSaving.current.add(index);
+    setSourceReviewSavingRows((current) => ({ ...current, [index]: true }));
     setSourceReviewError("");
     setSourceReviewNotice("");
     try {
@@ -303,14 +321,13 @@ export function BankStatementAnalysis({
           evidenceReferences: transaction.evidenceReferences || [],
         },
       );
-      if (response?.bankStatementAnalysis) {
-        setSourceReviewAnalysis(response.bankStatementAnalysis);
-      }
-      const index = transaction.transactionIndex;
       const audit = response?.audit || {};
-      const status = audit.status || (action === "CONFIRM_SOURCE" ? "CONFIRMED" : "UNVERIFIED");
-      const auditHistory = (Array.isArray(response?.auditHistory) ? response.auditHistory : [])
-        .filter((entry) => entry.transactionIndex === index);
+      const status =
+        audit.status ||
+        (action === "CONFIRM_SOURCE" ? "CONFIRMED" : "UNVERIFIED");
+      const auditHistory = (
+        Array.isArray(response?.auditHistory) ? response.auditHistory : []
+      ).filter((entry) => entry.transactionIndex === index);
       if (auditHistory.length === 0 && audit.status) auditHistory.push(audit);
       const savedSourceCategory = audit.sourceCategory || sourceCategory;
       const sourceCategoryLabel =
@@ -326,6 +343,9 @@ export function BankStatementAnalysis({
           reviewedAt: audit.reviewedAt,
           notes: audit.notes ?? notes,
           reviewHistory: auditHistory,
+          pendingFinalVerification:
+            response?.transactionReview?.sourceDeduction?.status ===
+            "PENDING_FINAL_VERIFICATION",
         },
       }));
       setSourceReviewInputs((current) => ({
@@ -338,20 +358,19 @@ export function BankStatementAnalysis({
       }));
       setExpandedSourceReviews((current) => ({ ...current, [index]: false }));
       setSourceReviewNotice(`Transaction source review saved: ${status}.`);
-      try {
-        await onChange?.();
-      } catch (refreshError) {
-        setSourceReviewError(
-          `The decision was saved, but the latest review could not be refreshed: ${refreshError.response?.data?.message || refreshError.message}`,
-        );
-      }
     } catch (error) {
       setSourceReviewError(
-        error.response?.data?.message || error.message || "Review could not be saved.",
+        error.response?.data?.message ||
+          error.message ||
+          "Review could not be saved.",
       );
     } finally {
-      sourceReviewSaving.current = false;
-      setSourceReviewBusy(false);
+      sourceReviewSaving.current.delete(index);
+      setSourceReviewSavingRows((current) => {
+        const next = { ...current };
+        delete next[index];
+        return next;
+      });
     }
   }
   function updateSourceReviewInput(index, key, value) {
@@ -377,12 +396,13 @@ export function BankStatementAnalysis({
           <span className="rounded-lg bg-white px-3 py-2 text-sm font-bold text-blue-900">
             Current calculated score:{" "}
             {computedBankScore?.available
-              ? `${Number(computedBankScore.points).toFixed(2)} / ${computedBankScore.maximum}${bankScorePercentage == null ? "" : ` (${bankScorePercentage}%)`}`
+              ? `${Number(computedBankScore.points).toFixed(2)} / ${computedBankScore.maximum}${bankScorePercentage == null ? "" : ` (${bankScorePercentage}%)`}${computedBankScore.complete === false ? " · Partial" : ""}`
               : `Unavailable / ${computedBankScore?.maximum ?? bankScore.maximum ?? "—"}`}
           </span>
           <span className="rounded-lg bg-white px-3 py-2 text-sm font-bold text-blue-900">
             Requirement Contribution:{" "}
-            {requirementContribution?.available && requirementContribution.points != null
+            {requirementContribution?.available &&
+            requirementContribution.points != null
               ? `${Number(requirementContribution.points).toFixed(2)} / ${requirementContribution.maximum}`
               : `Unavailable / ${requirementContribution?.maximum ?? "—"}`}
           </span>
@@ -410,20 +430,55 @@ export function BankStatementAnalysis({
       </div>
       {showDetails && (
         <div className="mt-4 space-y-4">
+          {computedBankScore?.available &&
+            computedBankScore.complete === false && (
+              <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                Partial score: {computedBankScore.availableMaximumPoints ?? 0}{" "}
+                of {computedBankScore.maximum ?? "—"} component points have
+                calculable evidence. Unavailable components remain pending and
+                are not assigned zero points.
+              </p>
+            )}
           <div className="grid gap-3 rounded-lg bg-white p-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
             {[
               ["Financial Evidence", analysis.financialEvidenceStatus],
-              ["Balance Reconciliation", analysis.balanceReconciliationStatus || analysis.reconciliation?.status],
-              ["Monthly Balance Verification", analysis.monthlyBalanceVerification],
-              ["Financial Assessment", analysis.financialAssessmentStatus || analysis.financialRequirementStatus],
-              ["Staff Review", requirementScore?.staffReviewStatus || analysis.staffReviewStatus],
-              ["Transaction Source Review", activeSourceReviewAnalysis?.sourceReviewStatus || requirementScore?.sourceReviewStatus || analysis.sourceReviewStatus],
-              ["Document Review", requirementScore?.documentReviewStatus || analysis.documentReviewStatus || analysis.reviewStatus],
+              [
+                "Balance Reconciliation",
+                analysis.balanceReconciliationStatus ||
+                  analysis.reconciliation?.status,
+              ],
+              [
+                "Monthly Balance Verification",
+                analysis.monthlyBalanceVerification,
+              ],
+              [
+                "Financial Assessment",
+                analysis.financialAssessmentStatus ||
+                  analysis.financialRequirementStatus,
+              ],
+              [
+                "Staff Review",
+                requirementScore?.staffReviewStatus ||
+                  analysis.staffReviewStatus,
+              ],
+              [
+                "Transaction Source Review",
+                requirementScore?.sourceReviewStatus ||
+                  analysis.sourceReviewStatus,
+              ],
+              [
+                "Document Review",
+                requirementScore?.documentReviewStatus ||
+                  analysis.documentReviewStatus ||
+                  analysis.reviewStatus,
+              ],
               ["Authenticity", analysis.authenticityStatus],
             ].map(([label, value]) => (
               <div key={label}>
                 <p className="font-semibold text-slate-700">{label}</p>
-                <p className="mt-1 text-slate-600">{value || "NOT_AVAILABLE"}</p>
+                <p className="mt-1 text-slate-600">
+                  {value || "NOT_AVAILABLE"}
+                </p>
               </div>
             ))}
           </div>
@@ -448,117 +503,251 @@ export function BankStatementAnalysis({
               </ul>
             </details>
           )}
-          {(activeSourceReviewAnalysis?.bankStatementScore || requirementScore?.bankDiagnosticScore || analysis.bankStatementScore) &&
+          {(requirementScore?.bankDiagnosticScore ||
+            analysis.bankStatementScore) &&
             (documentScore?.available ?? true) && (
-            <div className="rounded-lg bg-white p-3 text-sm">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h5 className="font-semibold text-slate-800">Bank assessment</h5>
-                <span className="rounded-md bg-slate-100 px-2 py-1 text-xs font-bold text-slate-700">
-                  {bankScore.assessment || "INSUFFICIENT_DATA"}
-                </span>
-                {bankScore.manualReviewRequired && (
-                  <span className="rounded-md bg-amber-100 px-2 py-1 text-xs font-bold text-amber-900">
-                    Manual review
+              <div className="rounded-lg bg-white p-3 text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h5 className="font-semibold text-slate-800">
+                    Bank assessment
+                  </h5>
+                  <span className="rounded-md bg-slate-100 px-2 py-1 text-xs font-bold text-slate-700">
+                    {bankScore.assessment || "INSUFFICIENT_DATA"}
                   </span>
+                  {bankScore.manualReviewRequired && (
+                    <span className="rounded-md bg-amber-100 px-2 py-1 text-xs font-bold text-amber-900">
+                      Manual review
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1 text-xs text-slate-600">
+                  {bankScore.assessmentNote || "Human review is required."}
+                </p>
+                <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                  {[
+                    ["ending_balance", "Ending Balance"],
+                    ["starting_balance", "Starting Balance"],
+                    ["transaction_history", "Transaction History"],
+                    ["transaction_period", "Transaction Period"],
+                  ].map(([key, label]) => {
+                    const item = bankScore.components?.[key];
+                    return (
+                      <p key={key} className="rounded bg-slate-50 p-2 text-xs">
+                        <strong>{label}:</strong>{" "}
+                        {item?.points == null
+                          ? `Unavailable (INSUFFICIENT_DATA) / ${item?.maximum ?? "—"}`
+                          : `${Number(item.points).toFixed(2)} / ${item.maximum ?? "—"}`}
+                      </p>
+                    );
+                  })}
+                </div>
+                <p className="mt-2 text-xs text-slate-600">
+                  OCR confidence:{" "}
+                  {analysis.ocrConfidence == null
+                    ? "Unavailable"
+                    : `${Math.round(Number(analysis.ocrConfidence) * 100)}%`}
+                  {" · "}Balance reconciliation:{" "}
+                  {analysis.balanceReconciliationStatus ||
+                    analysis.reconciliation?.status ||
+                    "NOT_AVAILABLE"}
+                </p>
+                <p className="mt-3 text-xs">
+                  Confirmed Bank Score:{" "}
+                  {confirmedBankScore?.status === "CONFIRMED"
+                    ? `${Number(confirmedBankScore.points).toFixed(2)} / ${confirmedBankScore.maximum}`
+                    : "Not Yet Confirmed"}{" "}
+                  · Pending reviews:{" "}
+                  {bankScore.pendingTransactionReviews ?? "—"} ·
+                </p>
+                {bankScore.sourceReviewDeductionAudit && (
+                  <p className="mt-2 text-xs font-medium text-slate-700">
+                    UNVERIFIED transactions:{" "}
+                    {bankScore.sourceReviewDeductionAudit
+                      .unverifiedTransactionCount ?? 0}
+                    {" · "}Total deduction: −
+                    {Number(
+                      bankScore.sourceReviewDeductionAudit
+                        .totalDeductionPoints || 0,
+                    ).toFixed(2)}{" "}
+                    points
+                    {" · "}Ending Balance deduction: −
+                    {Number(
+                      bankScore.sourceReviewDeductionAudit
+                        .endingBalanceDeductedPoints || 0,
+                    ).toFixed(2)}
+                    {" · "}Score:{" "}
+                    {Number(
+                      bankScore.sourceReviewDeductionAudit
+                        .endingBalanceCurrentPoints ??
+                        bankScore.components?.ending_balance?.points ??
+                        0,
+                    ).toFixed(2)}
+                    /{" "}
+                    {Number(
+                      bankScore.sourceReviewDeductionAudit
+                        .endingBalanceBasePoints ??
+                        bankScore.components?.ending_balance?.maximum ??
+                        22.5,
+                    ).toFixed(2)}
+                    {" · "}Transaction History deduction: −
+                    {Number(
+                      bankScore.sourceReviewDeductionAudit
+                        .transactionHistoryDeductedPoints || 0,
+                    ).toFixed(2)}
+                    {" · "}Score:{" "}
+                    {Number(
+                      bankScore.sourceReviewDeductionAudit
+                        .transactionHistoryCurrentPoints ?? 0,
+                    ).toFixed(2)}
+                    /{" "}
+                    {Number(
+                      bankScore.sourceReviewDeductionAudit
+                        .transactionHistoryBasePoints ?? 9,
+                    ).toFixed(2)}
+                  </p>
                 )}
               </div>
-              <p className="mt-1 text-xs text-slate-600">
-                {bankScorePercentage == null
-                  ? "Bank score percentage unavailable"
-                  : `Bank score percentage: ${bankScorePercentage}% (${computedBankScore.points} / ${computedBankScore.maximum} × 100)`} ·
-                {` ${bankScore.assessmentNote || "Human review is required."}`}
+            )}
+          <section className="space-y-3 rounded-lg bg-white p-3">
+            <h5 className="text-sm font-semibold text-slate-800">
+              Source Reviews
+            </h5>
+            <p className="text-xs text-slate-600">
+              Source review is separate from the financial assessment and
+              authenticity verification. An unverified source is not a fraud
+              finding.
+            </p>
+            {sourceReviewError && (
+              <p role="alert" className="text-sm text-red-700">
+                {sourceReviewError}
               </p>
-              <div className="mt-3 grid gap-2 sm:grid-cols-2">
-                {[
-                  ["ending_balance", "Ending Balance"],
-                  ["starting_balance", "Starting Balance"],
-                  ["transaction_history", "Transaction History"],
-                  ["transaction_period", "Transaction Period"],
-                ].map(([key, label]) => {
-                  const item = bankScore.components?.[key];
-                  return (
-                    <p key={key} className="rounded bg-slate-50 p-2 text-xs">
-                      <strong>{label}:</strong>{" "}
-                      {item?.points == null
-                        ? `INSUFFICIENT_DATA / ${item?.maximum ?? "—"}`
-                        : `${Number(item.points).toFixed(2)} / ${item.maximum ?? "—"}`}
-                    </p>
-                  );
-                })}
-              </div>
-              <p className="mt-2 text-xs text-slate-600">
-                OCR confidence:{" "}
-                {analysis.ocrConfidence == null
-                  ? "Unavailable"
-                  : `${Math.round(Number(analysis.ocrConfidence) * 100)}%`}
-                {" · "}Balance reconciliation:{" "}
-                {analysis.balanceReconciliationStatus ||
-                  analysis.reconciliation?.status ||
-                  "NOT_AVAILABLE"}
+            )}
+            {sourceReviewNotice && (
+              <p role="status" className="text-sm text-green-700">
+                {sourceReviewNotice}
               </p>
-              <p className="mt-3 text-xs">
-                Total Computed Bank Score: {computedBankScore?.points == null ? "INSUFFICIENT_DATA" : `${Number(computedBankScore.points).toFixed(2)} / ${computedBankScore.maximum ?? "—"}`} ·
-                Confirmed Bank Score: {confirmedBankScore?.status === "CONFIRMED" ? `${Number(confirmedBankScore.points).toFixed(2)} / ${confirmedBankScore.maximum}` : "Not Yet Confirmed"} ·
-                Pending reviews: {bankScore.pendingTransactionReviews ?? "—"} ·
-              </p>
-              {bankScore.sourceReviewDeductionAudit && (
-                <p className="mt-2 text-xs font-medium text-slate-700">
-                  UNVERIFIED transactions: {bankScore.sourceReviewDeductionAudit.unverifiedTransactionCount ?? 0}
-                  {" · "}Total deduction: −{Number(bankScore.sourceReviewDeductionAudit.totalDeductionPoints || 0).toFixed(2)} points
-                  {" · "}Transaction History: {Number(bankScore.sourceReviewDeductionAudit.transactionHistoryCurrentPoints ?? 0).toFixed(2)}
-                  / {Number(bankScore.sourceReviewDeductionAudit.transactionHistoryBasePoints ?? 9).toFixed(2)}
-                </p>
-              )}
-            </div>
-          )}
-          {reviewableTransactions.length > 0 && (
-            <section className="space-y-3 rounded-lg bg-white p-3">
-              <h5 className="text-sm font-semibold text-slate-800">
-                Staff Review
-              </h5>
+            )}
+            {reviewableTransactions.length === 0 && (
               <p className="text-xs text-slate-600">
-                Source review is separate from the financial assessment and authenticity verification. An unverified source is not a fraud finding.
+                No transactions currently require a staff source review.
               </p>
-              {sourceReviewError && <p role="alert" className="text-sm text-red-700">{sourceReviewError}</p>}
-              {sourceReviewNotice && <p role="status" className="text-sm text-green-700">{sourceReviewNotice}</p>}
-              {reviewableTransactions.map((transaction) => {
+            )}
+            {reviewableTransactions.map((transaction) => {
                 const index = transaction.transactionIndex;
                 const input = sourceReviewInputs[index] || {};
                 const savedReview = sourceReviewResults[index] || {};
                 const reviewHistory = savedReview.reviewHistory?.length
                   ? savedReview.reviewHistory
                   : transaction.reviewHistory || [];
-                const reviewNotes = savedReview.notes ?? transaction.reviewNotes;
-                const sourceCategory = input.sourceCategory ?? transaction.sourceCategory ?? "";
-                const reviewNote = (input.notes ?? transaction.reviewNotes ?? "").trim();
+                const reviewNotes =
+                  savedReview.notes ?? transaction.reviewNotes;
+                const sourceCategory =
+                  input.sourceCategory ?? transaction.sourceCategory ?? "";
+                const reviewNote = (
+                  input.notes ??
+                  transaction.reviewNotes ??
+                  ""
+                ).trim();
                 const noteRequired = sourceCategory === "OTHER";
                 const sourceReviewFlags = transaction.transactionFlags || [];
                 const hasLowBalanceFlag = sourceReviewFlags.some(
-                  (flag) => flag.flagType === "TRANSACTION_BALANCE_BELOW_MINIMUM",
+                  (flag) =>
+                    flag.flagType === "TRANSACTION_BALANCE_BELOW_MINIMUM",
                 );
+                const direction = String(
+                  transaction.direction || "",
+                ).toLowerCase();
+                const reviewStatus =
+                  savedReview.status ||
+                  transaction.status ||
+                  "PENDING_REVIEW";
+                const sourceCategoryLabel =
+                  savedReview.sourceCategoryLabel ||
+                  transaction.sourceCategoryLabel;
+                const decisionLabel =
+                  reviewStatus === "CONFIRMED"
+                    ? "Confirm source"
+                    : reviewStatus === "UNVERIFIED"
+                      ? "Source unverified"
+                      : "Pending review";
                 return (
-                  <article key={index} className="rounded border border-slate-200 p-3 text-xs">
-                    <p className="font-semibold">{transaction.date || "Date unavailable"} · {money(transaction.amount, transaction.currency)} · {transaction.direction || "Direction unavailable"}</p>
-                    <p className="mt-1">{transaction.description || "Description unavailable"} · Page {transaction.page || "—"} · Ref {transaction.reference || "—"}</p>
-                    <p className={`mt-1 ${hasLowBalanceFlag ? "integration-low-balance-amount" : ""}`}>
-                      Balance: {transaction.balance == null || String(transaction.balance).trim() === ""
-                        ? "Balance unavailable"
-                        : money(transaction.balance, transaction.balanceCurrency || transaction.currency)}
+                  <article
+                    key={index}
+                    className="rounded border border-slate-200 p-3 text-xs"
+                  >
+                    <p className="font-semibold">
+                      Transaction date: {transaction.date || "Date unavailable"}
                     </p>
-                    <p className="mt-1">Sender: {transaction.sender || "Unavailable"} · Receiver: {transaction.receiver || transaction.counterparty || "Unavailable"}</p>
-                    <p className="mt-1">USD equivalent: {money(transaction.amountUsd, "USD")} · Rate: {Number(transaction.exchangeRateToUsd).toFixed(6)} USD per {transaction.currency} · Review threshold: {money(transaction.staffReviewThresholdUsd, "USD")}</p>
-                    <p className="mt-1 break-words">Source evidence: {transaction.sourceEvidence || "Unavailable"}</p>
-                    <p className="mt-1">Risk indicators: {transaction.riskIndicators.length ? transaction.riskIndicators.map((item) => `${item.code}: ${item.reason}`).join(" · ") : "None identified; review is based on the configured amount threshold."}</p>
-                    <p className="mt-1 font-semibold">Current status: {savedReview.status || transaction.status || "PENDING_REVIEW"}</p>
+                    <p className="mt-1">
+                      {transaction.description || "Description unavailable"} ·
+                      Page {transaction.page || "—"} · Ref{" "}
+                      {transaction.reference || "—"}
+                    </p>
+                    <p className="mt-1">
+                      Money In:{" "}
+                      {direction === "credit"
+                        ? money(transaction.amount, transaction.currency)
+                        : "—"}{" "}
+                      · Money Out:{" "}
+                      {direction === "debit"
+                        ? money(transaction.amount, transaction.currency)
+                        : "—"}
+                    </p>
+                    <p
+                      className={`mt-1 ${hasLowBalanceFlag ? "integration-low-balance-amount" : ""}`}
+                    >
+                      Balance:{" "}
+                      {transaction.balance == null ||
+                      String(transaction.balance).trim() === ""
+                        ? "Balance unavailable"
+                        : money(
+                            transaction.balance,
+                            transaction.balanceCurrency || transaction.currency,
+                          )}
+                    </p>
+                    <p className="mt-1">
+                      Sender: {transaction.sender || "Unavailable"} · Receiver:{" "}
+                      {transaction.receiver ||
+                        transaction.counterparty ||
+                        "Unavailable"}
+                    </p>
+                    <p className="mt-1">
+                      USD equivalent: {money(transaction.amountUsd, "USD")} ·
+                      Rate: {Number(transaction.exchangeRateToUsd).toFixed(6)}{" "}
+                      USD per {transaction.currency} · Review threshold:{" "}
+                      {money(transaction.staffReviewThresholdUsd, "USD")}
+                    </p>
+                    <p className="mt-1 break-words">
+                      Detected source:{" "}
+                      {transaction.sourceEvidence ||
+                        transaction.detectedSource ||
+                        sourceCategoryLabel ||
+                        "Unavailable"}
+                    </p>
+                    <p className="mt-1">
+                      Risk indicators:{" "}
+                      {transaction.riskIndicators.length
+                        ? transaction.riskIndicators
+                            .map((item) => `${item.code}: ${item.reason}`)
+                            .join(" · ")
+                        : "None identified; review is based on the configured amount threshold."}
+                    </p>
+                    <p className="mt-1 font-semibold">
+                      Staff review decision: {decisionLabel}
+                    </p>
+                    <p className="mt-1">Review status: {reviewStatus}</p>
                     {sourceReviewFlags.length > 0 && (
                       <div className="mt-1 grid gap-1">
                         <strong>Informational flags</strong>
                         {sourceReviewFlags.map((flag) => (
                           <span
                             key={flag.flagType}
-                            className={flag.flagType === "TRANSACTION_BALANCE_BELOW_MINIMUM"
-                              ? "integration-review-balance-flag"
-                              : "integration-review-flag-label"}
+                            className={
+                              flag.flagType ===
+                              "TRANSACTION_BALANCE_BELOW_MINIMUM"
+                                ? "integration-review-balance-flag"
+                                : "integration-review-flag-label"
+                            }
                           >
                             {flag.flagType === "MONEY_IN_THRESHOLD"
                               ? `Money In flag · ${money(flag.amountUsd, "USD")} ≥ ${money(flag.thresholdUsd, "USD")}`
@@ -570,58 +759,209 @@ export function BankStatementAnalysis({
                         ))}
                       </div>
                     )}
-                    <p className="mt-1">Source review deduction: {Number(transaction.sourceDeduction?.points) > 0
-                      ? `−${Number(transaction.sourceDeduction.points).toFixed(2)} points`
-                      : transaction.sourceDeduction?.status === "PENDING_POLICY_EXCLUDED"
-                        ? "No deduction · pending review"
-                        : transaction.sourceDeduction?.status === "SOURCE_CONFIRMED"
-                          ? "No deduction · source confirmed"
-                          : transaction.sourceDeduction?.status === "PENDING_REVIEW"
-                            ? "No deduction · pending review"
-                            : "No source deduction"}</p>
-                    {(savedReview.sourceCategoryLabel || transaction.sourceCategoryLabel) && <p className="mt-1">Source category: {savedReview.sourceCategoryLabel || transaction.sourceCategoryLabel}</p>}
-                    {reviewNotes && <p className="mt-1 break-words">Staff Review Note: {reviewNotes}</p>}
-                    {(savedReview.reviewerId || transaction.reviewerId) && <p className="mt-1">Reviewer {savedReview.reviewerId || transaction.reviewerId} · {savedReview.reviewedAt || transaction.reviewedAt}</p>}
+                    <p className="mt-1">
+                      Source review deduction:{" "}
+                      {savedReview.pendingFinalVerification &&
+                      reviewStatus === "UNVERIFIED"
+                        ? "UNVERIFIED — pending final verification"
+                        : Number(transaction.sourceDeduction?.points) > 0
+                        ? `−${Number(transaction.sourceDeduction.points).toFixed(2)} points`
+                        : transaction.sourceDeduction?.status ===
+                            "PENDING_POLICY_EXCLUDED"
+                          ? "No deduction · pending review"
+                          : transaction.sourceDeduction?.status ===
+                              "SOURCE_CONFIRMED"
+                            ? "No deduction · source confirmed"
+                            : transaction.sourceDeduction?.status ===
+                                "PENDING_REVIEW"
+                              ? "No deduction · pending review"
+                              : "No source deduction"}
+                    </p>
+                    {sourceCategoryLabel && (
+                      <p className="mt-1">
+                        Source category:{" "}
+                        {sourceCategoryLabel}
+                      </p>
+                    )}
+                    {reviewNotes && (
+                      <p className="mt-1 break-words">
+                        Staff Review Note: {reviewNotes}
+                      </p>
+                    )}
+                    {(savedReview.reviewerId || transaction.reviewerId) && (
+                      <p className="mt-1">
+                        Reviewer{" "}
+                        {savedReview.reviewerId || transaction.reviewerId} ·{" "}
+                        {savedReview.reviewedAt || transaction.reviewedAt}
+                      </p>
+                    )}
                     {canManage && (
-                      <button type="button" className="mt-3 rounded bg-blue-700 px-3 py-2 text-white" aria-expanded={Boolean(expandedSourceReviews[index])} onClick={() => setExpandedSourceReviews((current) => ({ ...current, [index]: !current[index] }))}>
-                        {expandedSourceReviews[index] ? "Hide Staff Review" : "Staff Review"}
+                      <button
+                        type="button"
+                        className="mt-3 rounded bg-blue-700 px-3 py-2 text-white"
+                        aria-expanded={Boolean(expandedSourceReviews[index])}
+                        onClick={() =>
+                          setExpandedSourceReviews((current) => ({
+                            ...current,
+                            [index]: !current[index],
+                          }))
+                        }
+                      >
+                        {expandedSourceReviews[index]
+                          ? "Hide source review actions"
+                          : "Review source"}
                       </button>
                     )}
                     {canManage && expandedSourceReviews[index] && (
                       <div className="mt-3 grid gap-2">
-                        <label className="grid gap-1">ប្រភេទប្រភពប្រាក់
-                          <select required aria-required="true" value={input.sourceCategory ?? transaction.sourceCategory ?? ""} onChange={(event) => updateSourceReviewInput(index, "sourceCategory", event.target.value)}>
+                        <label className="grid gap-1">
+                          ប្រភេទប្រភពប្រាក់
+                          <select
+                            required
+                            aria-required="true"
+                            value={
+                              input.sourceCategory ??
+                              transaction.sourceCategory ??
+                              ""
+                            }
+                            onChange={(event) =>
+                              updateSourceReviewInput(
+                                index,
+                                "sourceCategory",
+                                event.target.value,
+                              )
+                            }
+                          >
                             <option value="">ជ្រើសរើសប្រភេទប្រភពប្រាក់</option>
-                            {SOURCE_CATEGORIES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                            {SOURCE_CATEGORIES.map(([value, label]) => (
+                              <option key={value} value={value}>
+                                {label}
+                              </option>
+                            ))}
                           </select>
                         </label>
-                        <label className="grid gap-1">Staff Review Note{noteRequired && <span className="text-red-700"> *</span>}
-                          <textarea aria-required={noteRequired} rows={4} value={input.notes ?? transaction.reviewNotes ?? ""} onChange={(event) => updateSourceReviewInput(index, "notes", event.target.value)} placeholder="បញ្ចូលកំណត់ចំណាំ ឬភស្តុតាងដែលបានពិនិត្យ…" />
+                        <label className="grid gap-1">
+                          Staff Review Note
+                          {noteRequired && (
+                            <span className="text-red-700"> *</span>
+                          )}
+                          <textarea
+                            aria-required={noteRequired}
+                            rows={4}
+                            value={input.notes ?? transaction.reviewNotes ?? ""}
+                            onChange={(event) =>
+                              updateSourceReviewInput(
+                                index,
+                                "notes",
+                                event.target.value,
+                              )
+                            }
+                            placeholder="បញ្ចូលកំណត់ចំណាំ ឬភស្តុតាងដែលបានពិនិត្យ…"
+                          />
                         </label>
-                        {noteRequired && !reviewNote && <p role="status" className="text-sm text-red-700">A Staff Review Note is required when “Other / ផ្សេងៗ” is selected.</p>}
+                        {noteRequired && !reviewNote && (
+                          <p role="status" className="text-sm text-red-700">
+                            A Staff Review Note is required when “Other /
+                            ផ្សេងៗ” is selected.
+                          </p>
+                        )}
                         <div className="flex flex-wrap gap-2">
-                          <button type="button" aria-describedby={sourceCategory === "UNKNOWN" ? `unknown-source-help-${index}` : undefined} className="rounded bg-blue-700 px-3 py-2 text-white disabled:cursor-not-allowed disabled:opacity-50" disabled={sourceReviewBusy || !sourceCategory || sourceCategory === "UNKNOWN" || (noteRequired && !reviewNote)} onClick={() => reviewTransaction(transaction, "CONFIRM_SOURCE")}>Confirm source</button>
-                          <button type="button" className="rounded bg-amber-700 px-3 py-2 text-white disabled:opacity-50" disabled={sourceReviewBusy || !sourceCategory || (noteRequired && !reviewNote) || !deductionText} onClick={() => reviewTransaction(transaction, "SOURCE_UNVERIFIED")}>Source unverified</button>
+                          <button
+                            type="button"
+                            aria-describedby={
+                              sourceCategory === "UNKNOWN"
+                                ? `unknown-source-help-${index}`
+                                : undefined
+                            }
+                            className="rounded bg-blue-700 px-3 py-2 text-white disabled:cursor-not-allowed disabled:opacity-50"
+                            disabled={
+                              sourceReviewSaving.current.has(
+                                transaction.transactionIndex,
+                              ) ||
+                              !sourceCategory ||
+                              sourceCategory === "UNKNOWN" ||
+                              (noteRequired && !reviewNote)
+                            }
+                            onClick={() =>
+                              reviewTransaction(transaction, "CONFIRM_SOURCE")
+                            }
+                          >
+                            Confirm source
+                          </button>
+                          <button
+                            type="button"
+                            className="rounded bg-amber-700 px-3 py-2 text-white disabled:opacity-50"
+                            disabled={
+                              sourceReviewSaving.current.has(
+                                transaction.transactionIndex,
+                              ) ||
+                              !sourceCategory ||
+                              (noteRequired && !reviewNote) ||
+                              !deductionText
+                            }
+                            onClick={() =>
+                              reviewTransaction(
+                                transaction,
+                                "SOURCE_UNVERIFIED",
+                              )
+                            }
+                          >
+                            Source unverified
+                          </button>
                           <span aria-live="polite">
-                            {deductionText
-                              ? `Source unverified · ${deductionText}`
+                            {sourceReviewSavingRows[index]
+                              ? "Saving…"
+                              : sourceReviewResults[index]
+                                    ?.pendingFinalVerification &&
+                                  sourceReviewResults[index]?.status ===
+                                    "UNVERIFIED"
+                                ? "UNVERIFIED — pending final verification"
+                                : deductionText
+                                ? `Potential final deduction · ${deductionText}`
                               : "Source-review deduction unavailable"}
                           </span>
                         </div>
-                        {sourceCategory === "UNKNOWN" && <p id={`unknown-source-help-${index}`} role="status" className="text-sm font-medium text-amber-800">ប្រភពប្រាក់មិនច្បាស់លាស់ — អាចជ្រើសរើស Source unverified បានតែប៉ុណ្ណោះ។</p>}
+                        {sourceCategory === "UNKNOWN" && (
+                          <p
+                            id={`unknown-source-help-${index}`}
+                            role="status"
+                            className="text-sm font-medium text-amber-800"
+                          >
+                            ប្រភពប្រាក់មិនច្បាស់លាស់ — អាចជ្រើសរើស Source
+                            unverified បានតែប៉ុណ្ណោះ។
+                          </p>
+                        )}
                       </div>
                     )}
                     {reviewHistory.length > 0 && (
                       <details className="mt-3">
-                        <summary className="cursor-pointer font-semibold">Review history ({reviewHistory.length})</summary>
+                        <summary className="cursor-pointer font-semibold">
+                          Review history ({reviewHistory.length})
+                        </summary>
                         <ol className="mt-2 list-decimal space-y-2 pl-5">
                           {reviewHistory.map((entry, historyIndex) => (
-                            <li key={`${entry.reviewedAt || "review"}-${historyIndex}`}>
-                              <strong>{entry.status || "PENDING_REVIEW"}</strong>
-                              {entry.sourceCategoryLabel && <> · {entry.sourceCategoryLabel}</>}
-                              {" · "}{entry.reviewerId || "Reviewer unavailable"} · {entry.reviewedAt || "Date unavailable"}
-                              <p className="mt-1 break-words">{entry.notes || "No note recorded"}</p>
-                              {entry.evidenceReferences?.length > 0 && <p>Evidence references: {entry.evidenceReferences.join(", ")}</p>}
+                            <li
+                              key={`${entry.reviewedAt || "review"}-${historyIndex}`}
+                            >
+                              <strong>
+                                {entry.status || "PENDING_REVIEW"}
+                              </strong>
+                              {entry.sourceCategoryLabel && (
+                                <> · {entry.sourceCategoryLabel}</>
+                              )}
+                              {" · "}
+                              {entry.reviewerId ||
+                                "Reviewer unavailable"} ·{" "}
+                              {entry.reviewedAt || "Date unavailable"}
+                              <p className="mt-1 break-words">
+                                {entry.notes || "No note recorded"}
+                              </p>
+                              {entry.evidenceReferences?.length > 0 && (
+                                <p>
+                                  Evidence references:{" "}
+                                  {entry.evidenceReferences.join(", ")}
+                                </p>
+                              )}
                             </li>
                           ))}
                         </ol>
@@ -629,18 +969,29 @@ export function BankStatementAnalysis({
                     )}
                   </article>
                 );
-              })}
-              {analysis.sourceReviewAudit?.length > 0 && (
-                <details><summary className="cursor-pointer font-semibold">Transaction review audit history</summary><pre className="mt-2 max-h-64 overflow-auto text-xs">{JSON.stringify(analysis.sourceReviewAudit, null, 2)}</pre></details>
-              )}
-            </section>
-          )}
+            })}
+            {analysis.sourceReviewAudit?.length > 0 && (
+              <details>
+                <summary className="cursor-pointer font-semibold">
+                  Transaction review audit history
+                </summary>
+                <pre className="mt-2 max-h-64 overflow-auto text-xs">
+                  {JSON.stringify(analysis.sourceReviewAudit, null, 2)}
+                </pre>
+              </details>
+            )}
+          </section>
           {additionalBalanceFlags.length > 0 && (
             <section className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs">
-              <h5 className="font-semibold text-red-800">Low transaction balances · informational</h5>
+              <h5 className="font-semibold text-red-800">
+                Low transaction balances · informational
+              </h5>
               <ul className="mt-2 grid gap-2 sm:grid-cols-2">
                 {additionalBalanceFlags.map((flag) => (
-                  <li key={`${flag.transactionId}-${flag.flagType}`} className="rounded-md border border-red-200 bg-white p-2">
+                  <li
+                    key={`${flag.transactionId}-${flag.flagType}`}
+                    className="rounded-md border border-red-200 bg-white p-2"
+                  >
                     <p className="font-semibold">
                       {flag.date || "Date unavailable"} ·{" "}
                       {flag.transactionAmountUsd == null
@@ -649,14 +1000,17 @@ export function BankStatementAnalysis({
                       · {flag.direction || "Direction unavailable"}
                     </p>
                     <p className="mt-1 integration-low-balance-amount">
-                      Balance below minimum · {money(flag.balanceUsd ?? flag.amountUsd, "USD")}{" "}
-                      &lt; {money(flag.thresholdUsd, "USD")}
+                      Balance below minimum ·{" "}
+                      {money(flag.balanceUsd ?? flag.amountUsd, "USD")} &lt;{" "}
+                      {money(flag.thresholdUsd, "USD")}
                     </p>
                     <p className="mt-1 text-slate-600">
                       Ref {flag.transactionReference || "Unavailable"}
                       {flag.page ? ` · Page ${flag.page}` : ""}
                     </p>
-                    <p className="mt-1 text-slate-600">Informational only · no score deduction</p>
+                    <p className="mt-1 text-slate-600">
+                      Informational only · no score deduction
+                    </p>
                   </li>
                 ))}
               </ul>
@@ -690,35 +1044,56 @@ export function BankStatementAnalysis({
               {analysis.ocrProcessingSummary?.totalPages ??
                 analysis.documentInformation?.ocrPageCount ??
                 0}{" "}
-              OCR pages · {transactions.length} normalized transactions ·{" "}
+              pages processed · {transactions.length} normalized transactions ·{" "}
               {invalid.length} requiring review
             </p>
-            <p className="mt-1 text-xs text-slate-600">
-              {analysis.statementPeriod?.startDate || "Start unavailable"} to{" "}
-              {analysis.statementPeriod?.endDate || "end unavailable"} ·{" "}
-              {analysis.statementPeriod?.status || "INSUFFICIENT_DATA"}
-            </p>
+            {hasRequiredBalance && (
+              <p className="mt-1 text-xs text-slate-600">
+                Required minimum balance: USD{" "}
+                {requiredBalanceUsd.toLocaleString("en-US")}
+              </p>
+            )}
+            {observedStatementPeriod && (
+              <p className="mt-1 text-xs text-slate-600">
+                Observed statement period: {observedStatementPeriod.start} —{" "}
+                {observedStatementPeriod.end} ({observedStatementPeriod.days}{" "}
+                days)
+              </p>
+            )}
+            {scoringAnalysisPeriod && (
+              <p className="mt-1 text-xs text-slate-600">
+                Bank scoring analysis window: {scoringAnalysisPeriod.start} —{" "}
+                {scoringAnalysisPeriod.end} ({scoringAnalysisPeriod.days} days)
+              </p>
+            )}
+            {analysis.statementPeriod?.status && (
+              <p className="mt-1 text-xs text-slate-500">
+                Scoring-window status: {analysis.statementPeriod.status}
+              </p>
+            )}
           </div>
-          <div className="overflow-x-auto rounded-lg bg-white p-3">
+          <div className="overflow-x-hidden rounded-lg bg-white p-3">
             <h5 className="text-sm font-semibold text-slate-800">
               Monthly financial summary
             </h5>
-            <table className="mt-2 w-full min-w-[750px] text-left text-xs">
+            <table className="mt-2 w-full table-fixed text-left text-xs">
               <thead className="text-slate-500">
                 <tr>
-                  <th className="py-1 pr-3">Month</th>
-                  <th className="py-1 pr-3">Credits</th>
-                  <th className="py-1 pr-3">Debits</th>
-                  <th className="py-1 pr-3">Transactions</th>
-                  <th className="py-1 pr-3">Closing balance</th>
-                  <th className="py-1 pr-3">Evidence status</th>
-                  <th className="py-1">Source</th>
+                  <th className="w-[10%] py-1 pr-3">Month</th>
+                  <th className="w-[12%] py-1 pr-3">Credits</th>
+                  <th className="w-[12%] py-1 pr-3">Debits</th>
+                  <th className="w-[12%] py-1 pr-3">Transactions</th>
+                  <th className="w-[21%] py-1 pr-3">Closing balance</th>
+                  <th className="w-[17%] py-1 pr-3">Evidence status</th>
+                  <th className="w-[16%] py-1">Source</th>
                 </tr>
               </thead>
               <tbody>
                 {monthly.length ? (
                   monthly.map((item) => {
-                    const check = checks.find((entry) => entry.month === item.month);
+                    const check = checks.find(
+                      (entry) => entry.month === item.month,
+                    );
                     const closingBalance =
                       check?.closingBalance ?? item.closingBalance;
                     const minimumBalanceStatus =
@@ -727,43 +1102,53 @@ export function BankStatementAnalysis({
                       check?.minimumRequired ?? item.minimumRequired;
                     const shortfall = check?.shortfall ?? item.shortfall;
                     return (
-                    <tr key={item.month} className="border-t border-slate-100">
-                      <td className="py-1 pr-3">{item.month}</td>
-                      <td className="py-1 pr-3">
-                        {money(item.totalDeposits, item.currency)}
-                      </td>
-                      <td className="py-1 pr-3">
-                        {money(item.totalWithdrawals, item.currency)}
-                      </td>
-                      <td className="py-1 pr-3">
-                        {item.transactionCount ??
-                          (item.incomingCount || 0) + (item.outgoingCount || 0)}
-                      </td>
-                      <td className="py-1 pr-3">
-                        {minimumBalanceStatus === "BELOW_MINIMUM" ? (
-                          <>
-                            <p className="font-semibold text-red-700">Below minimum · manual review</p>
-                            <p className="mt-1 font-medium text-red-700">
-                              Closing balance: {monthlyBalance(closingBalance, item.currency)} ·
-                              Minimum: {monthlyBalance(minimumRequired, "USD")} ·
-                              Shortfall: {monthlyBalance(shortfall, "USD")}
-                            </p>
-                          </>
-                        ) : closingBalance == null ? (
-                          "Balance unavailable"
-                        ) : (
-                          monthlyBalance(closingBalance, item.currency)
-                        )}
-                      </td>
-                      <td className="py-1 pr-3">
-                        {check?.status || item.closingBalanceStatus || "NOT_AVAILABLE"}
-                      </td>
-                      <td className="py-1">
-                        {check?.sourcePage
-                          ? `Page ${check.sourcePage}${check.sourceTransaction ? ` · ref ${check.sourceTransaction}` : ""}${check.sourceDate ? ` · ${check.sourceDate}` : ""}`
-                          : item.closingBalanceSource || "—"}
-                      </td>
-                    </tr>
+                      <tr
+                        key={item.month}
+                        className="border-t border-slate-100"
+                      >
+                        <td className="break-words py-1 pr-3">{item.month}</td>
+                        <td className="break-words py-1 pr-3">
+                          {money(item.totalDeposits, item.currency)}
+                        </td>
+                        <td className="break-words py-1 pr-3">
+                          {money(item.totalWithdrawals, item.currency)}
+                        </td>
+                        <td className="break-words py-1 pr-3">
+                          {item.transactionCount ??
+                            (item.incomingCount || 0) +
+                              (item.outgoingCount || 0)}
+                        </td>
+                        <td className="break-words py-1 pr-3 [overflow-wrap:anywhere]">
+                          {minimumBalanceStatus === "BELOW_MINIMUM" ? (
+                            <>
+                              <p className="font-semibold text-red-700">
+                                Below minimum · manual review
+                              </p>
+                              <p className="mt-1 font-medium text-red-700">
+                                Closing balance:{" "}
+                                {monthlyBalance(closingBalance, item.currency)}{" "}
+                                · Minimum:{" "}
+                                {monthlyBalance(minimumRequired, "USD")} ·
+                                Shortfall: {monthlyBalance(shortfall, "USD")}
+                              </p>
+                            </>
+                          ) : closingBalance == null ? (
+                            "Balance unavailable"
+                          ) : (
+                            monthlyBalance(closingBalance, item.currency)
+                          )}
+                        </td>
+                        <td className="break-words py-1 pr-3 [overflow-wrap:anywhere]">
+                          {check?.status ||
+                            item.closingBalanceStatus ||
+                            "NOT_AVAILABLE"}
+                        </td>
+                        <td className="break-words py-1 [overflow-wrap:anywhere]">
+                          {check?.sourcePage
+                            ? `Page ${check.sourcePage}${check.sourceTransaction ? ` · ref ${check.sourceTransaction}` : ""}${check.sourceDate ? ` · ${check.sourceDate}` : ""}`
+                            : item.closingBalanceSource || "—"}
+                        </td>
+                      </tr>
                     );
                   })
                 ) : (
@@ -824,8 +1209,7 @@ export function BankStatementAnalysis({
           {(transactions.length > 0 || invalid.length > 0) && (
             <details className="rounded-lg bg-white p-3">
               <summary className="cursor-pointer text-sm font-semibold">
-                Transaction history ({filtered.length} filtered ·{" "}
-                {transactions.length} total · {invalid.length} invalid)
+                Transaction history
               </summary>
               <div className="mt-3 grid gap-2 sm:grid-cols-3">
                 <input
@@ -871,19 +1255,19 @@ export function BankStatementAnalysis({
                   <option value="credit">Credit</option>
                 </select>
               </div>
-              <div className="mt-3 max-h-72 overflow-auto">
-                <table className="w-full min-w-[850px] text-left text-xs">
+              <div className="mt-3 max-h-72 overflow-x-hidden overflow-y-auto">
+                <table className="w-full table-fixed text-left text-xs">
                   <thead className="text-slate-500">
                     <tr>
-                      <th className="py-1 pr-2">Date</th>
-                      <th className="py-1 pr-2">Description</th>
-                      <th className="py-1 pr-2">Debit</th>
-                      <th className="py-1 pr-2">Credit</th>
-                      <th className="py-1 pr-2">Balance</th>
-                      <th className="py-1 pr-2">Currency</th>
-                      <th className="py-1 pr-2">Page</th>
-                      <th className="py-1 pr-2">Status</th>
-                      <th className="py-1">Evidence</th>
+                      <th className="w-[10%] py-1 pr-2">Date</th>
+                      <th className="w-[26%] py-1 pr-2">Description</th>
+                      <th className="w-[9%] py-1 pr-2">Debit</th>
+                      <th className="w-[9%] py-1 pr-2">Credit</th>
+                      <th className="w-[10%] py-1 pr-2">Balance</th>
+                      <th className="w-[7%] py-1 pr-2">Currency</th>
+                      <th className="w-[6%] py-1 pr-2">Page</th>
+                      <th className="w-[11%] py-1 pr-2">Status</th>
+                      <th className="w-[12%] py-1">Evidence</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -892,8 +1276,12 @@ export function BankStatementAnalysis({
                         key={`${item.date}-${item.page}-${currentPage}-${index}`}
                         className="border-t"
                       >
-                        <td className="py-1 pr-2">{item.date || "—"}</td>
-                        <td className="py-1 pr-2">{item.description || "—"}</td>
+                        <td className="break-words py-1 pr-2">
+                          {item.date || "—"}
+                        </td>
+                        <td className="max-w-0 break-words py-1 pr-2 [overflow-wrap:anywhere]">
+                          {item.description || "—"}
+                        </td>
                         <td className="py-1 pr-2">
                           {item.direction === "debit"
                             ? money(item.amount, item.currency)
@@ -912,7 +1300,9 @@ export function BankStatementAnalysis({
                         <td className="py-1 pr-2">
                           {item.extraction_status || "NEEDS_REVIEW"}
                         </td>
-                        <td className="py-1">{item.evidence || "—"}</td>
+                        <td className="max-w-0 break-words py-1 [overflow-wrap:anywhere]">
+                          {item.evidence || "—"}
+                        </td>
                       </tr>
                     ))}
                     {!visible.length && (

@@ -91,6 +91,8 @@ def public_workflow_document(document: dict[str, Any]) -> dict[str, Any]:
         result["ocrStatus"] = "OCR_COMPLETED"
     elif str(document.get("ocrStatus") or "").upper() == "NOT_REQUIRED":
         result["ocrStatus"] = "NOT_REQUIRED"
+    elif str(document.get("ocrStatus") or "").upper() == "NOT_STARTED":
+        result["ocrStatus"] = "NOT_STARTED"
     elif str(document.get("ocrStatus") or "").upper() in {
         "OCR_PENDING",
         "OCR_PROCESSING",
