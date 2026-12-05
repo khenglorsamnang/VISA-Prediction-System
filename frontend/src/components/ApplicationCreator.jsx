@@ -1,16 +1,50 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   AlertCircle,
   CalendarDays,
+  ChevronDown,
   CheckCircle2,
   CloudUpload,
-  FileText,
+  Plus,
+  Trash2,
+  X,
 } from "lucide-react";
+import { getRequirementMaxFileSize } from "../pages/pageUtils";
+import { openDatePicker } from "./datePicker";
 import {
-  getRequirementMaxFileSize,
-  waitForDocumentOcr,
-} from "../pages/pageUtils";
+  getApplicationReviewSections,
+  getApplicationReviewSummary,
+  getDocumentUploadPreviewItems,
+  getSelectedFilePreviewDetails,
+  getUploadedDocumentReviewSections,
+} from "./documentPreview";
+import { getChecklistDisplayStatus } from "./applicationReviewStatus";
+import InlineDocumentPreview from "./InlineDocumentPreview";
+import {
+  configuredApplicantFieldValues,
+  canAddBankStatementFiles,
+  DOCUMENT_CATEGORY_SECTIONS,
+  fetchRequirementsForSelection,
+  getDocumentCategoryView,
+  filterVerificationResultsByRequirements,
+  getRequirementBadgeLabel,
+  getRequirementUploadStatus,
+  getApplicantEmploymentSubcategory,
+  getEmploymentTypeField,
+  groupRequirementsByCategory,
+  getRequiredDocumentProgress,
+  isRequirementComplete,
+  isRequirementUploaded,
+  recordUploadedRequirementDocument,
+  removeRequirementDocumentRecord,
+  reconcileRequirementFiles,
+  toggleExpandedRequirement,
+  employmentTypeValueForSubcategory,
+  updateEmploymentTypeSelection,
+  validateConfiguredApplicantFields,
+  validateRequirementFile,
+} from "./requirementSelection";
 
 const EMPTY_APPLICANT = {
   fullName: "",
@@ -32,8 +66,55 @@ const REQUIRED_APPLICANT_FIELDS = [
 ];
 const APPLICANT_FIELDS = Object.keys(EMPTY_APPLICANT);
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
+const ADDITIONAL_DOCUMENT_FORMATS = ["pdf", "jpg", "jpeg", "png"];
+const EMPLOYMENT_TYPES = [
+  { key: "employee", label: "Employee" },
+  { key: "company", label: "Company Owner" },
+  { key: "businessOwner", label: "Business Owner" },
+];
 const MAX_DATE = new Date().toISOString().slice(0, 10);
 const humanSize = (bytes) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+
+const UPLOAD_STATUS_TRANSLATION_KEYS = {
+  NOT_UPLOADED: "notUploaded",
+  READY_TO_UPLOAD: "readyToUpload",
+  UPLOADING: "uploading",
+  UPLOAD_FAILED: "uploadFailedStatus",
+  UPLOADED: "uploaded",
+};
+const isBankStatementRequirement = (requirement) =>
+  String(requirement.documentType || "").toUpperCase() === "BANK_STATEMENT" ||
+  /bank.?statement/i.test(
+    `${requirement.code || ""} ${requirement.name || ""}`,
+  );
+const requirementDocuments = (fileState) => {
+  if (Array.isArray(fileState?.documents)) {
+    return fileState.documents.filter(
+      (document) =>
+        !["DELETED", "REPLACED"].includes(
+          String(document.status || "").toUpperCase(),
+        ),
+    );
+  }
+  return fileState?.documentId
+    ? [
+        {
+          _id: fileState.documentId,
+          fileName: fileState.fileName,
+          size: fileState.size,
+          status: fileState.status,
+          ocrStatus: fileState.ocrStatus,
+          ocrError: fileState.error,
+        },
+      ]
+    : [];
+};
+const requirementPendingFiles = (fileState) =>
+  Array.isArray(fileState?.pendingFiles)
+    ? fileState.pendingFiles
+    : fileState?.file
+      ? [{ file: fileState.file, replaceDocumentId: fileState.replaceDocumentId }]
+      : [];
 const formatPoints = (points) => Number(points.toFixed(1));
 const KHMER_DIGITS = "០១២៣៤៥៦៧៨៩";
 
@@ -143,26 +224,44 @@ function formatTravelDate(value, language) {
 function VerificationResultPanel({
   verifying,
   verificationResult,
-  verificationExplanation,
+  applicableRequirements,
+  applicationId,
+  onViewReport,
+  onViewDocument,
 }) {
   const { t } = useTranslation();
-  const readinessScore =
+  const rawReadinessScore =
     verificationResult?.completenessScore ??
     verificationResult?.documentAssessmentScore ??
-    verificationResult?.documentReadiness ??
-    0;
+    verificationResult?.documentReadiness;
+  const readinessScore = Number(rawReadinessScore);
+  const hasReadinessScore =
+    rawReadinessScore != null && Number.isFinite(readinessScore);
   const earnedPoints = verificationResult?.earnedPoints;
   const maximumPoints =
-    verificationResult?.maximumPoints ?? verificationResult?.totalPoints ?? 0;
-  const pointsSummary = verificationResult
-    ? `${formatPoints(Number(earnedPoints) || 0)} / ${formatPoints(Number(maximumPoints) || 0)} ${t("points")}`
+    verificationResult?.maximumPoints ?? verificationResult?.totalPoints;
+  const hasPointsSummary =
+    earnedPoints != null &&
+    maximumPoints != null &&
+    Number.isFinite(Number(earnedPoints)) &&
+    Number.isFinite(Number(maximumPoints)) &&
+    Number(maximumPoints) > 0;
+  const pointsSummary = hasPointsSummary
+    ? `${formatPoints(Number(earnedPoints))} / ${formatPoints(Number(maximumPoints))} ${t("points")}`
     : "";
-  const reviewItems = (verificationResult?.results || []).filter(
-    (item) => !["PASS", "NOT_APPLICABLE"].includes(item.status),
+  const visibleResults = filterVerificationResultsByRequirements(
+    verificationResult?.results,
+    applicableRequirements,
   );
-  const nonBankReviewItems = reviewItems.filter(
-    (item) => !item.bankStatements?.length,
-  );
+  const reviewItems = visibleResults.filter((item) => {
+    const displayStatus = getChecklistDisplayStatus(item);
+    const automatedStatus = String(item.status || "").toUpperCase();
+    return (
+      !["PASS", "NOT_APPLICABLE"].includes(displayStatus) ||
+      (item.documentIds?.length > 0 &&
+        !["PASS", "VERIFIED"].includes(automatedStatus))
+    );
+  });
   if (!verifying && !verificationResult) return null;
 
   return (
@@ -177,6 +276,9 @@ function VerificationResultPanel({
           </h4>
           <p className="mt-1 text-sm text-slate-600">
             {t("noApprovalPrediction")}
+          </p>
+          <p className="mt-1 text-xs text-slate-600">
+            {t("uploadStatusExplanation")}
           </p>
         </div>
         {verificationResult && (
@@ -198,85 +300,99 @@ function VerificationResultPanel({
           {t("verificationRunning")}
         </p>
       ) : verificationResult ? (
-        <div className="grid items-start gap-4 md:grid-cols-[minmax(0,220px)_1fr]">
-          <div className="h-fit rounded-xl border border-slate-200 bg-white p-4">
-            <p className="text-sm font-medium text-slate-600">
-              {t("readinessScore")}
-            </p>
-            <p className="mt-1 text-3xl font-bold text-slate-900">
-              {readinessScore}%
-            </p>
-            <p className="mt-1 text-sm font-medium text-slate-600">
-              {pointsSummary}
-            </p>
-            <div
-              className="mt-3 h-2 overflow-hidden rounded-full bg-slate-100"
-              role="progressbar"
-              aria-valuenow={readinessScore}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-label={t("readinessScore")}
-            >
-              <div
-                className={`h-full rounded-full transition-all ${
-                  verificationResult.status === "VERIFIED"
-                    ? "bg-emerald-500"
-                    : verificationResult.status === "REJECTED"
-                      ? "bg-red-500"
-                      : "bg-amber-500"
-                }`}
-                style={{
-                  width: `${Math.min(
-                    100,
-                    Math.max(0, readinessScore || 0),
-                  )}%`,
-                }}
-              />
+        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 bg-slate-50 px-4 py-3">
+            <div>
+              <p className="text-sm font-semibold text-slate-900">Document checklist</p>
+              <p className="text-xs text-slate-600">
+                {reviewItems.length ? t("checksToReview") : t("allChecksPassed")}
+              </p>
             </div>
-          </div>
-          <div className="space-y-2">
-            <p className="text-sm font-semibold text-slate-700">
-              {reviewItems.length
-                ? t("checksToReview")
-                : t("allChecksPassed")}
-            </p>
-            {nonBankReviewItems
-              .map((item) => {
-                return (
+            <div className="text-right">
+              <p className="text-xs font-medium text-slate-600">{t("readinessScore")}</p>
+              <p className="text-lg font-bold text-slate-900">
+                {hasReadinessScore ? `${readinessScore}%` : "Unavailable"}
+                {hasPointsSummary && (
+                  <span className="ml-2 text-xs font-medium text-slate-600">{pointsSummary}</span>
+                )}
+              </p>
+            </div>
+            {hasReadinessScore && (
+              <div
+                className="h-2 basis-full overflow-hidden rounded-full bg-slate-200"
+                role="progressbar"
+                aria-valuenow={readinessScore}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label={t("readinessScore")}
+              >
                 <div
-                  key={item.requirementId}
-                  className={`rounded-xl border p-3 ${
-                    ["FAIL", "MISSING"].includes(item.status)
-                      ? "border-red-100 bg-red-50"
-                      : "border-amber-100 bg-amber-50"
+                  className={`h-full rounded-full transition-all ${
+                    verificationResult.status === "VERIFIED"
+                      ? "bg-emerald-500"
+                      : verificationResult.status === "REJECTED"
+                        ? "bg-red-500"
+                        : "bg-amber-500"
                   }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-medium text-slate-900">
-                      {item.requirementName}
-                    </span>
-                    <span className="text-xs font-semibold text-slate-600">
-                      {t(
-                        {
-                          NOT_APPLICABLE: "statusNotApplicable",
-                        }[item.status] || item.status,
-                      )}
-                    </span>
-                  </div>
-                  <p className="mt-1 text-xs font-medium text-slate-500">
-                    {`${formatPoints(Number(item.earnedPoints) || 0)} / ${formatPoints(Number(item.configuredPoints) || 0)} ${t("points")}`}
-                  </p>
-                  <p className="mt-1 text-sm text-slate-700">
-                    {verificationExplanation(item)}
-                  </p>
-                </div>
+                  style={{ width: `${Math.min(100, Math.max(0, readinessScore))}%` }}
+                />
+              </div>
+            )}
+          </div>
+          <ul className="divide-y divide-slate-200">
+            {visibleResults
+              .filter((item) => !item.bankStatements?.length && !item.bankStatementRequirementChecks?.length)
+              .map((item) => {
+                const displayStatus = getChecklistDisplayStatus(item);
+                const isComplete = ["PASS", "NOT_APPLICABLE"].includes(displayStatus);
+                const needsAttention = ["FAIL", "MISSING"].includes(displayStatus);
+                return (
+                  <li key={item.requirementId}>
+                    <button
+                      type="button"
+                      onClick={() => onViewDocument?.(applicationId, item.documentIds?.[0])}
+                      className="flex w-full gap-3 px-4 py-3 text-left hover:bg-slate-50"
+                    >
+                        {isComplete ? (
+                          <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" aria-hidden="true" />
+                        ) : (
+                          <AlertCircle className={`mt-0.5 h-5 w-5 shrink-0 ${needsAttention ? "text-red-600" : "text-amber-600"}`} aria-hidden="true" />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                            <span className="font-medium text-slate-900">{item.requirementName}</span>
+                            <span className={`text-xs font-semibold ${isComplete ? "text-emerald-700" : needsAttention ? "text-red-700" : "text-amber-800"}`}>
+                              {t({ NOT_APPLICABLE: "statusNotApplicable" }[displayStatus] || displayStatus)}
+                            </span>
+                          </div>
+                        </div>
+                    </button>
+                  </li>
                 );
               })}
-            {verificationResult.results
-              ?.flatMap((item) => item.bankStatements || [])
+          </ul>
+          <div className="border-t border-slate-200">
+            {visibleResults.flatMap((item) => {
+                const analyses = item.bankStatements || [];
+                const analysesByDocumentId = new Map(
+                  analyses.map((statement) => [
+                    String(statement.documentId),
+                    statement.analysis,
+                  ]),
+                );
+                const reviewDocuments = item.bankStatementRequirementChecks || [];
+                return (reviewDocuments.length ? reviewDocuments : analyses).map(
+                  (statement) => ({
+                    ...statement,
+                    analysis:
+                      statement.analysis ||
+                      analysesByDocumentId.get(String(statement.documentId)),
+                  }),
+                );
+              })
               .map(({ documentId, documentReference, analysis }) => {
                 const score =
-                  analysis.computedBankScore ?? analysis.bankStatementScore;
+                  analysis?.computedBankScore ?? analysis?.bankStatementScore;
                 const scoreAvailable =
                   score?.available &&
                   score.points != null &&
@@ -288,29 +404,22 @@ function VerificationResultPanel({
                       100
                     ).toFixed(2)
                   : null;
-                const riskReasonCounts = new Map();
-                (analysis.riskFlags || []).forEach((flag) => {
-                  if (
-                    flag.reason &&
-                    flag.code !== "PERIOD_END_BALANCE_BELOW_REQUIRED"
-                  ) {
-                    riskReasonCounts.set(
-                      flag.reason,
-                      (riskReasonCounts.get(flag.reason) || 0) + 1,
-                    );
-                  }
-                });
-                const riskReasons = [...riskReasonCounts.entries()];
                 return (
-                  <div
+                  <button
                     key={documentId}
-                    className="rounded-xl border border-teal-100 bg-teal-50/60 p-3"
+                    type="button"
+                    onClick={() => onViewDocument?.(applicationId, documentId)}
+                    className="flex w-full flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-4 py-3 text-left hover:bg-slate-50"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-medium text-slate-900">
-                        Bank statement · {documentReference}
+                      <span className="flex flex-col gap-1">
+                        <span className="font-medium text-slate-900">
+                          Bank statement · {documentReference}
+                        </span>
+                        <span className="text-xs font-semibold text-amber-800">
+                          PENDING_REVIEW
+                        </span>
                       </span>
-                      <span className="text-sm font-semibold text-teal-900">
+                      <span className="text-xs font-semibold text-slate-600">
                         {scoreAvailable
                           ? t("bankScore", {
                               points: Number(score.points).toFixed(2),
@@ -321,71 +430,22 @@ function VerificationResultPanel({
                               maximum: score?.maximum ?? 45,
                             })}
                       </span>
-                    </div>
-                    {analysis.monthlyBalanceChecks?.length ? (
-                      <>
-                      <p className="mt-3 text-xs font-semibold text-slate-700">
-                        Monthly closing balances <span className="font-normal text-slate-500">· supporting evidence</span>
-                      </p>
-                      <ul className="mt-2 grid gap-2 text-xs text-slate-600 sm:grid-cols-3">
-                        {analysis.monthlyBalanceChecks.map((month) => {
-                          const formatUsd = (value) => {
-                            const amount = Number(value);
-                            return value == null || !Number.isFinite(amount)
-                              ? "Unavailable"
-                              : `USD ${amount.toLocaleString("en-US", {
-                                  minimumFractionDigits: 2,
-                                  maximumFractionDigits: 2,
-                                })}`;
-                          };
-                          const belowMinimum =
-                            month.minimumBalanceStatus === "BELOW_MINIMUM";
-                          return (
-                            <li key={month.month} className="rounded-md border border-teal-100 bg-white/80 p-2">
-                              <strong className="text-slate-800">{month.month}</strong>
-                              {" · "}
-                              {belowMinimum ? (
-                                <span className="font-medium text-amber-800">Below minimum · manual review</span>
-                              ) : month.closingBalance == null ? (
-                                "Balance unavailable"
-                              ) : (
-                                `${String(month.currency || "USD").toUpperCase()} ${Number(month.closingBalance).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-                              )}
-                              {belowMinimum && (
-                                <span className="mt-1 block text-amber-900">
-                                  Closing balance: {formatUsd(month.closingBalance)} · Minimum: {formatUsd(month.minimumRequired)} · Shortfall: {formatUsd(month.shortfall)}
-                                </span>
-                              )}
-                              {month.sourcePage && <span className="mt-1 block text-slate-500">Page {month.sourcePage}{month.sourceTransaction ? ` · row ${month.sourceTransaction}` : ""}</span>}
-                            </li>
-                          );
-                        })}
-                      </ul>
-                      </>
-                    ) : (
-                      <p className="mt-2 text-xs text-amber-800">
-                        Three complete months of USD closing-balance evidence
-                        were not available.
-                      </p>
-                    )}
-                    {riskReasons.length > 0 && (
-                      <details className="mt-2 text-xs text-amber-900">
-                        <summary className="cursor-pointer font-semibold">
-                          Review note types · {riskReasons.length}
-                        </summary>
-                        <ul className="mt-2 list-disc space-y-1 pl-5">
-                          {riskReasons.map(([reason, count]) => (
-                            <li key={reason}>{reason}{count > 1 ? ` · ${count} transactions` : ""}</li>
-                          ))}
-                        </ul>
-                      </details>
-                    )}
-                  </div>
+                  </button>
                 );
               })}
           </div>
         </div>
       ) : null}
+      {verificationResult && applicationId && onViewReport && (
+        <button
+          type="button"
+          onClick={() => onViewReport(applicationId)}
+          className="inline-flex items-center gap-2 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white transition hover:bg-teal-800"
+        >
+          {t("viewReport")}
+          <span aria-hidden="true">→</span>
+        </button>
+      )}
     </section>
   );
 }
@@ -395,63 +455,138 @@ export default function ApplicationCreator({
   visaTypes,
   api,
   onApplicationCreated,
-  onApplicationReady,
   onDocumentUploaded,
-  verificationResult,
-  verifying,
-  verificationExplanation,
+  onVisaTypeChange,
+  onViewReport,
+  onViewDocument,
+  onApplicationSubmitted,
 }) {
   const { t, i18n } = useTranslation();
-  const [photoFile, setPhotoFile] = useState(null);
-  const [photoPreview, setPhotoPreview] = useState("");
   const [customerId, setCustomerId] = useState("");
-  useEffect(() => {
-    let active = true; let url = "";
-    setPhotoPreview("");
-    if (photoFile) { url = URL.createObjectURL(photoFile); setPhotoPreview(url); }
-    else if (customerId) api.get(`/customers/${customerId}/photo`, {responseType:"blob"}).then(r => { url = URL.createObjectURL(r.data); if(active)setPhotoPreview(url); else URL.revokeObjectURL(url); }).catch(() => {});
-    return () => { active = false; if(url)URL.revokeObjectURL(url); };
-  }, [photoFile, customerId]);
   const [applicant, setApplicant] = useState(EMPTY_APPLICANT);
+  const [customApplicantData, setCustomApplicantData] = useState({});
+  const [employmentTypeSelection, setEmploymentTypeSelection] = useState(null);
+  const [applicantFieldConfiguration, setApplicantFieldConfiguration] =
+    useState([]);
+  const [requirementsConfigurationVersion, setRequirementsConfigurationVersion] =
+    useState(null);
   const [visaTypeId, setVisaTypeId] = useState("");
   const [travelStartDate, setTravelStartDate] = useState("");
   const [travelStartDateDraft, setTravelStartDateDraft] = useState("");
   const [returnDate, setReturnDate] = useState("");
   const [returnDateDraft, setReturnDateDraft] = useState("");
+  const [travelPurpose, setTravelPurpose] = useState("");
   const [dateInputError, setDateInputError] = useState("");
   const [requirements, setRequirements] = useState([]);
   const [requirementsLoading, setRequirementsLoading] = useState(false);
   const [requirementsError, setRequirementsError] = useState("");
   const [files, setFiles] = useState({});
+  const [additionalDocuments, setAdditionalDocuments] = useState([]);
+  const [previewDocument, setPreviewDocument] = useState(null);
+  const additionalDocumentsRef = useRef(additionalDocuments);
+  const additionalDocumentSequence = useRef(0);
+  const uploadSequence = useRef(0);
+  const [expandedRequirementId, setExpandedRequirementId] = useState("");
+  const fileInputRefs = useRef({});
+  const travelStartDateInputRef = useRef(null);
+  const returnDateInputRef = useRef(null);
+  const replacementTargets = useRef({});
   const [documentAvailable, setDocumentAvailable] = useState({});
+  const lastLoadedRequirements = useRef([]);
+  const filesRef = useRef(files);
+  const documentAvailableRef = useRef(documentAvailable);
+  const requirementRequestGeneration = useRef(0);
   const [application, setApplication] = useState(null);
+  const applicationCreationPromiseRef = useRef(null);
+  const activeUploadsRef = useRef(new Map());
+  const reviewStartPromiseRef = useRef(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [creatingDraft, setCreatingDraft] = useState(false);
+  const [activeUploadCount, setActiveUploadCount] = useState(0);
   const [activeStep, setActiveStep] = useState(0);
+  const [reviewVerificationResult, setReviewVerificationResult] =
+    useState(null);
+  const [reviewVerifying, setReviewVerifying] = useState(false);
+  const [reviewJobStatus, setReviewJobStatus] = useState("");
+  const [reviewProgress, setReviewProgress] = useState(null);
+
+  const updateFilesState = (updater) => {
+    const nextFiles =
+      typeof updater === "function" ? updater(filesRef.current) : updater;
+    filesRef.current = nextFiles;
+    setFiles(nextFiles);
+    return nextFiles;
+  };
+  const updateAdditionalDocumentsState = (updater) => {
+    const nextDocuments =
+      typeof updater === "function"
+        ? updater(additionalDocumentsRef.current)
+        : updater;
+    additionalDocumentsRef.current = nextDocuments;
+    setAdditionalDocuments(nextDocuments);
+    return nextDocuments;
+  };
 
   const selectedVisaType = visaTypes.find((item) => item._id === visaTypeId);
+  const selectedVisaCountryId = selectedVisaType?.countryId;
   const dateFormatHint =
     i18n.language === "kh"
       ? "សូមបញ្ចូលថ្ងៃ/ខែ/ឆ្នាំ (ឧ. ១២/០៣/២០២៦)"
       : "Enter day/month/year (e.g. 12/03/2026)";
-  const requiredRequirements = useMemo(
-    () => requirements.filter((item) => item.required),
-    [requirements],
+  const employmentTypeField = getEmploymentTypeField(
+    applicantFieldConfiguration,
   );
-  const hasRequirementFile = (requirement) =>
-    files[requirement._id]?.status === "Uploaded" ||
-    Boolean(files[requirement._id]?.file);
-  const missingRequirements = requiredRequirements.filter(
-    (item) => !hasRequirementFile(item),
+  const configuredEmploymentType = getApplicantEmploymentSubcategory(
+    applicantFieldConfiguration,
+    customApplicantData,
   );
-  const attachedCount = requirements.filter(
-    (item) => Boolean(files[item._id]?.file),
+  const defaultEmploymentTypes = useMemo(
+    () => (configuredEmploymentType ? [configuredEmploymentType] : []),
+    [configuredEmploymentType],
+  );
+  const selectedEmploymentTypes =
+    employmentTypeSelection ?? defaultEmploymentTypes;
+  const documentGroups = useMemo(
+    () =>
+      groupRequirementsByCategory(
+        requirements,
+        applicantFieldConfiguration,
+        customApplicantData,
+        selectedEmploymentTypes,
+      ),
+    [
+      requirements,
+      applicantFieldConfiguration,
+      customApplicantData,
+      selectedEmploymentTypes,
+    ],
+  );
+  const applicableRequirements = useMemo(
+    () => [
+      ...documentGroups.personal,
+      ...documentGroups.employment.employee,
+      ...documentGroups.employment.company,
+      ...documentGroups.employment.businessOwner,
+      ...documentGroups.family,
+      ...documentGroups.other,
+    ],
+    [documentGroups],
+  );
+  const hasRequirementFile = (requirement) => {
+    return isRequirementComplete(files[requirement._id]);
+  };
+  const hasUploadedRequirement = (requirement) =>
+    isRequirementUploaded(files[requirement._id]);
+  const requiredProgress = getRequiredDocumentProgress(
+    applicableRequirements,
+    files,
+  );
+  const readyCount = applicableRequirements.filter(
+    hasUploadedRequirement,
   ).length;
-  const readyCount = requirements.filter(hasRequirementFile).length;
-  const completion = requirements.length
-    ? Math.round((readyCount / requirements.length) * 100)
-    : 0;
+  const completion = requiredProgress.percentage;
   const personalCompletedCount = APPLICANT_FIELDS.filter((field) =>
     String(applicant[field] || "").trim(),
   ).length;
@@ -461,50 +596,79 @@ export default function ApplicationCreator({
   const missingApplicantFields = REQUIRED_APPLICANT_FIELDS.filter(
     (field) => !String(applicant[field] || "").trim(),
   );
+  const visibleApplicantFields = applicantFieldConfiguration.filter(
+    (field) => field.visible !== false,
+  );
   const visaFields = [visaTypeId, travelStartDate, returnDate];
   const visaCompletion = Math.round(
     (visaFields.filter(Boolean).length / visaFields.length) * 100,
   );
   const documentCountLabel = t("documentsReadyCount", {
     count: readyCount,
-    total: requirements.length,
+    total: applicableRequirements.length,
   });
-  const verifiedPointsPercentage = verificationResult?.completenessScore;
-  const optionalUploaded = requirements.filter(
-    (item) =>
-      !item.required &&
-      hasRequirementFile(item),
-  ).length;
-  const uploadedCount = requirements.filter(
-    (item) => files[item._id]?.status === "Uploaded",
-  ).length;
+  useEffect(() => {
+    filesRef.current = files;
+    documentAvailableRef.current = documentAvailable;
+    additionalDocumentsRef.current = additionalDocuments;
+  }, [additionalDocuments, documentAvailable, files]);
 
   useEffect(() => {
-    let active = true;
-    if (!visaTypeId) return () => { active = false; };
+    const generation = ++requirementRequestGeneration.current;
+    const isCurrentSelection = () =>
+      generation === requirementRequestGeneration.current;
+    if (!visaTypeId) {
+      return () => {
+        if (isCurrentSelection()) requirementRequestGeneration.current += 1;
+      };
+    }
 
-    api.get("/requirements", { params: { visaTypeId } })
-      .then((response) => {
-        if (active) setRequirements(response.data.requirements || []);
+    fetchRequirementsForSelection(
+      api,
+      visaTypeId,
+      isCurrentSelection,
+      selectedVisaCountryId,
+    )
+      .then((nextRequirements) => {
+        if (!isCurrentSelection() || !nextRequirements) return;
+        const reconciled = reconcileRequirementFiles(
+          lastLoadedRequirements.current,
+          nextRequirements.requirements,
+          filesRef.current,
+          documentAvailableRef.current,
+          (requirement) =>
+            getRequirementMaxFileSize(requirement, MAX_FILE_SIZE),
+        );
+        setFiles(reconciled.files);
+        setDocumentAvailable(reconciled.documentAvailable);
+        setRequirements(nextRequirements.requirements);
+        setApplicantFieldConfiguration(
+          nextRequirements.applicantFieldConfiguration,
+        );
+        setRequirementsConfigurationVersion(
+          nextRequirements.requirementsConfigurationVersion,
+        );
+        lastLoadedRequirements.current = nextRequirements.requirements;
       })
       .catch((requestError) => {
-        if (active)
+        if (isCurrentSelection())
           setRequirementsError(
             requestError?.response?.data?.message ||
               t("unableLoadDocumentRequirements"),
           );
       })
       .finally(() => {
-        if (active) setRequirementsLoading(false);
+        if (isCurrentSelection()) setRequirementsLoading(false);
       });
     return () => {
-      active = false;
+      if (isCurrentSelection()) requirementRequestGeneration.current += 1;
     };
-  }, [api, t, visaTypeId]);
+  }, [api, selectedVisaCountryId, t, visaTypeId]);
 
   const selectCustomer = (id) => {
-    setPhotoFile(null);
     setCustomerId(id);
+    setCustomApplicantData({});
+    setEmploymentTypeSelection(null);
     const customer = customers.find((item) => item._id === id);
     setApplicant(
       customer
@@ -519,242 +683,636 @@ export default function ApplicationCreator({
   };
 
   const selectVisaType = (id) => {
+    onVisaTypeChange?.(id);
+    setEmploymentTypeSelection(null);
     setRequirements([]);
     setRequirementsError("");
-    setFiles({});
-    setDocumentAvailable({});
+    setApplicantFieldConfiguration([]);
+    setRequirementsConfigurationVersion(null);
+    setError("");
+    setNotice("");
     setRequirementsLoading(Boolean(id));
     setVisaTypeId(id);
   };
 
-  const selectFile = (requirement, file) => {
-    const formats = requirement.acceptedFormats || [
-      "pdf",
-      "jpg",
-      "jpeg",
-      "png",
-    ];
-    const extension = file?.name.split(".").pop()?.toLowerCase();
-    const maxFileSize = getRequirementMaxFileSize(
-      requirement,
-      MAX_FILE_SIZE,
+  const handleEmploymentTypeChange = (subcategory, checked) => {
+    const currentSelection =
+      employmentTypeSelection ?? defaultEmploymentTypes;
+    const nextSelection = updateEmploymentTypeSelection(
+      currentSelection,
+      subcategory,
+      checked,
     );
-    if (
-      !file ||
-      (!formats.includes(extension) &&
-        !(extension === "jpg" && formats.includes("jpeg")) &&
-        !(extension === "jpeg" && formats.includes("jpg")))
-    ) {
-      setFiles((current) => ({
+    const mappedEmploymentType = nextSelection
+      .map((type) =>
+        employmentTypeValueForSubcategory(employmentTypeField, type),
+      )
+      .find((value) => value != null);
+    if (employmentTypeField && mappedEmploymentType != null) {
+      setCustomApplicantData((current) => ({
+        ...current,
+        [employmentTypeField.key]: mappedEmploymentType,
+      }));
+    }
+    setEmploymentTypeSelection(nextSelection);
+    setError("");
+  };
+
+  const updateCustomApplicantField = (field, value) => {
+    setCustomApplicantData((current) => ({
+      ...current,
+      [field.key]: value,
+    }));
+  };
+
+  const selectFile = (requirement, file, replaceDocumentId = "") => {
+    const validationError = validateRequirementFile(
+      requirement,
+      file,
+      getRequirementMaxFileSize(requirement, MAX_FILE_SIZE),
+    );
+    if (validationError?.kind === "format") {
+      updateFilesState((current) => ({
+        ...current,
+        [requirement._id]: {
+          ...current[requirement._id],
+          error: `${t("useAcceptedFile")} (${validationError.formats.join(", ").toUpperCase()}).`,
+        },
+      }));
+      return;
+    }
+    if (validationError?.kind === "size") {
+      updateFilesState((current) => ({
         ...current,
         [requirement._id]: {
           ...current[requirement._id],
           file: null,
-          error: `${t("useAcceptedFile")} (${formats.join(", ").toUpperCase()}).`,
+          error: `${t("fileExceeds")} ${humanSize(validationError.maxFileSize)}.`,
         },
       }));
       return;
     }
-    if (file.size > maxFileSize) {
-      setFiles((current) => ({
-        ...current,
-        [requirement._id]: {
-          file: null,
-          error: `${t("fileExceeds")} ${humanSize(maxFileSize)}.`,
-        },
-      }));
-      return;
+    const currentFiles = filesRef.current;
+    const state = currentFiles[requirement._id] || {};
+    const pending = requirementPendingFiles(state);
+    if (isBankStatementRequirement(requirement)) {
+      const maxFiles = requirement.maxFiles ?? 3;
+      const uploaded = requirementDocuments(state);
+      const remainingUploaded = uploaded.length - (replaceDocumentId ? 1 : 0);
+      if (
+        !canAddBankStatementFiles(
+          remainingUploaded,
+          pending.length,
+          1,
+          maxFiles,
+        )
+      ) {
+        updateFilesState({
+          ...currentFiles,
+          [requirement._id]: {
+            ...state,
+            error: `A maximum of ${maxFiles} bank statement files is allowed.`,
+          },
+        });
+        return;
+      }
     }
-    setFiles((current) => ({
-      ...current,
+
+    const pendingFile = {
+      id: `upload-${++uploadSequence.current}`,
+      file,
+      replaceDocumentId,
+      uploadStatus: "READY_TO_UPLOAD",
+    };
+    const nextPending = isBankStatementRequirement(requirement)
+      ? [...pending, pendingFile]
+      : [pendingFile];
+    updateFilesState({
+      ...currentFiles,
       [requirement._id]: {
-        file,
+        ...state,
+        file: nextPending[0]?.file || null,
+        pendingFiles: nextPending,
+        uploadStatus: "READY_TO_UPLOAD",
         status: "Ready to upload",
         error: "",
+        validationError: null,
       },
-    }));
+    });
+    void uploadRequirementFile(requirement, pendingFile);
   };
 
-  const updateDocumentOcrState = (requirementId, document, progress) => {
-    const updatedDocument = {
-      ...document,
-      workflowStatus: progress.workflowStatus,
-      ocrStatus: progress.ocrStatus,
-      ocrPagesProcessed: progress.pagesProcessed,
-      ocrTotalPages: progress.totalPages,
-      ocrProgressPercent: progress.progressPercent,
-      ocrMessage: progress.message,
-      ocrError: progress.error,
-    };
-    onDocumentUploaded?.(updatedDocument);
-    setFiles((items) => ({
+  const addAdditionalDocument = (employmentType) => {
+    const id = `additional-document-${++additionalDocumentSequence.current}`;
+    updateAdditionalDocumentsState((items) => [
       ...items,
-      [requirementId]: {
-        ...items[requirementId],
-        status: "Uploaded",
+      {
+        id,
+        employmentType,
+        name: "",
         file: null,
-        documentId: document._id,
-        fileName: document.fileName,
-        workflowStatus: progress.workflowStatus,
-        ocrStatus: progress.ocrStatus,
-        pagesProcessed: progress.pagesProcessed,
-        totalPages: progress.totalPages,
-        progressPercent: progress.progressPercent,
-        error:
-          ["OCR_FAILED", "OCR_PARTIAL"].includes(progress.ocrStatus)
-            ? progress.error ||
-              progress.message ||
-              t("documentReadingFailed")
-            : "",
+        document: null,
+        status: "Not uploaded",
+        uploadStatus: "NOT_UPLOADED",
+        error: "",
       },
-    }));
+    ]);
   };
 
-  const retryDocumentOcr = async (requirementId) => {
-    const current = files[requirementId];
-    if (
-      !current?.documentId ||
-      !["OCR_FAILED", "OCR_PARTIAL"].includes(current.ocrStatus) ||
-      current.retryingOcr
-    ) {
+  const updateAdditionalDocumentName = (id, name) => {
+    updateAdditionalDocumentsState((items) =>
+      items.map((item) =>
+        item.id === id
+          ? {
+              ...item,
+              name,
+              error:
+                item.file && !name.trim()
+                  ? "Enter a document name before uploading."
+                  : item.error,
+            }
+          : item,
+      ),
+    );
+  };
+
+  const uploadNamedAdditionalDocument = (id) => {
+    const item = additionalDocumentsRef.current.find(
+      (current) => current.id === id,
+    );
+    if (item?.file && item.name.trim()) {
+      void uploadAdditionalDocument(item);
+    }
+  };
+
+  const selectAdditionalDocumentFile = (id, file) => {
+    const validationError = validateRequirementFile(
+      { acceptedFormats: ADDITIONAL_DOCUMENT_FORMATS },
+      file,
+      MAX_FILE_SIZE,
+    );
+    if (validationError) {
+      const message =
+        validationError.kind === "size"
+          ? `${t("fileExceeds")} ${humanSize(validationError.maxFileSize)}.`
+          : `${t("useAcceptedFile")} (${validationError.formats.join(", ").toUpperCase()}).`;
+      updateAdditionalDocumentsState((items) =>
+        items.map((item) =>
+          item.id === id ? { ...item, file: null, error: message } : item,
+        ),
+      );
       return;
     }
-    setFiles((items) => ({
-      ...items,
-      [requirementId]: {
-        ...items[requirementId],
-        error: "",
-        retryingOcr: true,
-      },
-    }));
+    const item = additionalDocumentsRef.current.find(
+      (current) => current.id === id,
+    );
+    const nextItem = {
+      ...item,
+      file,
+      status: "Ready to upload",
+      uploadStatus: "READY_TO_UPLOAD",
+      error: item?.name.trim()
+        ? ""
+        : "Enter a document name before uploading.",
+    };
+    updateAdditionalDocumentsState((items) =>
+      items.map((item) =>
+        item.id === id ? nextItem : item,
+      ),
+    );
+    if (nextItem.name.trim()) {
+      void uploadAdditionalDocument(nextItem);
+    }
+  };
+
+  const removeUploadedDocument = async (requirement, document) => {
     try {
-      const response = await api.post(
-        `/documents/${current.documentId}/ocr/retry`,
-        {},
-      );
-      const document = response.data.document;
-      onDocumentUploaded?.(document);
-      setFiles((items) => ({
-        ...items,
-        [requirementId]: {
-          ...items[requirementId],
-          status: "Uploaded",
-          ocrStatus: "OCR_PENDING",
-          workflowStatus: "OCR_PENDING",
-          pagesProcessed: 0,
-          totalPages: 0,
-          progressPercent: 0,
-        },
-      }));
-      await waitForDocumentOcr(
-        api,
-        current.documentId,
-        (progress) =>
-          updateDocumentOcrState(requirementId, document, progress),
-      );
+      await api.delete(`/documents/${document._id}`);
+      onDocumentUploaded?.({ ...document, status: "DELETED" });
+      updateFilesState((items) => {
+        const state = items[requirement._id] || {};
+        return {
+          ...items,
+          [requirement._id]: {
+            ...removeRequirementDocumentRecord(state, document._id),
+            error: "",
+          },
+        };
+      });
     } catch (requestError) {
-      setFiles((items) => ({
+      updateFilesState((items) => ({
         ...items,
-        [requirementId]: {
-          ...items[requirementId],
+        [requirement._id]: {
+          ...items[requirement._id],
           error:
             requestError?.response?.data?.message ||
             requestError?.message ||
-            t("documentReadingFailed"),
-        },
-      }));
-    } finally {
-      setFiles((items) => ({
-        ...items,
-        [requirementId]: {
-          ...items[requirementId],
-          retryingOcr: false,
+            t("uploadFailed"),
         },
       }));
     }
   };
 
-  const uploadPendingFiles = async (targetApplication) => {
-    let failures = 0;
-    for (const requirement of requirements) {
-      const current = files[requirement._id];
-      if (
-        !documentAvailable[requirement._id] ||
-        !current?.file ||
-        current.status === "Uploaded"
-      ) continue;
-      setFiles((items) => ({
-        ...items,
-        [requirement._id]: { ...items[requirement._id], status: "Uploading" },
-      }));
-      const payload = new FormData();
-      payload.append("file", current.file);
-      payload.append("applicationId", targetApplication._id);
-      payload.append("requirementId", requirement._id);
-      let uploadedDocument = null;
+  const removeAdditionalDocument = async (item) => {
+    if (item.document?._id) {
       try {
-        const response = await api.post("/documents/upload", payload);
-        uploadedDocument = response.data.document;
-        const initialProgress = {
-          workflowStatus: uploadedDocument.workflowStatus,
-          ocrStatus: uploadedDocument.ocrStatus,
-          pagesProcessed: uploadedDocument.ocrPagesProcessed || 0,
-          totalPages: uploadedDocument.ocrTotalPages || 0,
-          progressPercent: uploadedDocument.ocrProgressPercent || 0,
-          message: uploadedDocument.ocrMessage || t("readingDocument"),
-        };
-        updateDocumentOcrState(
-          requirement._id,
-          uploadedDocument,
-          initialProgress,
-        );
-        const finalProgress = await waitForDocumentOcr(
-          api,
-          uploadedDocument._id,
-          (progress) =>
-            updateDocumentOcrState(
-              requirement._id,
-              uploadedDocument,
-              progress,
-            ),
-        );
-        setFiles((items) => ({
-          ...items,
-          [requirement._id]: {
-            ...items[requirement._id],
-            status: "Uploaded",
-            fileName: uploadedDocument.fileName,
-            documentId: uploadedDocument._id,
-            ocrStatus: finalProgress.ocrStatus,
-            workflowStatus: finalProgress.workflowStatus,
-            pagesProcessed: finalProgress.pagesProcessed,
-            totalPages: finalProgress.totalPages,
-            progressPercent: finalProgress.progressPercent,
-            error: "",
-          },
-        }));
+        await api.delete(`/documents/${item.document._id}`);
+        onDocumentUploaded?.({ ...item.document, status: "DELETED" });
       } catch (requestError) {
-        failures += 1;
+        setAdditionalDocuments((items) =>
+          items.map((current) =>
+            current.id === item.id
+              ? {
+                  ...current,
+                  error:
+                    requestError?.response?.data?.message ||
+                    requestError?.message ||
+                    t("uploadFailed"),
+                }
+              : current,
+          ),
+        );
+        return;
+      }
+    }
+    setAdditionalDocuments((items) =>
+      items.filter((current) => current.id !== item.id),
+    );
+  };
+
+  const removePendingFile = (requirement, file) => {
+    updateFilesState((items) => {
+      const state = items[requirement._id] || {};
+      const pending = requirementPendingFiles(state).filter(
+        (item) => item.file !== file,
+      );
+      return {
+        ...items,
+        [requirement._id]: {
+          ...state,
+          pendingFiles: pending,
+          file: pending[0]?.file || null,
+          status: pending.length
+            ? pending[0].uploadStatus === "UPLOAD_FAILED"
+              ? "Upload failed"
+              : pending[0].uploadStatus === "UPLOADING"
+                ? "Uploading"
+                : "Ready to upload"
+            : requirementDocuments(state).length
+              ? "Uploaded"
+              : "Not uploaded",
+          uploadStatus: requirementDocuments(state).length
+            ? "UPLOADED"
+            : pending.length
+              ? pending[0].uploadStatus || "READY_TO_UPLOAD"
+              : "NOT_UPLOADED",
+          error: "",
+        },
+      };
+    });
+  };
+
+  const openFilePicker = (requirement, replaceDocumentId = "") => {
+    replacementTargets.current[requirement._id] = replaceDocumentId;
+    fileInputRefs.current[requirement._id]?.click();
+  };
+
+  const ensureDraftApplication = async () => {
+    if (application) {
+      return {
+        application,
+        customer: customers.find((item) => item._id === customerId) || null,
+      };
+    }
+    if (applicationCreationPromiseRef.current) {
+      return applicationCreationPromiseRef.current;
+    }
+
+    setCreatingDraft(true);
+    const creationPromise = (async () => {
+      if (!validateApplicant() || !validateVisaDetails()) {
+        throw new Error("Complete the applicant and visa details first.");
+      }
+
+      const applicantPayload = { ...applicant };
+      const customerResponse = customerId
+        ? await api.put(`/customers/${customerId}`, applicantPayload)
+        : await api.post("/customers", {
+            ...applicantPayload,
+            allowIncomplete: true,
+          });
+      const savedCustomer = customerResponse.data.customer;
+      if (!customerId) setCustomerId(savedCustomer._id);
+
+      const applicationResponse = await api.post("/visa-types/applications", {
+        customer: savedCustomer._id,
+        visaType: visaTypeId,
+        travelStartDate,
+        returnDate,
+        travelPurpose: travelPurpose.trim(),
+        applicableRequirementIds: applicableRequirements.map(
+          (requirement) => requirement._id,
+        ),
+        requirementsConfigurationVersion,
+        applicantFieldValues: configuredApplicantFieldValues(
+          visibleApplicantFields,
+          customApplicantData,
+        ),
+      });
+      const savedApplication = applicationResponse.data.application;
+      setApplication(savedApplication);
+      await onApplicationCreated?.(savedApplication, savedCustomer);
+      return { application: savedApplication, customer: savedCustomer };
+    })();
+    applicationCreationPromiseRef.current = creationPromise;
+    try {
+      return await creationPromise;
+    } finally {
+      if (applicationCreationPromiseRef.current === creationPromise) {
+        applicationCreationPromiseRef.current = null;
+      }
+      setCreatingDraft(false);
+    }
+  };
+
+  const saveDraftApplicationDetails = async (targetApplication, targetCustomer) => {
+    const targetCustomerId =
+      targetCustomer?._id ||
+      customerId ||
+      targetApplication.customer?._id ||
+      targetApplication.customer;
+    if (!targetCustomerId) {
+      throw new Error("The application applicant could not be identified.");
+    }
+
+    const customerResponse = await api.put(
+      `/customers/${encodeURIComponent(targetCustomerId)}`,
+      { ...applicant },
+    );
+    const response = await api.put(
+      `/applications/${encodeURIComponent(targetApplication._id)}`,
+      {
+        applicantFieldValues: configuredApplicantFieldValues(
+          visibleApplicantFields,
+          customApplicantData,
+        ),
+        applicableRequirementIds: applicableRequirements.map(
+          (requirement) => requirement._id,
+        ),
+        returnDate,
+        travelPurpose: travelPurpose.trim(),
+        travelStartDate,
+      },
+    );
+    setApplication(response.data.application);
+    return {
+      application: response.data.application,
+      customer: customerResponse.data.customer,
+    };
+  };
+
+  const uploadRequirementFile = (requirement, pendingFile, targetApplication) => {
+    const uploadId = pendingFile.id || pendingFile.file;
+    const activeUpload = activeUploadsRef.current.get(uploadId);
+    if (activeUpload) return activeUpload;
+
+    const uploadTask = (async () => {
+      let savedDocument = null;
+      try {
+        const draft = targetApplication
+          ? { application: targetApplication }
+          : await ensureDraftApplication();
+        const applicationToUpload = draft.application;
+        updateFilesState((items) => {
+          const state = items[requirement._id] || {};
+          const pendingFiles = requirementPendingFiles(state).map((item) =>
+            item.file === pendingFile.file
+              ? { ...item, uploadStatus: "UPLOADING" }
+              : item,
+          );
+          return {
+            ...items,
+            [requirement._id]: {
+              ...state,
+              pendingFiles,
+              status: "Uploading",
+              uploadStatus: requirementDocuments(state).length
+                ? "UPLOADED"
+                : "UPLOADING",
+              error: "",
+            },
+          };
+        });
+
+        const payload = new FormData();
+        payload.append("file", pendingFile.file);
+        payload.append("applicationId", applicationToUpload._id);
+        payload.append("requirementId", requirement._id);
+        payload.append("deferProcessing", "true");
+        if (pendingFile.replaceDocumentId) {
+          payload.append("replaceDocumentId", pendingFile.replaceDocumentId);
+        }
+        const response = await api.post("/documents/upload", payload);
+        savedDocument = response.data.document;
+        const previousDocument = pendingFile.replaceDocumentId
+          ? requirementDocuments(filesRef.current[requirement._id]).find(
+              (document) => document._id === pendingFile.replaceDocumentId,
+            )
+          : null;
+        updateFilesState((items) => ({
+          ...items,
+          [requirement._id]: recordUploadedRequirementDocument(
+            items[requirement._id] || {},
+            savedDocument,
+            pendingFile.file,
+            pendingFile.replaceDocumentId,
+          ),
+        }));
+        if (previousDocument) {
+          onDocumentUploaded?.({
+            ...previousDocument,
+            status: "REPLACED",
+          });
+        }
+        onDocumentUploaded?.(savedDocument);
+        return true;
+      } catch (requestError) {
         const message =
           requestError?.response?.data?.message ||
           requestError?.message ||
           t("uploadFailed");
-        setFiles((items) => ({
-          ...items,
-          [requirement._id]: {
-            ...items[requirement._id],
-            status: uploadedDocument ? "Uploaded" : "Upload failed",
-            file: uploadedDocument ? null : items[requirement._id].file,
-            documentId: uploadedDocument?._id,
-            ocrStatus: uploadedDocument
-              ? items[requirement._id].ocrStatus
-              : "OCR_FAILED",
-            error: message,
-          },
-        }));
+        updateFilesState((items) => {
+          const state = items[requirement._id] || {};
+          if (savedDocument?._id) {
+            return {
+              ...items,
+              [requirement._id]: {
+                ...state,
+                error: message,
+              },
+            };
+          }
+          const pendingFiles = requirementPendingFiles(state).map((item) =>
+            item.file === pendingFile.file
+              ? { ...item, uploadStatus: "UPLOAD_FAILED" }
+              : item,
+          );
+          const hasSavedDocuments = requirementDocuments(state).length > 0;
+          return {
+            ...items,
+            [requirement._id]: {
+              ...state,
+              pendingFiles,
+              file: pendingFiles[0]?.file || null,
+              status: hasSavedDocuments ? "Uploaded" : "Upload failed",
+              uploadStatus: hasSavedDocuments
+                ? "UPLOADED"
+                : "UPLOAD_FAILED",
+              error: message,
+            },
+          };
+        });
+        return Boolean(savedDocument?._id);
+      }
+    })();
+
+    const trackedUpload = uploadTask.finally(() => {
+      if (activeUploadsRef.current.get(uploadId) === trackedUpload) {
+        activeUploadsRef.current.delete(uploadId);
+        setActiveUploadCount((count) => Math.max(0, count - 1));
+      }
+    });
+    activeUploadsRef.current.set(uploadId, trackedUpload);
+    setActiveUploadCount((count) => count + 1);
+    return trackedUpload;
+  };
+
+  const uploadAdditionalDocument = (additionalDocument, targetApplication) => {
+    const uploadId = additionalDocument.id;
+    const activeUpload = activeUploadsRef.current.get(uploadId);
+    if (activeUpload) return activeUpload;
+
+    const uploadTask = (async () => {
+      let savedDocument = null;
+      try {
+        const draft = targetApplication
+          ? { application: targetApplication }
+          : await ensureDraftApplication();
+        updateAdditionalDocumentsState((items) =>
+          items.map((item) =>
+            item.id === additionalDocument.id
+              ? {
+                  ...item,
+                  status: "Uploading",
+                  uploadStatus: "UPLOADING",
+                  error: "",
+                }
+              : item,
+          ),
+        );
+        const payload = new FormData();
+        payload.append("file", additionalDocument.file);
+        payload.append("applicationId", draft.application._id);
+        payload.append(
+          "additionalDocumentName",
+          additionalDocument.name.trim(),
+        );
+        payload.append("employmentType", additionalDocument.employmentType);
+        payload.append("deferProcessing", "true");
+        const response = await api.post("/documents/upload", payload);
+        savedDocument = response.data.document;
+        updateAdditionalDocumentsState((items) =>
+          items.map((item) =>
+            item.id === additionalDocument.id
+              ? {
+                  ...item,
+                  file: null,
+                  document: savedDocument,
+                  status: "Uploaded",
+                  uploadStatus: "UPLOADED",
+                  error: "",
+                }
+              : item,
+          ),
+        );
+        onDocumentUploaded?.(savedDocument);
+      } catch (requestError) {
+        const message =
+          requestError?.response?.data?.message ||
+          requestError?.message ||
+          t("uploadFailed");
+        updateAdditionalDocumentsState((items) =>
+          items.map((item) =>
+            item.id === additionalDocument.id
+              ? savedDocument?._id
+                ? {
+                    ...item,
+                    file: null,
+                    document: savedDocument,
+                    status: "Uploaded",
+                    uploadStatus: "UPLOADED",
+                    error: message,
+                  }
+                : {
+                    ...item,
+                    status: "Upload failed",
+                    uploadStatus: "UPLOAD_FAILED",
+                    error: message,
+                  }
+              : item,
+          ),
+        );
+        return Boolean(savedDocument?._id);
+      }
+      return true;
+    })();
+
+    const trackedUpload = uploadTask.finally(() => {
+      if (activeUploadsRef.current.get(uploadId) === trackedUpload) {
+        activeUploadsRef.current.delete(uploadId);
+        setActiveUploadCount((count) => Math.max(0, count - 1));
+      }
+    });
+    activeUploadsRef.current.set(uploadId, trackedUpload);
+    setActiveUploadCount((count) => count + 1);
+    return trackedUpload;
+  };
+
+  const uploadPendingFiles = async (targetApplication) => {
+    const activeUploads = [...activeUploadsRef.current.values()];
+    if (activeUploads.length) await Promise.all(activeUploads);
+
+    const uploadTasks = [];
+    for (const requirement of applicableRequirements) {
+      const current = filesRef.current[requirement._id];
+      const pendingFiles = requirementPendingFiles(current);
+      if (
+        !documentAvailableRef.current[requirement._id] ||
+        !pendingFiles.length ||
+        current?.validationError
+      ) {
+        continue;
+      }
+      uploadTasks.push(
+        ...pendingFiles.map((pendingFile) =>
+          uploadRequirementFile(requirement, pendingFile, targetApplication),
+        ),
+      );
+    }
+    for (const item of additionalDocumentsRef.current) {
+      if (item.file && !item.document?._id && item.name.trim()) {
+        uploadTasks.push(uploadAdditionalDocument(item, targetApplication));
       }
     }
-    if (failures) {
+    const uploadResults = await Promise.all(uploadTasks);
+    const hasPendingFailures = applicableRequirements.some((requirement) =>
+      requirementPendingFiles(filesRef.current[requirement._id]).some(
+        (pendingFile) => pendingFile.uploadStatus === "UPLOAD_FAILED",
+      ),
+    ) || additionalDocumentsRef.current.some(
+      (item) => item.file && item.uploadStatus === "UPLOAD_FAILED",
+    );
+    if (uploadResults.some((result) => !result) || hasPendingFailures) {
       setError(t("someUploadsFailed"));
       return false;
     }
@@ -788,6 +1346,154 @@ export default function ApplicationCreator({
     return true;
   };
 
+  const loadReviewResults = async (targetApplication) => {
+    const [documentsResponse, verificationsResponse] = await Promise.all([
+      api.get("/documents", {
+        params: { applicationId: targetApplication._id },
+      }),
+      api.get("/verification", {
+        params: { applicationId: targetApplication._id },
+      }),
+    ]);
+    const savedDocuments = documentsResponse.data.documents || [];
+    const documentsByRequirement = new Map();
+    for (const document of savedDocuments) {
+      if (!document.requirementId) continue;
+      const current = documentsByRequirement.get(document.requirementId) || [];
+      documentsByRequirement.set(document.requirementId, [...current, document]);
+      onDocumentUploaded?.(document);
+    }
+
+    updateFilesState((current) => {
+      const next = { ...current };
+      for (const requirement of applicableRequirements) {
+        const documents = documentsByRequirement.get(requirement._id) || [];
+        let state = {
+          ...(current[requirement._id] || {}),
+          documents: [],
+        };
+        for (const document of documents) {
+          state = recordUploadedRequirementDocument(state, document);
+        }
+        next[requirement._id] = state;
+      }
+      return next;
+    });
+    updateAdditionalDocumentsState((current) =>
+      current.map((item) => {
+        const document = savedDocuments.find(
+          (saved) =>
+            saved._id === item.document?._id ||
+            (saved.isAdditionalDocument &&
+              saved.additionalDocumentName === item.name &&
+              saved.employmentType === item.employmentType),
+        );
+        return document
+          ? {
+              ...item,
+              file: null,
+              document,
+              status: "Uploaded",
+              uploadStatus: "UPLOADED",
+            }
+          : item;
+      }),
+    );
+
+    const verifications = verificationsResponse.data.verifications || [];
+    verifications.sort(
+      (left, right) =>
+        new Date(right.createdAt).getTime() -
+        new Date(left.createdAt).getTime(),
+    );
+    setReviewVerificationResult(verifications[0] || null);
+  };
+
+  const startApplicationReview = () => {
+    if (reviewStartPromiseRef.current) {
+      return reviewStartPromiseRef.current;
+    }
+    const reviewPromise = (async () => {
+      setError("");
+      setNotice("");
+      setReviewVerifying(true);
+
+      const draft = await ensureDraftApplication();
+      const uploadsComplete = await uploadPendingFiles(draft.application);
+      if (!uploadsComplete) {
+        setActiveStep(2);
+        return null;
+      }
+      const savedDraft = await saveDraftApplicationDetails(
+        draft.application,
+        draft.customer,
+      );
+      const savedApplication = savedDraft.application;
+      setNotice("");
+      const response = await api.post("/verification/auto", {
+        applicationId: savedApplication._id,
+      });
+      let jobStatus = String(
+        response.data.verificationJobStatus || "",
+      ).toUpperCase();
+      if (jobStatus === "QUEUED") {
+        setReviewVerificationResult(null);
+      }
+      setReviewJobStatus(jobStatus);
+      setReviewProgress(response.data.verificationProgress || null);
+      for (let attempt = 0; ["QUEUED", "PROCESSING"].includes(jobStatus); attempt += 1) {
+        if (attempt >= 300) {
+          throw new Error(
+            "Automatic verification is still running. Return to this review to check its status.",
+          );
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, 1000));
+        const applicationResponse = await api.get(
+          `/applications/${encodeURIComponent(savedApplication._id)}`,
+        );
+        const currentApplication = applicationResponse.data.application;
+        setApplication(currentApplication);
+        jobStatus = String(
+          currentApplication.verificationJobStatus || "",
+        ).toUpperCase();
+        setReviewJobStatus(jobStatus);
+        setReviewProgress(currentApplication.verificationProgress || null);
+      }
+
+      await loadReviewResults(savedApplication);
+      const finalApplicationResponse = await api.get(
+        `/applications/${encodeURIComponent(savedApplication._id)}`,
+      );
+      const finalApplication = finalApplicationResponse.data.application;
+      setApplication(finalApplication);
+      setReviewJobStatus(
+        String(finalApplication.verificationJobStatus || jobStatus).toUpperCase(),
+      );
+      setReviewProgress(finalApplication.verificationProgress || null);
+      return {
+        application: finalApplication,
+        customer: savedDraft.customer,
+      };
+    })();
+
+    reviewStartPromiseRef.current = reviewPromise;
+    return reviewPromise
+      .catch((requestError) => {
+        setError(
+          requestError?.response?.data?.message ||
+            requestError?.message ||
+            t("unableSubmitVerification"),
+        );
+        return null;
+      })
+      .finally(() => {
+        if (reviewStartPromiseRef.current === reviewPromise) {
+          reviewStartPromiseRef.current = null;
+        }
+        setReviewVerifying(false);
+      });
+  };
+
   const validateVisaDetails = () => {
     if (!visaTypeId) {
       setError(t("selectVisaCode"));
@@ -799,6 +1505,18 @@ export default function ApplicationCreator({
     }
     if (travelStartDate && returnDate && returnDate <= travelStartDate) {
       setError(t("returnDateAfterDeparture"));
+      return false;
+    }
+    if (requirementsLoading || requirementsError) {
+      setError(requirementsError || t("loadingRequirements"));
+      return false;
+    }
+    const applicantFieldError = validateConfiguredApplicantFields(
+      applicantFieldConfiguration,
+      customApplicantData,
+    );
+    if (applicantFieldError) {
+      setError(applicantFieldError);
       return false;
     }
     return true;
@@ -813,6 +1531,30 @@ export default function ApplicationCreator({
     }
     if (!requirements.length) {
       setError(t("adminMustConfigure"));
+      return false;
+    }
+    if (
+      applicableRequirements.some(
+        (requirement) =>
+          requirement.required &&
+          files[requirement._id]?.validationError,
+      )
+    ) {
+      setError(
+        "A selected file does not meet the current VISA requirement. Choose a valid file before continuing.",
+      );
+      return false;
+    }
+    if (
+      additionalDocuments.some(
+        (item) =>
+          !item.document?._id &&
+          (!item.name.trim() || !item.file),
+      )
+    ) {
+      setError(
+        "Enter a document name and choose a file for each additional document, or remove the empty row.",
+      );
       return false;
     }
     // Incomplete evidence may be saved as a draft; final assessment enforces its gates.
@@ -836,8 +1578,7 @@ export default function ApplicationCreator({
     setActiveStep(nextStep);
   };
 
-  const submitApplication = async (event) => {
-    event.preventDefault();
+  const submitApplication = async () => {
     setError("");
     setNotice("");
     if (!validateApplicant()) {
@@ -852,45 +1593,56 @@ export default function ApplicationCreator({
       setActiveStep(2);
       return;
     }
-
     setSubmitting(true);
     try {
-      let targetApplication = application;
-      let targetCustomer = customers.find((item) => item._id === customerId);
-      if (!targetApplication) {
-        const applicantPayload = { ...applicant };
-        const customerResponse = customerId
-          ? await api.put(`/customers/${customerId}`, applicantPayload)
-          : await api.post("/customers", {
-              ...applicantPayload,
-              allowIncomplete: true,
-            });
-        const savedCustomer = customerResponse.data.customer;
-        targetCustomer = savedCustomer;
-        if (!customerId) setCustomerId(savedCustomer._id);
-        if (photoFile) {
-          const photoPayload = new FormData(); photoPayload.append("file", photoFile);
-          await api.post(`/customers/${savedCustomer._id}/photo`, photoPayload);
-          setPhotoFile(null);
-        }
-        const applicationResponse = await api.post("/visa-types/applications", {
-          customer: savedCustomer._id,
-          visaType: visaTypeId,
-          travelStartDate,
-          returnDate,
-        });
-        targetApplication = applicationResponse.data.application;
-        setApplication(targetApplication);
-        await onApplicationCreated?.(targetApplication, savedCustomer);
+      let jobStatus = reviewJobStatus;
+      let reviewedDraft = null;
+      if (!["COMPLETED", "FAILED"].includes(jobStatus)) {
+        reviewedDraft = await startApplicationReview();
+        if (!reviewedDraft) return;
+        jobStatus = String(
+          reviewedDraft.application.verificationJobStatus || "",
+        ).toUpperCase();
       }
+      if (!["COMPLETED", "FAILED"].includes(jobStatus)) {
+        setError(t("verificationRunning"));
+        return;
+      }
+
+      const {
+        application: targetApplication,
+        customer: targetCustomer,
+      } = reviewedDraft || (await ensureDraftApplication());
       const uploadsComplete = await uploadPendingFiles(targetApplication);
-      if (uploadsComplete) {
-        await onApplicationReady?.(targetApplication, targetCustomer);
-        setActiveStep(3);
+      if (!uploadsComplete) {
+        setActiveStep(2);
+        return;
       }
+      const { application: currentApplication, customer: updatedCustomer } =
+        await saveDraftApplicationDetails(targetApplication, targetCustomer);
+      const applicationResponse = await api.put(
+        `/applications/${encodeURIComponent(currentApplication._id)}`,
+        {
+          status: "SUBMITTED",
+        },
+      );
+      const submittedApplication = applicationResponse.data.application;
+      setApplication(submittedApplication);
+      setNotice(t("applicationSubmitted"));
+      await onApplicationSubmitted?.(
+        submittedApplication,
+        updatedCustomer,
+      );
     } catch (requestError) {
+      if (
+        requestError?.response?.status === 409 &&
+        Array.isArray(requestError?.response?.data?.missingDocuments)
+      ) {
+        setActiveStep(2);
+      }
       setError(
         requestError?.response?.data?.message ||
+          requestError?.message ||
           t("unableCreateVisaApplication"),
       );
     } finally {
@@ -898,55 +1650,839 @@ export default function ApplicationCreator({
     }
   };
 
+  const retryPendingUploads = async () => {
+    setError("");
+    setNotice("");
+    if (!validateApplicant() || !validateVisaDetails() || !validateDocuments()) {
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const { application: targetApplication } =
+        await ensureDraftApplication();
+      await uploadPendingFiles(targetApplication);
+    } catch (requestError) {
+      setError(
+        requestError?.response?.data?.message ||
+          requestError?.message ||
+          t("uploadFailed"),
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const reset = () => {
+    if (
+      activeUploadsRef.current.size ||
+      creatingDraft ||
+      submitting ||
+      reviewVerifying
+    ) {
+      return;
+    }
+    onVisaTypeChange?.("");
     setCustomerId("");
-    setPhotoFile(null);
     setApplicant(EMPTY_APPLICANT);
+    setCustomApplicantData({});
+    setEmploymentTypeSelection(null);
     setVisaTypeId("");
     setTravelStartDate("");
     setTravelStartDateDraft("");
     setReturnDate("");
     setReturnDateDraft("");
+    setTravelPurpose("");
     setDateInputError("");
     setRequirements([]);
+    setApplicantFieldConfiguration([]);
+    setRequirementsConfigurationVersion(null);
     setFiles({});
+    filesRef.current = {};
+    setAdditionalDocuments([]);
+    additionalDocumentsRef.current = [];
+    setPreviewDocument(null);
+    additionalDocumentSequence.current = 0;
+    uploadSequence.current = 0;
+    applicationCreationPromiseRef.current = null;
+    setExpandedRequirementId("");
     setDocumentAvailable({});
+    lastLoadedRequirements.current = [];
+    setRequirementsLoading(false);
+    setRequirementsError("");
     setApplication(null);
     setError("");
     setNotice("");
     setActiveStep(0);
+    setReviewVerificationResult(null);
+    setReviewVerifying(false);
+    setReviewJobStatus("");
+    setReviewProgress(null);
+  };
+
+  const openDocumentPreview = (document, file) => {
+    setPreviewDocument({ document, file });
+  };
+
+  const renderAdditionalDocuments = (employmentType) => (
+    <div className="space-y-3 rounded-xl border border-blue-100 bg-blue-50/40 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h6 className="text-sm font-semibold text-slate-800">
+            Additional Documents
+          </h6>
+          <p className="mt-1 text-xs text-slate-500">
+            Add supporting files that are not listed above.
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={submitting}
+          onClick={() => addAdditionalDocument(employmentType)}
+          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-sm font-semibold text-blue-800 hover:bg-blue-50 disabled:opacity-50"
+        >
+          <Plus className="h-4 w-4" aria-hidden="true" />
+          Add Document
+        </button>
+      </div>
+      {additionalDocuments
+        .filter((item) => item.employmentType === employmentType)
+        .map((item) => {
+          const isUploaded = Boolean(item.document?._id);
+          const previewSource = item.file || item.document;
+          const previewDetails =
+            getSelectedFilePreviewDetails(previewSource);
+          const uploadStatusKey =
+            item.uploadStatus === "READY_TO_UPLOAD"
+              ? "selected"
+              : UPLOAD_STATUS_TRANSLATION_KEYS[
+                  item.uploadStatus || "NOT_UPLOADED"
+                ];
+          return (
+            <div
+              key={item.id}
+              className="grid gap-3 rounded-lg border border-slate-200 bg-white p-3 sm:grid-cols-2"
+            >
+              <label className="space-y-1 text-xs font-medium text-slate-700">
+                <span>
+                  Document Name <span className="text-red-600">*</span>
+                </span>
+                <input
+                  type="text"
+                  required
+                  maxLength={120}
+                  value={item.name}
+                  disabled={submitting || Boolean(item.document?._id)}
+                  onChange={(event) =>
+                    updateAdditionalDocumentName(item.id, event.target.value)
+                  }
+                  onBlur={() => uploadNamedAdditionalDocument(item.id)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100 disabled:bg-slate-100"
+                  placeholder="Enter document name"
+                />
+              </label>
+              <label className="space-y-1 text-xs font-medium text-slate-700">
+                <span>
+                  Upload File <span className="text-red-600">*</span>
+                </span>
+                <input
+                  type="file"
+                  accept={ADDITIONAL_DOCUMENT_FORMATS.map(
+                    (format) => `.${format}`,
+                  ).join(",")}
+                  disabled={
+                    submitting ||
+                    Boolean(item.document?._id) ||
+                    item.status === "Uploading"
+                  }
+                  onChange={(event) => {
+                    const [file] = Array.from(event.target.files || []);
+                    event.target.value = "";
+                    if (file) selectAdditionalDocumentFile(item.id, file);
+                  }}
+                  className="block w-full text-sm text-slate-600 file:mr-3 file:rounded-md file:border-0 file:bg-blue-50 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-blue-800 hover:file:bg-blue-100 disabled:opacity-50"
+                />
+              </label>
+              <div className="flex flex-wrap items-start gap-3 text-xs text-slate-600 sm:col-span-2">
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                  {isUploaded && (
+                    <span className="rounded-full bg-emerald-100 px-2 py-1 font-semibold text-emerald-800">
+                      {t("uploaded")} · {t("completed")}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={
+                      submitting ||
+                      item.status === "Uploading"
+                    }
+                    onClick={() => removeAdditionalDocument(item)}
+                    className="font-semibold text-red-700 underline disabled:opacity-50"
+                  >
+                    Remove
+                  </button>
+                  {item.error && (
+                    <p role="alert" className="w-full text-red-700">
+                      {item.error}
+                    </p>
+                  )}
+                </div>
+                {previewDetails && (
+                  <div className="ml-auto flex w-full max-w-[300px] items-center gap-2 rounded-lg border border-slate-200 bg-white p-2 sm:w-auto">
+                    <div className="h-[128px] w-[108px] shrink-0 overflow-hidden rounded border border-slate-200 bg-slate-50">
+                      <InlineDocumentPreview
+                        document={item.document || item.file}
+                        file={item.file}
+                        api={api}
+                        compact
+                        onClick={() =>
+                          openDocumentPreview(item.document || item.file, item.file)
+                        }
+                        clickLabel={`${t("previewDocument")}: ${previewDetails.fileName}`}
+                      />
+                    </div>
+                    <div className="min-w-0 text-xs">
+                        <p
+                          className="truncate font-medium text-slate-800"
+                          title={previewDetails.fileName}
+                        >
+                          {previewDetails.fileName}
+                        </p>
+                        <p className="text-slate-500">
+                          {previewDetails.fileSizeLabel} ·{" "}
+                          {previewDetails.fileType}
+                        </p>
+                      </div>
+                      <p
+                        role={
+                          item.uploadStatus === "UPLOAD_FAILED"
+                            ? "alert"
+                            : item.uploadStatus === "UPLOADING"
+                              ? "status"
+                              : undefined
+                        }
+                        className={`mt-1 w-full text-xs font-medium ${
+                          item.uploadStatus === "UPLOAD_FAILED"
+                            ? "text-red-700"
+                            : item.uploadStatus === "UPLOADING"
+                              ? "text-blue-700"
+                              : item.uploadStatus === "UPLOADED"
+                                ? "text-emerald-700"
+                                : "text-slate-600"
+                        }`}
+                      >
+                        {t("uploadStatus")}: {t(uploadStatusKey)}
+                      </p>
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })}
+    </div>
+  );
+
+  const renderDocumentRequirement = (requirement) => {
+    const fileState = files[requirement._id] || {};
+    const formats = requirement.acceptedFormats || [
+      "pdf",
+      "jpg",
+      "jpeg",
+      "png",
+    ];
+    const maxFileSize = getRequirementMaxFileSize(
+      requirement,
+      MAX_FILE_SIZE,
+    );
+    const uploadedDocuments = requirementDocuments(fileState);
+    const pendingFiles = requirementPendingFiles(fileState);
+    const uploadStatus = getRequirementUploadStatus(fileState);
+    const bankStatement = isBankStatementRequirement(requirement);
+    const maxBankStatementFiles = requirement.maxFiles ?? 3;
+    const isAvailable =
+      Boolean(documentAvailable[requirement._id]) ||
+      hasRequirementFile(requirement);
+    const isUploading =
+      fileState.status === "Uploading" ||
+      pendingFiles.some((pending) => pending.uploadStatus === "UPLOADING");
+    const bankFileLimitReached =
+      bankStatement &&
+      !canAddBankStatementFiles(
+        uploadedDocuments.length,
+        pendingFiles.length,
+        1,
+        maxBankStatementFiles,
+      );
+    const validationMessage =
+      fileState.validationError?.kind === "format"
+        ? `${t("useAcceptedFile")} (${fileState.validationError.formats.join(", ").toUpperCase()}).`
+        : fileState.validationError?.kind === "size"
+          ? `${t("fileExceeds")} ${humanSize(fileState.validationError.maxFileSize)}.`
+          : "";
+    const description =
+      typeof requirement.description === "string"
+        ? requirement.description
+        : requirement.description?.[i18n.language] ||
+          requirement.description?.en;
+    const isExpanded = expandedRequirementId === requirement._id;
+    const rowStatus =
+      uploadStatus === "UPLOADED" && requirement.required
+        ? t("completed")
+        : uploadStatus === "UPLOADED" && uploadedDocuments.length > 1
+          ? `${uploadedDocuments.length} uploaded`
+          : t(UPLOAD_STATUS_TRANSLATION_KEYS[uploadStatus]);
+    const uploadPreviewItems = getDocumentUploadPreviewItems(
+      pendingFiles,
+      uploadedDocuments,
+    );
+
+    return (
+      <article
+        key={requirement._id}
+        className="overflow-hidden rounded-xl border border-slate-200 bg-white"
+      >
+        <button
+          type="button"
+          aria-expanded={isExpanded}
+          aria-controls={
+            isExpanded ? `document-upload-${requirement._id}` : undefined
+          }
+          onClick={() =>
+            setExpandedRequirementId((current) =>
+              toggleExpandedRequirement(current, requirement._id),
+            )
+          }
+          className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-slate-50"
+        >
+          <span className="min-w-0">
+            <span className="block truncate font-semibold text-slate-900">
+              {requirement.name}
+              <span
+                className={`ml-2 rounded-full px-2 py-0.5 text-xs ${
+                  uploadStatus === "UPLOADED"
+                    ? "bg-emerald-50 text-emerald-700"
+                    : requirement.required
+                      ? "bg-red-50 text-red-700"
+                      : "bg-slate-100 text-slate-700"
+                }`}
+              >
+                {t(
+                  getRequirementBadgeLabel(
+                    requirement,
+                    uploadStatus === "UPLOADED",
+                  ),
+                )}
+              </span>
+            </span>
+          </span>
+          <span className="flex shrink-0 items-center gap-3">
+            <CloudUpload
+              className="h-4 w-4 text-slate-500"
+              aria-hidden="true"
+            />
+            <span
+              className={`text-xs ${
+                uploadStatus === "UPLOADED"
+                  ? "font-medium text-emerald-700"
+                  : "text-slate-500"
+              }`}
+            >
+              {rowStatus}
+            </span>
+            <ChevronDown
+              className={`h-4 w-4 text-slate-500 transition-transform ${
+                isExpanded ? "rotate-180" : ""
+              }`}
+              aria-hidden="true"
+            />
+          </span>
+        </button>
+        {isExpanded && (
+          <div
+            id={`document-upload-${requirement._id}`}
+            className="space-y-3 border-t border-slate-100 p-4"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0">
+                {description && (
+                  <p className="mt-1 text-sm text-slate-600">{description}</p>
+                )}
+                <p className="mt-1 text-xs text-slate-500">
+                  {formats.join(", ").toUpperCase()} · {t("maximum")}{" "}
+                  {humanSize(maxFileSize)}
+                  {bankStatement &&
+                    ` · Up to ${maxBankStatementFiles} file${
+                      maxBankStatementFiles === 1 ? "" : "s"
+                    }`}
+                </p>
+                {bankStatement &&
+                  requirement.documentConfiguration?.minimumBalanceUsd !=
+                    null && (
+                    <p className="mt-1 text-xs font-medium text-blue-800">
+                      Minimum balance: USD{" "}
+                      {Number(
+                        requirement.documentConfiguration.minimumBalanceUsd,
+                      ).toLocaleString("en-US")}
+                    </p>
+                  )}
+                {requirement.documentType === "FIXED_DEPOSIT" &&
+                  requirement.documentConfiguration
+                    ?.minimumDepositAmountUsd != null && (
+                    <p className="mt-1 text-xs font-medium text-blue-800">
+                      Minimum deposit amount: USD{" "}
+                      {Number(
+                        requirement.documentConfiguration
+                          .minimumDepositAmountUsd,
+                      ).toLocaleString("en-US")}
+                    </p>
+                  )}
+              </div>
+              <input
+                ref={(element) => {
+                  fileInputRefs.current[requirement._id] = element;
+                }}
+                type="file"
+                className="hidden"
+                accept={formats.map((format) => `.${format}`).join(",")}
+                multiple={bankStatement}
+                disabled={submitting || creatingDraft || !isAvailable}
+                aria-label={`${t("uploadDocument")}: ${requirement.name}`}
+                onChange={(event) => {
+                  const selectedFiles = Array.from(event.target.files || []);
+                  const replaceDocumentId =
+                    replacementTargets.current[requirement._id] || "";
+                  replacementTargets.current[requirement._id] = "";
+                  event.target.value = "";
+                  (replaceDocumentId
+                    ? selectedFiles.slice(0, 1)
+                    : selectedFiles
+                  ).forEach((file) =>
+                    selectFile(requirement, file, replaceDocumentId),
+                  );
+                }}
+              />
+              <label className="inline-flex cursor-pointer items-center gap-2 text-sm text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={isAvailable}
+                  disabled={
+                    submitting ||
+                    creatingDraft ||
+                    uploadedDocuments.length > 0 ||
+                    pendingFiles.length > 0
+                  }
+                  className="h-4 w-4 rounded border-slate-300 accent-blue-600"
+                  onChange={(event) => {
+                    const available = event.target.checked;
+                    setDocumentAvailable((current) => ({
+                      ...current,
+                      [requirement._id]: available,
+                    }));
+                    if (!available) {
+                      setFiles((current) => {
+                        const next = { ...current };
+                        delete next[requirement._id];
+                        return next;
+                      });
+                    }
+                  }}
+                />
+                {t("iHaveThisDocument")}
+              </label>
+            </div>
+
+            <div
+              aria-disabled={!isAvailable || submitting}
+              onDragOver={(event) => event.preventDefault()}
+              onDrop={(event) => {
+                event.preventDefault();
+                if (!isAvailable || submitting || creatingDraft || isUploading) {
+                  return;
+                }
+                const droppedFiles = Array.from(
+                  event.dataTransfer.files || [],
+                );
+                const replaceDocumentId =
+                  !bankStatement && uploadedDocuments.length
+                    ? uploadedDocuments[uploadedDocuments.length - 1]._id
+                    : "";
+                (bankStatement ? droppedFiles : droppedFiles.slice(0, 1)).forEach(
+                  (file) =>
+                    selectFile(requirement, file, replaceDocumentId),
+                );
+              }}
+              className={`rounded-lg border border-dashed border-slate-300 p-4 pr-6 ${
+                !isAvailable || submitting ? "opacity-60" : ""
+              }`}
+            >
+              <div className="flex flex-col justify-between gap-4 pr-1 sm:flex-row sm:items-center">
+                <div className="min-w-0 flex-1">
+                  <p className="mb-3 text-left text-sm text-slate-600">
+                    Drag and drop files here, or choose a file.
+                  </p>
+                  <div className="flex flex-wrap items-center justify-start gap-2">
+                    <button
+                      type="button"
+                      disabled={
+                        submitting ||
+                        creatingDraft ||
+                        !isAvailable ||
+                        isUploading ||
+                        (bankStatement && bankFileLimitReached)
+                      }
+                      onClick={() =>
+                        openFilePicker(
+                          requirement,
+                          !bankStatement && uploadedDocuments.length
+                            ? uploadedDocuments[uploadedDocuments.length - 1]
+                                ._id
+                            : "",
+                        )
+                      }
+                      className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-semibold text-blue-800 hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {bankStatement && uploadedDocuments.length ? (
+                        <Plus className="h-4 w-4" aria-hidden="true" />
+                      ) : (
+                        <CloudUpload
+                          className="h-4 w-4"
+                          aria-hidden="true"
+                        />
+                      )}
+                      {bankStatement && uploadedDocuments.length
+                        ? "Add file"
+                        : fileState.file || uploadedDocuments.length
+                          ? t("replace")
+                          : "Choose File"}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="ml-auto flex w-full flex-wrap justify-end gap-3 sm:w-auto sm:max-w-[70%]">
+                  {uploadPreviewItems.map((item) => {
+                    const sourceFile = item.file || item.document;
+                    const details = getSelectedFilePreviewDetails(
+                      sourceFile,
+                      item.replaceDocumentId,
+                    );
+                    const statusKey =
+                      item.status === "READY_TO_UPLOAD"
+                        ? "selected"
+                        : UPLOAD_STATUS_TRANSLATION_KEYS[item.status];
+                    const uploaded = item.status === "UPLOADED";
+
+                    return (
+                      <div
+                        key={item.key}
+                        className={`flex w-full min-w-0 items-center gap-2 rounded-lg border p-2 text-left sm:w-auto ${
+                          uploaded
+                            ? "border-emerald-200 bg-white"
+                            : "max-w-[300px] border-slate-200 bg-white"
+                        }`}
+                      >
+                        <div
+                          className={`h-[128px] w-[108px] shrink-0 overflow-hidden rounded border bg-slate-50 ${
+                            uploaded
+                              ? "border-emerald-100"
+                              : "border-slate-200"
+                          }`}
+                        >
+                          <InlineDocumentPreview
+                            document={item.document || item.file}
+                            file={item.file}
+                            api={api}
+                            compact
+                            onClick={() =>
+                              openDocumentPreview(
+                                item.document || item.file,
+                                item.file,
+                              )
+                            }
+                            clickLabel={`${t("previewDocument")}: ${details.fileName}`}
+                          />
+                        </div>
+                        <div className="min-w-0 text-xs">
+                          {details.isReplacement && (
+                            <p className="mb-1 font-semibold text-amber-800">
+                              {t("replacementSelected")}
+                            </p>
+                          )}
+                          <p
+                            className="truncate font-medium text-slate-800"
+                            title={details.fileName}
+                          >
+                            {details.fileName}
+                          </p>
+                          <p className="text-slate-500">
+                            {details.fileSizeLabel} · {details.fileType}
+                          </p>
+                          <p
+                            role={
+                              item.status === "UPLOAD_FAILED"
+                                ? "alert"
+                                : item.status === "UPLOADING"
+                                  ? "status"
+                                  : undefined
+                            }
+                            className={`mt-1 font-medium ${
+                              item.status === "UPLOAD_FAILED"
+                                ? "text-red-700"
+                                : item.status === "UPLOADING"
+                                  ? "text-blue-700"
+                                  : uploaded
+                                    ? "text-emerald-700"
+                                    : "text-slate-600"
+                            }`}
+                          >
+                            {t("uploadStatus")}: {t(statusKey)}
+                          </p>
+                          {item.status === "UPLOAD_FAILED" &&
+                            fileState.error && (
+                              <p className="mt-1 text-red-700">
+                                {fileState.error}
+                              </p>
+                            )}
+                          {item.status === "UPLOAD_FAILED" && (
+                            <button
+                              type="button"
+                              disabled={submitting || creatingDraft}
+                              onClick={() =>
+                                void uploadRequirementFile(
+                                  requirement,
+                                  item.pending,
+                                )
+                              }
+                              className="mt-1 font-semibold text-blue-700 underline disabled:opacity-50"
+                            >
+                              {t("retry")}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+        <div className="space-y-2">
+          {uploadedDocuments.map((document) => (
+              <div
+                key={document._id}
+                className="flex flex-wrap items-center justify-end gap-3"
+              >
+                <button
+                  type="button"
+                  disabled={submitting || creatingDraft || isUploading}
+                  onClick={() =>
+                    removeUploadedDocument(requirement, document)
+                  }
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-red-700 hover:text-red-900 disabled:opacity-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Remove
+                </button>
+              </div>
+            ))}
+          {!uploadedDocuments.length && !pendingFiles.length && (
+            <p className="rounded-lg border border-dashed border-slate-300 px-3 py-2 text-sm text-slate-500">
+              No files uploaded yet.
+            </p>
+          )}
+          {pendingFiles.map((pending) => (
+            <div
+              key={pending.id || `${requirement._id}-${pending.file.name}-${pending.file.lastModified}`}
+              className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-blue-50 px-3 py-2 text-sm"
+            >
+              <span className="min-w-0 break-all text-slate-700">
+                {pending.file.name} · {humanSize(pending.file.size)} ·{" "}
+                {t(
+                  UPLOAD_STATUS_TRANSLATION_KEYS[
+                    getRequirementUploadStatus({
+                      uploadStatus: pending.uploadStatus,
+                      file: pending.file,
+                    })
+                  ],
+                )}
+              </span>
+              <button
+                type="button"
+                disabled={
+                  submitting || pending.uploadStatus === "UPLOADING"
+                }
+                onClick={() => removePendingFile(requirement, pending.file)}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-red-700 disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                Remove
+              </button>
+            </div>
+          ))}
+        </div>
+        {(fileState.error || validationMessage) && (
+          <p role="alert" className="text-sm text-red-700">
+            {fileState.error || validationMessage}
+          </p>
+        )}
+          </div>
+        )}
+      </article>
+    );
+  };
+
+  const reviewSections = getApplicationReviewSections({
+    documentGroups,
+    fileStates: files,
+    employmentTypes: selectedEmploymentTypes,
+    additionalDocuments,
+  }).map((section) => ({
+    ...section,
+    items: section.items?.map((item) => ({
+      ...item,
+      documentName: item.documentName || item.requirement.name,
+    })),
+    subcategories: section.subcategories?.map((subcategory) => ({
+      ...subcategory,
+      items: subcategory.items.map((item) => ({
+        ...item,
+        documentName: item.documentName || item.requirement.name,
+      })),
+    })),
+  }));
+  const applicantInformationGroups = visibleApplicantFields.reduce(
+    (groups, field) => {
+    const fieldContext = `${field.category || ""} ${field.section || ""} ${field.key} ${field.label}`;
+    if (/family|spouse|child|dependent|relative/i.test(fieldContext)) {
+      groups.family.push(field);
+    } else if (/employment|employer|occupation|company|business/i.test(fieldContext)) {
+      groups.employment.push(field);
+    } else {
+      groups.personal.push(field);
+    }
+    return groups;
+    },
+    { personal: [], employment: [], family: [] },
+  );
+  const getApplicantFieldValue = (field) =>
+    customApplicantData[field.key] || "—";
+  const reviewDocumentItems = reviewSections.flatMap((section) =>
+    section.key === "employment"
+      ? section.subcategories.flatMap((subcategory) => subcategory.items)
+      : section.items,
+  );
+  const reviewSummary = getApplicationReviewSummary(reviewDocumentItems);
+  const visibleReviewSections =
+    getUploadedDocumentReviewSections(reviewSections);
+  const renderReviewDocument = (item) => {
+    if (!item.document) {
+      const missing = item.status === "MISSING";
+      return (
+        <article
+          key={item.key}
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3"
+        >
+          <span className="font-medium text-slate-800">
+            {item.documentName}
+          </span>
+          <span
+            className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
+              missing
+                ? "bg-red-100 text-red-800"
+                : "bg-slate-200 text-slate-700"
+            }`}
+          >
+            {missing ? t("missingDocument") : t("optional")}
+          </span>
+        </article>
+      );
+    }
+
+    const document = item.document;
+    const details = getSelectedFilePreviewDetails(document);
+    return (
+      <article
+        key={item.key}
+        className="flex flex-col gap-4 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center"
+      >
+        <div className="h-[200px] w-[150px] shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-white">
+          <InlineDocumentPreview
+            document={document}
+            api={api}
+            compact
+            onClick={() => openDocumentPreview(document, undefined)}
+            clickLabel={`${t("previewDocument")}: ${details?.fileName || item.documentName}`}
+          />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h6 className="text-base font-semibold text-slate-900">
+              {item.documentName}
+            </h6>
+            <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-800">
+              {t("uploaded")}
+            </span>
+          </div>
+          <p className="mt-1 break-all text-sm text-slate-600">
+            {t("fileNameLabel")}: {details?.fileName || t("uploadedDocuments")}
+          </p>
+          <p className="mt-1 text-sm text-slate-600">
+            {t("fileSizeLabel")}:{" "}
+            {details
+              ? details.fileSizeLabel
+              : Number.isFinite(Number(document.size))
+                ? humanSize(Number(document.size))
+                : "—"}
+          </p>
+        </div>
+      </article>
+    );
   };
 
   const steps = [
-    { key: "personal", label: "Personal Info", completion: personalCompletion },
-    { key: "visa", label: "Visa & Travel", completion: visaCompletion },
-    { key: "documents", label: "Documents", completion },
-    { key: "review", label: "Review & Submit", completion: 0 },
+    { key: "personal", labelKey: "personalInfo", completion: personalCompletion },
+    { key: "visa", labelKey: "visaAndTravel", completion: visaCompletion },
+    { key: "documents", labelKey: "documents", completion },
+    { key: "review", labelKey: "reviewAndSubmit", completion: 0 },
   ];
+  const hasFailedUploads =
+    Object.values(files).some((item) =>
+      item.pendingFiles?.some(
+        (pending) => pending.uploadStatus === "UPLOAD_FAILED",
+      ),
+    ) ||
+    additionalDocuments.some(
+      (item) => item.file && item.uploadStatus === "UPLOAD_FAILED",
+    );
 
   return (
     <form
       noValidate
-      onSubmit={submitApplication}
-      className="application-creator overflow-hidden rounded-xl border border-slate-200 bg-white"
+      onSubmit={(event) => event.preventDefault()}
+      className="application-creator overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"
     >
       <header className="application-form-heading"><h2>{t("newApplication")}</h2></header>
 
-      <div className="px-4 pt-5 sm:px-8 sm:pt-7">
+      <div className="px-4 pt-5 sm:px-8 sm:pt-6">
         <nav
           aria-label="Application steps"
-          className="grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-0"
+          className="mx-auto grid max-w-6xl grid-cols-2 gap-2 rounded-xl bg-slate-50 p-2 sm:grid-cols-4 sm:gap-1"
         >
           {steps.map((step, index) => {
             const isActive = activeStep === index;
-            const isComplete = activeStep > index || Boolean(application);
+            const isComplete =
+              index === 2
+                ? reviewSummary.canSubmit
+                : activeStep > index;
             return (
               <button
                 key={step.key}
                 type="button"
                 aria-current={isActive ? "step" : undefined}
+                disabled={creatingDraft || submitting || activeUploadCount > 0}
                 onClick={() => goToStep(index)}
-                className="group relative flex min-h-14 items-center gap-2 rounded-xl px-2 py-2 text-left sm:rounded-none sm:px-3"
+                className={`group relative flex min-h-14 items-center gap-2 rounded-lg px-2 py-2 text-left transition sm:px-3 ${
+                  isActive ? "bg-white shadow-sm ring-1 ring-slate-200" : "hover:bg-white/70"
+                }`}
               >
                 {index > 0 && (
                   <span className="absolute -left-1 top-1/2 hidden h-px w-3 bg-slate-200 sm:block" />
@@ -967,7 +2503,7 @@ export default function ApplicationCreator({
                     isActive ? "text-blue-800" : "text-slate-500"
                   }`}
                 >
-                  {step.label} {index < 3 && `(${step.completion}%)`}
+                  {t(step.labelKey)} {index < 3 && `(${step.completion}%)`}
                 </span>
                 {index < steps.length - 1 && (
                   <span className="ml-auto hidden text-xl text-slate-300 sm:block">
@@ -980,13 +2516,13 @@ export default function ApplicationCreator({
         </nav>
       </div>
 
-      <div className="grid gap-5 px-4 pb-5 pt-4 sm:px-8 sm:pb-8 lg:grid-cols-[minmax(0,1fr)_280px]">
-        <div className="min-w-0">
+      <div className="px-4 pb-5 pt-5 sm:px-8 sm:pb-8">
+        <div className="mx-auto max-w-6xl min-w-0">
           {activeStep === 0 && (
       <section className="space-y-5 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-        <div className="application-section-heading">
-          
-          <h3 className="font-bold">1. {t("applicantInformation")}</h3>
+        <div className="application-section-heading border-b border-slate-100 pb-4">
+          <p className="text-xs font-semibold uppercase tracking-wide text-blue-600">Step 1</p>
+          <h3 className="mt-1 font-bold"> {t("applicantInformation")}</h3>
         </div>
         <div className="space-y-5 p-4 sm:p-5">
         
@@ -1007,18 +2543,6 @@ export default function ApplicationCreator({
             ))}
           </select>
         </label>
-        <div className="flex flex-wrap items-start gap-4 rounded-lg border border-slate-200 p-4">
-          {photoPreview && <img src={photoPreview} alt="Applicant photo preview" className="h-28 w-24 rounded-lg object-cover" />}
-          <label className="block min-w-0 text-sm font-medium text-slate-700">Applicant photo (optional)
-            <input type="file" accept="image/jpeg,image/png,image/webp" disabled={submitting || Boolean(application)} className="mt-2 block w-full text-sm" onChange={event => {
-              const file=event.target.files?.[0]; event.target.value=""; if(!file)return;
-              if(!["image/jpeg","image/png","image/webp"].includes(file.type) || file.size>5*1024*1024){setError("Choose a JPG, PNG or WebP photo up to 5 MB.");return;}
-              setError(""); setPhotoFile(file);
-            }}/>
-            <span className="mt-2 block text-xs text-slate-500">JPG, PNG or WebP · Up to 5 MB.</span>
-            {photoFile && <span className="mt-1 block text-xs">Selected: {photoFile.name}</span>}
-          </label>
-        </div>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {[
             ["fullName", "fullNameTitle", "text"],
@@ -1036,7 +2560,6 @@ export default function ApplicationCreator({
                 max={type === "date" ? MAX_DATE : undefined}
                 className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-4 focus:ring-blue-100 disabled:bg-slate-50"
                 value={applicant[field]}
-                disabled={Boolean(application)}
                 onChange={(event) =>
                   setApplicant((current) => ({
                     ...current,
@@ -1052,7 +2575,6 @@ export default function ApplicationCreator({
               autoComplete="street-address"
               className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-slate-900 outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100 disabled:bg-slate-50"
               value={applicant.address}
-              disabled={Boolean(application)}
               onChange={(event) =>
                 setApplicant((current) => ({
                   ...current,
@@ -1081,7 +2603,7 @@ export default function ApplicationCreator({
               aria-label={t("selectVisaCode")}
               className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-3 py-3 text-slate-900 shadow-sm outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
               value={visaTypeId}
-              disabled={Boolean(application)}
+              disabled={Boolean(application) || submitting}
               onChange={(event) => selectVisaType(event.target.value)}
             >
               <option value="">{t("selectVisaCode")}</option>
@@ -1097,6 +2619,93 @@ export default function ApplicationCreator({
               </p>
             )}
           </div>
+          {visaTypeId && visibleApplicantFields.length > 0 && (
+            <section className="rounded-xl border border-blue-100 bg-blue-50/50 p-4">
+              <h4 className="mb-3 font-semibold text-slate-800">
+                Additional applicant information
+              </h4>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {visibleApplicantFields.map((field) => {
+                  const validation = field.validation || {};
+                  const value = customApplicantData[field.key] ?? "";
+                  return (
+                    <label
+                      key={field.key}
+                      className="text-sm font-medium text-slate-700"
+                    >
+                      {field.label}
+                      {field.required ? " *" : ""}
+                      {field.inputType === "textarea" ? (
+                        <textarea
+                          aria-label={field.label}
+                          required={field.required}
+                          minLength={validation.minLength ?? undefined}
+                          maxLength={validation.maxLength ?? undefined}
+                          className="mt-1.5 w-full rounded-xl border border-slate-300 px-3 py-2.5"
+                          value={value}
+                          onChange={(event) =>
+                            updateCustomApplicantField(
+                              field,
+                              event.target.value,
+                            )
+                          }
+                        />
+                      ) : field.inputType === "select" ? (
+                        <select
+                          aria-label={field.label}
+                          required={field.required}
+                          className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5"
+                          value={value}
+                          onChange={(event) =>
+                            updateCustomApplicantField(
+                              field,
+                              event.target.value,
+                            )
+                          }
+                        >
+                          <option value="">Select an option</option>
+                          {(field.options || []).map((option) => (
+                            <option key={option} value={option}>
+                              {option}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          type={field.inputType}
+                          aria-label={field.label}
+                          required={field.required}
+                          minLength={validation.minLength ?? undefined}
+                          maxLength={validation.maxLength ?? undefined}
+                          min={
+                            field.inputType === "number"
+                              ? validation.min ?? undefined
+                              : undefined
+                          }
+                          max={
+                            field.inputType === "number"
+                              ? validation.max ?? undefined
+                              : undefined
+                          }
+                          step={
+                            field.inputType === "number" ? "any" : undefined
+                          }
+                          className="mt-1.5 w-full rounded-xl border border-slate-300 px-3 py-2.5"
+                          value={value}
+                          onChange={(event) =>
+                            updateCustomApplicantField(
+                              field,
+                              event.target.value,
+                            )
+                          }
+                        />
+                      )}
+                    </label>
+                  );
+                })}
+              </div>
+            </section>
+          )}
           {visaTypeId && (
             <section className="grid gap-4 sm:grid-cols-2">
               <label className="text-sm font-medium text-slate-700">
@@ -1110,7 +2719,6 @@ export default function ApplicationCreator({
                     placeholder={
                       i18n.language === "kh" ? "ថ្ងៃ/ខែ/ឆ្នាំ" : "DD/MM/YYYY"
                     }
-                    disabled={Boolean(application)}
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-3 pr-12 text-slate-900 outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100 disabled:bg-slate-50"
                     value={formatDateDigits(
                       normalizeDateDigits(travelStartDateDraft),
@@ -1144,18 +2752,23 @@ export default function ApplicationCreator({
                       }
                     }}
                   />
-                  <CalendarDays
-                    aria-hidden="true"
-                    size={18}
-                    className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-500"
-                  />
+                  <button
+                    type="button"
+                    aria-label={t("travelStartDate")}
+                    onClick={() =>
+                      openDatePicker(travelStartDateInputRef.current)
+                    }
+                    className="absolute right-1 top-1/2 z-20 inline-flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-teal-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <CalendarDays aria-hidden="true" size={18} />
+                  </button>
                   <input
+                    ref={travelStartDateInputRef}
                     type="date"
                     aria-hidden="true"
                     tabIndex={-1}
-                    disabled={Boolean(application)}
                     lang={i18n.language === "kh" ? "km-KH-u-nu-khmr" : undefined}
-                    className="absolute inset-y-0 right-0 z-10 w-12 cursor-pointer opacity-0 disabled:cursor-not-allowed"
+                    className="pointer-events-none absolute right-2 top-1/2 h-5 w-5 -translate-y-1/2 opacity-0"
                     value={travelStartDate}
                     onChange={(event) => {
                       const value = event.target.value;
@@ -1185,7 +2798,6 @@ export default function ApplicationCreator({
                     placeholder={
                       i18n.language === "kh" ? "ថ្ងៃ/ខែ/ឆ្នាំ" : "DD/MM/YYYY"
                     }
-                    disabled={Boolean(application)}
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-3 pr-12 text-slate-900 outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100 disabled:bg-slate-50"
                     value={formatDateDigits(
                       normalizeDateDigits(returnDateDraft),
@@ -1219,19 +2831,22 @@ export default function ApplicationCreator({
                       }
                     }}
                   />
-                  <CalendarDays
-                    aria-hidden="true"
-                    size={18}
-                    className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-500"
-                  />
+                  <button
+                    type="button"
+                    aria-label={t("returnDate")}
+                    onClick={() => openDatePicker(returnDateInputRef.current)}
+                    className="absolute right-1 top-1/2 z-20 inline-flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-teal-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <CalendarDays aria-hidden="true" size={18} />
+                  </button>
                   <input
+                    ref={returnDateInputRef}
                     type="date"
                     aria-hidden="true"
                     tabIndex={-1}
                     min={travelStartDate || undefined}
-                    disabled={Boolean(application)}
                     lang={i18n.language === "kh" ? "km-KH-u-nu-khmr" : undefined}
-                    className="absolute inset-y-0 right-0 z-10 w-12 cursor-pointer opacity-0 disabled:cursor-not-allowed"
+                    className="pointer-events-none absolute right-2 top-1/2 h-5 w-5 -translate-y-1/2 opacity-0"
                     value={returnDate}
                     onChange={(event) => {
                       const value = event.target.value;
@@ -1250,6 +2865,15 @@ export default function ApplicationCreator({
                   {dateFormatHint}
                 </span>
               </label>
+              <label className="text-sm font-medium text-slate-700 sm:col-span-2">
+                {t("travelPurpose")}
+                <textarea
+                  maxLength={500}
+                  className="mt-1.5 min-h-24 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-slate-900 outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
+                  value={travelPurpose}
+                  onChange={(event) => setTravelPurpose(event.target.value)}
+                />
+              </label>
               {dateInputError && (
                 <p
                   role="alert"
@@ -1265,343 +2889,455 @@ export default function ApplicationCreator({
           )}
 
           {activeStep === 2 && (
-        <section className="space-y-4 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-          <div className="application-section-heading flex flex-wrap items-center justify-between gap-3">
-            <h3 className="font-bold text-teal-950">3. {t("visaDocumentChecklist")}</h3>
-            <span className="text-sm font-semibold text-blue-700">
-              {documentCountLabel}
-              {Number.isFinite(verifiedPointsPercentage) &&
-                ` · ${verifiedPointsPercentage}%`}
-            </span>
-          </div>
-          <div className="space-y-4 p-4 sm:p-5">
-          <div className="flex flex-wrap items-end justify-between gap-2">
-            <div className="text-sm text-slate-500">
-              {selectedVisaType && (
-                <p>{selectedVisaType.visaTypeCode} · {selectedVisaType.destination}</p>
-              )}
-            </div>
-          </div>
-          <div
-            className="h-2 overflow-hidden rounded-full bg-slate-100"
-            role="progressbar"
-            aria-valuenow={completion}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-label={t("requiredDocumentCompletion")}
-          >
-            <div
-              className="h-full bg-blue-600 transition-all"
-              style={{ width: `${completion}%` }}
-            />
-          </div>
-          {requirementsLoading && (
-            <p className="text-sm text-slate-500">{t("loadingRequirements")}</p>
-          )}
-          {requirementsError && (
-            <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-700">
-              {requirementsError}
-            </p>
-          )}
-          {!requirementsLoading &&
-            !requirementsError &&
-            requirements.length === 0 && (
-              <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800">
-                {t("noVisaRequirements")}
-              </p>
-            )}
-          <div className="divide-y divide-slate-200 overflow-hidden rounded-xl border border-slate-200 bg-white">
-            {requirements.map((requirement) => {
-              const fileState = files[requirement._id] || {};
-              const formats = requirement.acceptedFormats || [
-                "pdf",
-                "jpg",
-                "jpeg",
-                "png",
-              ];
-              const maxFileSize = getRequirementMaxFileSize(
-                requirement,
-                MAX_FILE_SIZE,
-              );
-              const isUploaded = fileState.status === "Uploaded";
-              const isUploading = fileState.status === "Uploading";
-              const isReady = hasRequirementFile(requirement);
-              const isAvailable = Boolean(documentAvailable[requirement._id]) || isReady;
-              const isPhotoRequirement = /photo|photograph/i.test(
-                `${requirement.code || ""} ${requirement.name || ""}`,
-              );
-              const isOcrFailed = !isPhotoRequirement && ["OCR_FAILED", "OCR_PARTIAL"].includes(
-                fileState.ocrStatus,
-              );
-              const isOcrProcessing = ["OCR_PENDING", "OCR_PROCESSING"].includes(
-                fileState.ocrStatus,
-              );
-              const statusLabel = isPhotoRequirement && isUploaded
-                ? t("photoOcrNotRequired")
-                : isOcrFailed
-                ? t("documentReadingFailed")
-                : isOcrProcessing
-                  ? t("readingDocument")
-                  : fileState.ocrStatus === "OCR_COMPLETED"
-                    ? t("ocrCompletedReady")
-                    : isUploaded
-                      ? t("uploaded")
-                      : isUploading
-                  ? t("uploading")
-                  : fileState.status === "Upload failed"
-                    ? t("uploadFailedStatus")
-                    : isReady
-                      ? t("readyToUpload")
-                      : t("notUploaded");
-              return (
-                <article
-                  key={requirement._id}
-                  className="grid gap-4 p-4 transition hover:bg-slate-50/80 sm:grid-cols-[minmax(0,1fr)_210px_130px] sm:items-center"
-                >
-                  <div className="flex min-w-0 items-start gap-3">
-                    <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${
-                      isUploaded ? "bg-emerald-50 text-emerald-700" : "bg-blue-50 text-blue-700"
-                    }`}>
-                      <FileText className="h-5 w-5" aria-hidden="true" />
+            <section className="space-y-4 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+              <div className="application-section-heading flex flex-wrap items-center justify-between gap-3">
+                <h3 className="font-bold text-teal-950">
+                  3. {t("visaDocumentChecklist")}
+                </h3>
+                <span className="text-sm font-semibold text-blue-700">
+                  {documentCountLabel}
+                </span>
+              </div>
+              <div className="space-y-5 p-4 sm:p-5">
+                {selectedVisaType && (
+                  <p className="text-sm text-slate-500">
+                    {selectedVisaType.visaTypeCode} ·{" "}
+                    {selectedVisaType.destination}
+                  </p>
+                )}
+                <div className="space-y-2">
+                  <div className="flex flex-wrap justify-between gap-2 text-sm">
+                    <span className="font-semibold text-slate-800">
+                      Overall document progress
                     </span>
-                    <div className="min-w-0">
-                      <h4 className="font-semibold text-slate-900">
-                        {requirement.name}
-                        <span
-                          className={`ml-2 rounded-full px-2 py-0.5 text-xs ${requirement.required ? "bg-red-50 text-red-700" : "bg-slate-100 text-slate-700"}`}
-                        >
-                          {requirement.required
-                            ? t("required")
-                            : requirement.conditional
-                              ? t("conditionalRequirement")
-                              : t("optional")}
-                        </span>
-                      </h4>
-                      <p className="mt-1 text-xs text-slate-600">
-                        {requirement.description &&
-                          (typeof requirement.description === "string"
-                            ? requirement.description
-                            : requirement.description[i18n.language] || requirement.description.en)}
-                      </p>
-                      <p className="mt-1 text-xs text-slate-400">
-                        {formats.join(", ").toUpperCase()} · {t("maximum")} {humanSize(maxFileSize)}
-                      </p>
-                      <label className="mt-3 inline-flex cursor-pointer items-center gap-2 text-sm font-medium text-slate-700">
-                        <input
-                          type="checkbox"
-                          checked={isAvailable}
-                          disabled={Boolean(application) || isUploaded}
-                          className="h-4 w-4 rounded border-slate-300 accent-blue-600 focus:ring-blue-500 disabled:cursor-not-allowed"
-                          onChange={(event) => {
-                            const available = event.target.checked;
-                            setDocumentAvailable((current) => ({
-                              ...current,
-                              [requirement._id]: available,
-                            }));
-                            if (!available) {
-                              setFiles((current) => {
-                                const next = { ...current };
-                                delete next[requirement._id];
-                                return next;
-                              });
-                            }
-                          }}
-                        />
-                        {t("iHaveThisDocument")}
-                      </label>
-                    </div>
-                  </div>
-                  {(isAvailable || isUploaded) && <label className={`relative flex min-h-12 cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed px-3 py-2 text-center text-sm font-semibold transition ${
-                    isUploaded
-                      ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                      : "border-blue-300 bg-blue-50/70 text-blue-700 hover:border-blue-500 hover:bg-blue-50"
-                  } ${submitting || isUploaded || !isAvailable ? "cursor-not-allowed opacity-60" : ""}`}>
-                    {!isUploaded && (
-                      <>
-                        <CloudUpload className="h-5 w-5 shrink-0" aria-hidden="true" />
-                        <span>{fileState.file ? t("replace") : t("uploadDocument")}</span>
-                        <input
-                          type="file"
-                          aria-label={`${t("uploadDocument")}: ${requirement.name}`}
-                          accept={formats.map((format) => `.${format}`).join(",")}
-                        disabled={submitting || !isAvailable}
-                          className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
-                          onChange={(event) => {
-                            const file = event.target.files?.[0];
-                            event.target.value = "";
-                            if (file) selectFile(requirement, file);
-                          }}
-                        />
-                      </>
-                    )}
-                    {isUploaded && <CheckCircle2 className="h-5 w-5" aria-hidden="true" />}
-                    {isUploaded && <span>{t("uploaded")}</span>}
-                  </label>}
-                  <div className="flex min-w-0 items-center gap-2 text-sm sm:justify-end">
-                    {isUploaded ? (
-                      <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
-                    ) : isReady ? (
-                      <CheckCircle2 className="h-4 w-4 shrink-0 text-blue-600" aria-hidden="true" />
-                    ) : fileState.status === "Upload failed" ? (
-                      <AlertCircle className="h-4 w-4 shrink-0 text-red-600" aria-hidden="true" />
-                    ) : (
-                      <AlertCircle className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
-                    )}
-                    <span className={`truncate ${
-                      isUploaded
-                        ? "text-emerald-700"
-                        : isReady
-                          ? "text-blue-700"
-                          : fileState.status === "Upload failed"
-                            ? "text-red-700"
-                            : "text-slate-500"
-                    }`}>
-                      <span className="block">{statusLabel}</span>
-                      {(fileState.fileName || fileState.file?.name) && (
-                        <span className="block max-w-full truncate text-xs font-normal text-slate-500">
-                          {fileState.fileName || fileState.file.name}
-                        </span>
-                      )}
-                      {fileState.totalPages > 0 && (
-                        <span className="mt-1 block text-xs font-normal text-slate-600">
-                          {t("ocrPagesProgress", {
-                            processed: fileState.pagesProcessed || 0,
-                            total: fileState.totalPages,
-                          })}
-                          {" · "}
-                          {t("ocrProgressPercent", {
-                            percent: fileState.progressPercent || 0,
-                          })}
-                        </span>
-                      )}
+                    <span className="text-slate-600">
+                      {requiredProgress.completed}/{requiredProgress.total}{" "}
+                      required documents · {completion}%
                     </span>
                   </div>
-                  {fileState.error && (
-                    <p role="alert" className="text-sm text-red-600 sm:col-span-3">
-                      {fileState.error}
+                  <div
+                    className="h-2 overflow-hidden rounded-full bg-slate-100"
+                    role="progressbar"
+                    aria-valuenow={completion}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-label={t("requiredDocumentCompletion")}
+                  >
+                    <div
+                      className="h-full bg-blue-600 transition-all"
+                      style={{ width: `${completion}%` }}
+                    />
+                  </div>
+                  <p className="text-sm text-slate-600">
+                    Required documents completed:{" "}
+                    {requiredProgress.completed}/{requiredProgress.total} ·
+                    {" "}Remaining: {requiredProgress.remaining}
+                  </p>
+                </div>
+
+                {requirementsLoading && (
+                  <p className="text-sm text-slate-500">
+                    {t("loadingRequirements")}
+                  </p>
+                )}
+                {requirementsError && (
+                  <p
+                    role="alert"
+                    className="rounded-xl bg-red-50 p-3 text-sm text-red-700"
+                  >
+                    {requirementsError}
+                  </p>
+                )}
+                {!requirementsLoading &&
+                  !requirementsError &&
+                  requirements.length === 0 && (
+                    <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800">
+                      {t("noVisaRequirements")}
                     </p>
                   )}
-                  {isOcrFailed && fileState.documentId && (
-                    <button
-                      type="button"
-                      disabled={fileState.retryingOcr}
-                      onClick={() => retryDocumentOcr(requirement._id)}
-                      className="text-left text-sm font-semibold text-blue-700 underline hover:text-blue-900 disabled:opacity-50 sm:col-span-3"
-                    >
-                      {fileState.retryingOcr
-                        ? t("readingDocument")
-                        : t("retryOcr")}
-                    </button>
-                  )}
-                </article>
-              );
-            })}
-          </div>
-          <div className="flex gap-3 rounded-xl border border-blue-100 bg-blue-50 p-4 text-sm text-blue-900">
-            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-blue-600" aria-hidden="true" />
-            <div>
-              <p className="font-semibold">{t("documentChecklist")}</p>
-              <p className="mt-1 text-blue-800">{t("documentAvailabilityNote")}</p>
-            </div>
-          </div>
-          </div>
-        </section>
-      )}
 
-      {visaTypeId && requirements.length > 0 && (
-        <section className="space-y-4 rounded-2xl border border-slate-200 bg-slate-50 p-4 sm:p-5">
-          <div className="flex items-center gap-2">
-            <span className="flex h-6 w-6 items-center justify-center rounded-full bg-blue-600 text-xs font-bold text-white">
-              3
-            </span>
-            <h3 className="font-semibold text-slate-900">
-              {t("documentUploadSummary")}
-            </h3>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-            {[
-              [t("totalRequired"), requiredRequirements.length],
-              [
-                application ? t("uploadedDocuments") : t("filesAttached"),
-                application ? uploadedCount : attachedCount,
-              ],
-              [t("missingRequired"), missingRequirements.length],
-              [
-                application
-                  ? t("optionalDocumentsUploaded")
-                  : t("optionalFilesAttached"),
-                optionalUploaded,
-              ],
-              ...(!verificationResult
-                ? [[t("completion"), `${completion}%`]]
-                : []),
-            ].map(([label, value]) => (
-              <div key={label} className="rounded-xl border border-slate-100 bg-white p-3.5 shadow-sm">
-                <p className="text-xs text-slate-500">{label}</p>
-                <p className="mt-1 text-lg font-semibold text-slate-900">
-                  {value}
-                </p>
-              </div>
-            ))}
-            </div>
-        </section>
-            )}
+                {!requirementsLoading && !requirementsError && visaTypeId && (
+                  <div className="divide-y divide-slate-200">
+                    {DOCUMENT_CATEGORY_SECTIONS.map((category) => {
+                      const categoryView = getDocumentCategoryView(
+                        documentGroups,
+                        category.key,
+                        selectedEmploymentTypes,
+                      );
+                      const isEmployment = category.key === "employment";
+                      const hasDocuments = isEmployment
+                        ? categoryView.subcategories.length > 0
+                        : categoryView.requirements.length > 0;
 
-          {activeStep === 3 && (
-            <section className="space-y-5 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-              <div>
-                <h3 className="text-xl font-bold text-slate-900">4. Review &amp; Submit</h3>
-                <p className="mt-1 text-sm text-slate-500">
-                  Check the application details and document checklist before submitting.
-                </p>
-              </div>
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div className="rounded-xl border border-blue-100 bg-blue-50/70 p-4">
-                  <h4 className="mb-2 font-semibold text-blue-900">{t("applicantInformation")}</h4>
-                  <dl className="space-y-1 text-sm text-slate-700">
-                    <div><dt className="inline font-medium">{t("fullNameTitle")}: </dt><dd className="inline">{applicant.fullName || "—"}</dd></div>
-                    <div><dt className="inline font-medium">{t("emailTitle")}: </dt><dd className="inline break-all">{applicant.email || "—"}</dd></div>
-                    <div><dt className="inline font-medium">{t("phoneTitle")}: </dt><dd className="inline">{applicant.phone || "—"}</dd></div>
-                    <div><dt className="inline font-medium">{t("nationalityTitle")}: </dt><dd className="inline">{applicant.nationality || "—"}</dd></div>
-                    <div><dt className="inline font-medium">{t("passportNumberTitle")}: </dt><dd className="inline">{applicant.passportNumber || "—"}</dd></div>
-                  </dl>
-                  <button type="button" onClick={() => goToStep(0)} className="mt-3 text-sm font-semibold text-blue-700 hover:text-blue-900">Edit applicant</button>
-                </div>
-                <div className="rounded-xl border border-emerald-100 bg-emerald-50/70 p-4">
-                  <h4 className="mb-2 font-semibold text-emerald-900">Visa &amp; Travel</h4>
-                  <dl className="space-y-1 text-sm text-slate-700">
-                    <div><dt className="inline font-medium">{t("visaType")}: </dt><dd className="inline">{selectedVisaType ? `${selectedVisaType.visaTypeCode} · ${selectedVisaType.name}` : "—"}</dd></div>
-                    <div><dt className="inline font-medium">{t("country")}: </dt><dd className="inline">{selectedVisaType?.destination || "—"}</dd></div>
-                    <div><dt className="inline font-medium">{t("travelStartDate")}: </dt><dd className="inline">{formatTravelDate(travelStartDate, i18n.language)}</dd></div>
-                    <div><dt className="inline font-medium">{t("returnDate")}: </dt><dd className="inline">{formatTravelDate(returnDate, i18n.language)}</dd></div>
-                  </dl>
-                  <button type="button" onClick={() => goToStep(1)} className="mt-3 text-sm font-semibold text-emerald-800 hover:text-emerald-950">Edit travel details</button>
-                </div>
-              </div>
-              <div className="rounded-xl border border-teal-100 bg-teal-50/70 p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h4 className="font-semibold text-teal-950">{t("visaDocumentChecklist")}</h4>
-                  <span className="text-sm font-semibold text-teal-900">{missingRequirements.length} {t("missingRequired")}</span>
-                </div>
-                <p className="mt-1 text-sm text-slate-600">
-                  {documentCountLabel}
-                </p>
-                {missingRequirements.length > 0 && (
-                  <ul className="mt-2 list-inside list-disc text-sm text-amber-800">
-                    {missingRequirements.map((requirement) => (
-                      <li key={requirement._id}>{requirement.name}</li>
-                    ))}
-                  </ul>
+                      return (
+                        <section
+                          key={category.key}
+                          className="space-y-3 py-4 first:pt-0 last:pb-0"
+                        >
+                          <h4 className="text-base font-semibold text-slate-900">
+                            {category.romanNumeral}. {category.title}
+                          </h4>
+                          {isEmployment ? (
+                            <div className="space-y-4">
+                              <fieldset className="space-y-2">
+                                <legend className="text-sm font-medium text-slate-700">
+                                  Employment type
+                                </legend>
+                                <div className="flex flex-wrap gap-x-5 gap-y-2">
+                                  {EMPLOYMENT_TYPES.map((type) => {
+                                    return (
+                                      <label
+                                        key={type.key}
+                                        className="inline-flex cursor-pointer items-center gap-2 text-sm text-slate-700"
+                                      >
+                                        <input
+                                          type="checkbox"
+                                          checked={selectedEmploymentTypes.includes(
+                                            type.key,
+                                          )}
+                                          onChange={(event) =>
+                                            handleEmploymentTypeChange(
+                                              type.key,
+                                              event.target.checked,
+                                            )
+                                          }
+                                          className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                                        />
+                                        {type.label}
+                                      </label>
+                                    );
+                                  })}
+                                </div>
+                                <p className="text-xs text-slate-500">
+                                  Select all employment types that apply.
+                                </p>
+                              </fieldset>
+                              {!selectedEmploymentTypes.length ? (
+                                <p className="text-sm text-slate-500">
+                                  Select an employment type to view applicable documents.
+                                </p>
+                              ) : hasDocuments ? (
+                                <div className="space-y-4">
+                                  {categoryView.subcategories.map(
+                                    (subcategory) => (
+                                      <section
+                                        key={subcategory.key}
+                                        className="space-y-2"
+                                      >
+                                        <h5 className="text-sm font-medium text-slate-700">
+                                          {subcategory.title}
+                                        </h5>
+                                        <div className="space-y-2">
+                                          {subcategory.requirements.map(
+                                            renderDocumentRequirement,
+                                          )}
+                                        </div>
+                                        {renderAdditionalDocuments(
+                                          subcategory.key,
+                                        )}
+                                      </section>
+                                    ),
+                                  )}
+                                </div>
+                              ) : (
+                                <p className="text-sm text-slate-500">
+                                  {t("noDocumentsForCategory")}
+                                </p>
+                              )}
+                            </div>
+                          ) : categoryView.requirements.length ? (
+                            <div className="space-y-2">
+                              {categoryView.requirements.map(
+                                renderDocumentRequirement,
+                              )}
+                            </div>
+                          ) : (
+                            <p className="text-sm text-slate-500">
+                              {t("noDocumentsForCategory")}
+                            </p>
+                          )}
+                        </section>
+                      );
+                    })}
+                  </div>
                 )}
-                <button type="button" onClick={() => goToStep(2)} className="mt-3 text-sm font-semibold text-teal-800 hover:text-teal-950">Review documents</button>
               </div>
-              <VerificationResultPanel
-                verifying={verifying}
-                verificationResult={verificationResult}
-                verificationExplanation={verificationExplanation}
-              />
             </section>
           )}
+
+          {activeStep === 3 && (
+            <section className="space-y-5 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+              <div className="grid px-4 py-5 sm:px-6">
+                <div className="grid gap-6 border-b border-slate-200 py-5 lg:grid-cols-2">
+                  <div className="lg:border-r lg:border-slate-200 lg:pr-6">
+                    <div className="mb-4 flex items-center justify-between gap-3">
+                      <h4 className="font-bold text-slate-900">{t("applicantInformation")}</h4>
+                      <button type="button" onClick={() => goToStep(0)} className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-blue-700 shadow-sm hover:border-blue-200 hover:bg-blue-50">{t("edit")}</button>
+                    </div>
+                    <dl className="grid gap-x-5 gap-y-3 text-sm sm:grid-cols-2">
+                      <div><dt className="text-xs font-medium text-slate-500">{t("fullNameTitle")}</dt><dd className="mt-0.5 font-semibold text-slate-800">{applicant.fullName || "—"}</dd></div>
+                      <div><dt className="text-xs font-medium text-slate-500">{t("emailTitle")}</dt><dd className="mt-0.5 break-all text-slate-800">{applicant.email || "—"}</dd></div>
+                      <div><dt className="text-xs font-medium text-slate-500">{t("phoneTitle")}</dt><dd className="mt-0.5 text-slate-800">{applicant.phone || "—"}</dd></div>
+                      <div><dt className="text-xs font-medium text-slate-500">{t("nationalityTitle")}</dt><dd className="mt-0.5 text-slate-800">{applicant.nationality || "—"}</dd></div>
+                      <div><dt className="text-xs font-medium text-slate-500">{t("passportNumberTitle")}</dt><dd className="mt-0.5 text-slate-800">{applicant.passportNumber || "—"}</dd></div>
+                      <div><dt className="text-xs font-medium text-slate-500">{t("dateOfBirthTitle")}</dt><dd className="mt-0.5 text-slate-800">{formatTravelDate(applicant.dateOfBirth, i18n.language)}</dd></div>
+                      <div><dt className="text-xs font-medium text-slate-500">{t("addressTitle")}</dt><dd className="mt-0.5 text-slate-800">{applicant.address || "—"}</dd></div>
+                      {applicantInformationGroups.personal.map((field) => (
+                        <div key={field.key}>
+                          <dt className="text-xs font-medium text-slate-500">{field.label}</dt>
+                          <dd className="mt-0.5 text-slate-800">
+                            {getApplicantFieldValue(field)}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </div>
+                  <div>
+                    <div className="mb-4 flex items-center justify-between gap-3">
+                      <h4 className="font-bold text-slate-900">{t("visaAndTravel")}</h4>
+                      <button type="button" onClick={() => goToStep(1)} className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-blue-700 shadow-sm hover:border-blue-200 hover:bg-blue-50">{t("edit")}</button>
+                    </div>
+                    <dl className="grid gap-x-5 gap-y-3 text-sm sm:grid-cols-2">
+                      <div><dt className="text-xs font-medium text-slate-500">{t("visaType")}</dt><dd className="mt-0.5 font-semibold text-slate-800">{selectedVisaType ? `${selectedVisaType.visaTypeCode} · ${selectedVisaType.name}` : "—"}</dd></div>
+                      <div><dt className="text-xs font-medium text-slate-500">{t("country")}</dt><dd className="mt-0.5 text-slate-800">{selectedVisaType?.destination || "—"}</dd></div>
+                      <div><dt className="text-xs font-medium text-slate-500">{t("visaCategory")}</dt><dd className="mt-0.5 text-slate-800">{selectedVisaType?.category || "—"}</dd></div>
+                      <div><dt className="text-xs font-medium text-slate-500">{t("travelPurpose")}</dt><dd className="mt-0.5 text-slate-800">{travelPurpose || "—"}</dd></div>
+                      <div><dt className="text-xs font-medium text-slate-500">{t("travelStartDate")}</dt><dd className="mt-0.5 text-slate-800">{formatTravelDate(travelStartDate, i18n.language)}</dd></div>
+                      <div><dt className="text-xs font-medium text-slate-500">{t("returnDate")}</dt><dd className="mt-0.5 text-slate-800">{formatTravelDate(returnDate, i18n.language)}</dd></div>
+                      {selectedVisaType?.entryType && <div><dt className="text-xs font-medium text-slate-500">{t("entryType")}</dt><dd className="mt-0.5 text-slate-800">{selectedVisaType.entryType}</dd></div>}
+                      {selectedVisaType?.allowedStayDays && <div><dt className="text-xs font-medium text-slate-500">{t("allowedStay")}</dt><dd className="mt-0.5 text-slate-800">{selectedVisaType.allowedStayDays}</dd></div>}
+                    </dl>
+                  </div>
+                </div>
+                <div className="pt-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h4 className="font-bold text-slate-900">
+                        {t("visaDocumentChecklist")}
+                      </h4>
+                      <p className="mt-1 text-sm text-slate-500">
+                        {documentCountLabel}
+                      </p>
+                    </div>
+                    <span
+                      className={`rounded-full px-3 py-1.5 text-xs font-bold ${
+                        reviewSummary.canSubmit
+                          ? "bg-emerald-100 text-emerald-800"
+                          : "bg-amber-100 text-amber-800"
+                      }`}
+                    >
+                      {reviewSummary.completedRequiredCount}/
+                      {reviewSummary.requiredCount}{" "}
+                      {t("requiredDocumentsReady")}
+                    </span>
+                  </div>
+                  <div className="mt-5 space-y-5">
+                    {visibleReviewSections.map((section) => (
+                      <section
+                        key={section.key}
+                        className="space-y-3 rounded-xl border border-slate-200 p-4"
+                      >
+                        <div className="flex items-center justify-between gap-3">
+                          <h5 className="font-semibold text-slate-900">
+                            {t(`${section.key}Documents`)}
+                          </h5>
+                          <button
+                            type="button"
+                            onClick={() => goToStep(2)}
+                            className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-50"
+                          >
+                            Edit
+                          </button>
+                        </div>
+                        {section.key === "employment" ? (
+                          section.subcategories.length ? (
+                            section.subcategories.map((subcategory) => {
+                              const labelKey =
+                                subcategory.key === "company"
+                                  ? "companyOwner"
+                                  : subcategory.key;
+                              return (
+                                <div
+                                  key={subcategory.key}
+                                  className="space-y-2 border-t border-slate-100 pt-3 first:border-0 first:pt-0"
+                                >
+                                  <h6 className="text-sm font-medium text-slate-700">
+                                    {t(labelKey)}
+                                  </h6>
+                                  {subcategory.items.length ? (
+                                    subcategory.items.map(renderReviewDocument)
+                                  ) : (
+                                    <p className="text-sm text-slate-500">
+                                      {t("noDocumentsForCategory")}
+                                    </p>
+                                  )}
+                                </div>
+                              );
+                            })
+                          ) : (
+                            <p className="text-sm text-slate-500">
+                              {t("noDocumentsForCategory")}
+                            </p>
+                          )
+                        ) : section.items.length ? (
+                          section.items.map(renderReviewDocument)
+                        ) : (
+                          <p className="text-sm text-slate-500">
+                            {t("noDocumentsForCategory")}
+                          </p>
+                        )}
+                      </section>
+                    ))}
+                  </div>
+                  <section className="mt-5 space-y-3 rounded-xl border border-blue-100 bg-blue-50/40 p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <h5 className="font-semibold text-slate-900">
+                        {t("verificationSummary")}
+                      </h5>
+                      <span className="text-sm font-medium text-slate-700">
+                        {reviewSummary.completedRequiredCount}/
+                        {reviewSummary.requiredCount}{" "}
+                        {t("requiredDocumentsReady")}
+                      </span>
+                    </div>
+                    <p className="text-sm text-slate-700">
+                      {t("visaDecisionStatus")}:{" "}
+                      {application?.status === "SUBMITTED"
+                        ? t("pending")
+                        : t("notDecided")}
+                    </p>
+                    {!reviewSummary.canSubmit && (
+                      <div role="alert" className="space-y-2 text-sm text-red-800">
+                        <p className="font-semibold">
+                          {t("missingRequiredDocuments")}
+                        </p>
+                        <ul className="list-inside list-disc">
+                          {reviewSummary.missingRequiredItems.map((item) => (
+                            <li key={item.key}>{item.documentName}</li>
+                          ))}
+                        </ul>
+                        <button
+                          type="button"
+                          onClick={() => goToStep(2)}
+                          className="font-semibold underline"
+                        >
+                          {t("editDocuments")}
+                        </button>
+                      </div>
+                    )}
+                    <div>
+                      <p className="text-sm font-semibold text-slate-800">
+                        {t("manualReviewRequired")}
+                      </p>
+                      {reviewSummary.manualReviewItems.length ? (
+                        <ul className="mt-1 list-inside list-disc text-sm text-amber-800">
+                          {reviewSummary.manualReviewItems.map((item) => (
+                            <li key={item.key}>
+                              {item.documentName} ·{" "}
+                              {item.document.ocrStatus ||
+                                item.document.automatedVerificationStatus ||
+                                item.document.verificationStatus}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="mt-1 text-sm text-slate-600">
+                          {t("noManualReviewItems")}
+                        </p>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-600">
+                      {t("documentSubmissionNote")}
+                    </p>
+                  </section>
+                </div>
+              </div>
+              {application?.status === "SUBMITTED" && (
+                <VerificationResultPanel
+                  verifying={reviewVerifying}
+                  verificationResult={reviewVerificationResult}
+                  applicableRequirements={applicableRequirements}
+                  applicationId={application?._id}
+                  onViewReport={onViewReport}
+                  onViewDocument={onViewDocument}
+                />
+              )}
+              {reviewJobStatus && (
+                <div
+                  role={reviewJobStatus === "FAILED" ? "alert" : "status"}
+                  className={`rounded-xl p-4 text-sm ${
+                    reviewJobStatus === "FAILED"
+                      ? "bg-amber-50 text-amber-900"
+                      : "bg-blue-50 text-blue-900"
+                  }`}
+                >
+                  <p className="font-semibold">
+                    Verification job: {reviewJobStatus.replaceAll("_", " ")}
+                  </p>
+                  {reviewProgress && (
+                    <p className="mt-1">
+                      {reviewProgress.stage?.replaceAll("_", " ") || ""}
+                      {Number.isFinite(Number(reviewProgress.percent))
+                        ? ` · ${Number(reviewProgress.percent)}%`
+                        : ""}
+                    </p>
+                  )}
+                  {application?.verificationError && (
+                    <p className="mt-1">{application.verificationError}</p>
+                  )}
+                </div>
+              )}
+            </section>
+          )}
+
+      {previewDocument && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 p-3 sm:p-6"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) {
+              setPreviewDocument(null);
+            }
+          }}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="document-preview-title"
+            className="max-h-[94vh] w-full max-w-5xl overflow-y-auto rounded-2xl bg-white shadow-2xl"
+          >
+            <header className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3">
+              <h3
+                id="document-preview-title"
+                className="min-w-0 truncate font-semibold text-slate-900"
+              >
+                {previewDocument.file?.name ||
+                  previewDocument.document?.fileName ||
+                  t("documentReview")}
+              </h3>
+              <button
+                type="button"
+                aria-label={t("closePreview")}
+                onClick={() => setPreviewDocument(null)}
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </header>
+            <div className="p-3 sm:p-5">
+              <InlineDocumentPreview
+                key={
+                  previewDocument.document?._id ||
+                  previewDocument.file?.name ||
+                  "document-preview"
+                }
+                document={previewDocument.document}
+                file={previewDocument.file}
+                api={api}
+              />
+            </div>
+          </section>
+        </div>
+      )}
 
       {error && (
         <p role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">
@@ -1617,7 +3353,12 @@ export default function ApplicationCreator({
         <button
           type="button"
           onClick={() => goToStep(Math.max(0, activeStep - 1))}
-          disabled={activeStep === 0}
+          disabled={
+            activeStep === 0 ||
+            creatingDraft ||
+            submitting ||
+            activeUploadCount > 0
+          }
           className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:invisible"
         >
           Back
@@ -1627,74 +3368,60 @@ export default function ApplicationCreator({
           <button
             type="button"
             onClick={reset}
+            disabled={
+              creatingDraft ||
+              submitting ||
+              reviewVerifying ||
+              activeUploadCount > 0
+            }
             className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700"
           >
             {t("startAnotherApplication")}
           </button>
         )}
-        {activeStep < steps.length - 1 && !application && (
+        {activeStep === 2 && hasFailedUploads && (
+          <button
+            type="button"
+            onClick={() => void retryPendingUploads()}
+            disabled={creatingDraft || submitting || activeUploadCount > 0}
+            className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 font-semibold text-amber-900 disabled:opacity-50"
+          >
+            {t("retryFailedUploads")}
+          </button>
+        )}
+        {activeStep < steps.length - 1 && (
           <button
             type="button"
             onClick={() => goToStep(activeStep + 1)}
+            disabled={creatingDraft || submitting || activeUploadCount > 0}
             className="rounded-lg bg-blue-700 px-5 py-2.5 font-semibold text-white shadow-sm transition hover:bg-blue-800 focus:outline-none focus:ring-4 focus:ring-blue-200"
           >
-            Continue <span aria-hidden="true">→</span>
+            {activeStep === 2
+              ? t("continueToReviewAndVerify")
+              : <>Continue <span aria-hidden="true">→</span></>}
           </button>
         )}
-        {activeStep === steps.length - 1 && !application && (
-          <button
-            type="submit"
-            disabled={submitting || requirementsLoading || Boolean(requirementsError)}
-            className="rounded-lg bg-emerald-600 px-5 py-2.5 font-semibold text-white shadow-sm transition hover:bg-emerald-700 focus:outline-none focus:ring-4 focus:ring-emerald-200 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {submitting ? t("creatingApplication") : t("createAndVerifyApplication")}
-          </button>
-        )}
-        {application && (
-          <button
-            type="submit"
-            disabled={
-              submitting ||
-              !Object.values(files).some(
-                (item) => item.file && item.status !== "Uploaded",
-              )
-            }
-            className="rounded-xl bg-blue-600 px-5 py-2.5 font-semibold text-white shadow-sm transition hover:bg-blue-700 focus:outline-none focus:ring-4 focus:ring-blue-200 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {submitting ? t("uploading") : t("retryFailedUploads")}
-          </button>
-        )}
+        {activeStep === steps.length - 1 &&
+          application?.status !== "SUBMITTED" && (
+            <button
+              type="button"
+              onClick={() => void submitApplication()}
+              disabled={
+                submitting ||
+                creatingDraft ||
+                activeUploadCount > 0 ||
+                requirementsLoading ||
+                Boolean(requirementsError)
+              }
+              className="rounded-lg bg-emerald-600 px-5 py-2.5 font-semibold text-white shadow-sm transition hover:bg-emerald-700 focus:outline-none focus:ring-4 focus:ring-emerald-200 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {submitting ? t("submittingApplication") : t("submitApplication")}
+            </button>
+          )}
         </div>
       </div>
 
         </div>
-        <aside data-application-summary className="h-fit space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm lg:sticky lg:top-24">
-          <h3 className="text-lg font-bold text-slate-900">{t("applicationReadinessSummary")}</h3>
-          <section className="rounded-xl bg-blue-50 p-3">
-            <h4 className="font-semibold text-blue-800">{t("applicantInformation")}</h4>
-            <p className="mt-2 text-sm text-slate-700">{applicant.fullName || "Applicant name"}</p>
-            <p className="text-sm text-slate-600">{applicant.nationality || "Nationality"}{applicant.passportNumber ? ` · ${applicant.passportNumber}` : ""}</p>
-          </section>
-          <section className="rounded-xl bg-emerald-50 p-3">
-            <h4 className="font-semibold text-emerald-800">Visa &amp; Travel</h4>
-            <p className="mt-2 text-sm text-slate-700">{selectedVisaType?.destination || "Destination not selected"}</p>
-            <p className="text-sm text-slate-600">{selectedVisaType?.name || "Visa type not selected"}</p>
-            {travelStartDate && <p className="mt-1 text-xs text-slate-600">{formatTravelDate(travelStartDate, i18n.language)}{returnDate ? ` – ${formatTravelDate(returnDate, i18n.language)}` : ""}</p>}
-          </section>
-          <section className="rounded-xl bg-teal-50 p-3">
-            <div className="flex items-center justify-between gap-2">
-              <h4 className="font-semibold text-teal-800">{t("visaDocumentChecklist")}</h4>
-              {!verificationResult && (
-                <span className="text-sm font-bold text-teal-900">{completion}%</span>
-              )}
-            </div>
-            <p className="mt-2 text-sm text-slate-700">{documentCountLabel}</p>
-            <div className="mt-2 h-2 overflow-hidden rounded-full bg-white">
-              <div className="h-full rounded-full bg-teal-600 transition-all" style={{ width: `${completion}%` }} />
-            </div>
-          </section>
-          <p className="text-xs leading-relaxed text-slate-500">{t("requirementsFromAdmin")}</p>
-        </aside>
       </div>
     </form>
   );

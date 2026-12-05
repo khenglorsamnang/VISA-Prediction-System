@@ -157,7 +157,11 @@ def test_bank_account_holder_name_does_not_change_the_45_point_financial_score()
 def test_score_components_override_conflicting_top_level_total():
     document = _daily_bank_document()
     bank_analysis = _canonical_bank_analysis(
-        transaction_reviews=[{"transactionIndex": 0, "status": "PENDING_REVIEW"}]
+        transaction_reviews=[{
+            "transactionIndex": 0,
+            "status": "PENDING_REVIEW",
+            "transactionFlags": [{"flagType": "MONEY_IN_THRESHOLD"}],
+        }]
     )
     document["bankStatementAnalysis"] = bank_analysis
     assessment = calculate_bank_score_assessment(
@@ -246,8 +250,9 @@ def test_source_unverified_history_score_drives_all_computed_totals():
     assert assessment["computedBankScore"]["points"] == 30.54
     assert assessment["bankStatementScore"]["points"] == 30.54
     assert assessment["requirementContribution"]["points"] == 30.54
-    assert assessment["confirmedBankScore"]["status"] == "CONFIRMED"
-    assert assessment["confirmedBankScore"]["points"] == 30.54
+    assert assessment["requirementContribution"]["status"] == "CALCULATED"
+    assert assessment["confirmedBankScore"]["status"] == "NOT_YET_CONFIRMED"
+    assert assessment["confirmedBankScore"]["points"] is None
 
 
 def test_stale_component_maxima_do_not_change_the_four_category_score_scale():
@@ -298,6 +303,8 @@ def test_saved_unverified_source_decision_is_not_reported_as_pending():
             "status": "UNVERIFIED",
             "sourceCategory": "UNKNOWN",
             "reviewerId": "staff-1",
+            "reviewedAt": "2026-04-01T10:00:00Z",
+            "transactionFlags": [{"flagType": "MONEY_OUT_THRESHOLD"}],
         }]
     )
 
@@ -305,8 +312,9 @@ def test_saved_unverified_source_decision_is_not_reported_as_pending():
 
     assert assessment["sourceReviewStatus"] == "UNVERIFIED"
     assert assessment["bankStatementScore"]["pendingTransactionReviews"] == 0
-    assert assessment["staffReviewStatus"] == "VERIFIED"
-    assert assessment["documentReviewStatus"] == "VERIFIED"
+    assert assessment["staffReviewStatus"] == "PENDING_REVIEW"
+    assert assessment["documentReviewStatus"] == "PENDING_REVIEW"
+    assert assessment["confirmedBankScore"]["status"] == "NOT_YET_CONFIRMED"
     assert assessment["authenticityStatus"] == "NOT_VERIFIED"
     assert assessment["bankStatementScore"]["transactionReviews"][0]["status"] == "UNVERIFIED"
 
@@ -319,24 +327,63 @@ def test_staff_and_document_review_statuses_require_their_own_saved_decisions():
             "status": "UNVERIFIED",
             "sourceCategory": "UNKNOWN",
             "reviewerId": "staff-1",
+            "reviewedAt": "2026-04-01T10:00:00Z",
+            "transactionFlags": [{"flagType": "MONEY_OUT_THRESHOLD"}],
         }]
     )
     document["staffReviewStatus"] = "CONFIRMED"
 
     staff_reviewed = calculate_bank_score_assessment(document, bank_analysis)
 
-    assert staff_reviewed["staffReviewStatus"] == "VERIFIED"
-    assert staff_reviewed["documentReviewStatus"] == "VERIFIED"
+    assert staff_reviewed["staffReviewStatus"] == "CONFIRMED"
+    assert staff_reviewed["documentReviewStatus"] == "PENDING_REVIEW"
     assert staff_reviewed["sourceReviewStatus"] == "UNVERIFIED"
-    assert staff_reviewed["confirmedBankScore"]["status"] == "CONFIRMED"
+    assert staff_reviewed["confirmedBankScore"]["status"] == "NOT_YET_CONFIRMED"
 
     document.pop("staffReviewStatus")
     document["documentReviewStatus"] = "CONFIRMED"
     document_reviewed = calculate_bank_score_assessment(document, bank_analysis)
 
-    assert document_reviewed["staffReviewStatus"] == "VERIFIED"
-    assert document_reviewed["documentReviewStatus"] == "VERIFIED"
-    assert document_reviewed["confirmedBankScore"]["status"] == "CONFIRMED"
+    assert document_reviewed["staffReviewStatus"] == "PENDING_REVIEW"
+    assert document_reviewed["documentReviewStatus"] == "CONFIRMED"
+    assert document_reviewed["confirmedBankScore"]["status"] == "NOT_YET_CONFIRMED"
+
+
+def test_bank_requirement_contribution_separates_maximum_calculated_and_confirmed_points():
+    document = _daily_bank_document()
+    document["requirementMaximumPoints"] = 60
+    components = {
+        "ending_balance": ("Ending Balance", 22.5, 22.5),
+        "starting_balance": ("Starting Balance", 6.75, 6.75),
+        "transaction_history": ("Transaction History", 9.0, 9.0),
+        "transaction_period": ("Transaction Period", 6.75, 6.75),
+    }
+    bank_analysis = {
+        "financialRequirementStatus": "PASS",
+        "bankStatementScore": {
+            "available": True,
+            "components": {
+                key: {
+                    "points": points,
+                    "maximum": maximum,
+                    "available": True,
+                    "explanation": name,
+                }
+                for key, (name, points, maximum) in components.items()
+            },
+            "transactionReviews": [{"transactionIndex": 0, "status": "PENDING_REVIEW"}],
+        },
+    }
+
+    assessment = calculate_bank_score_assessment(document, bank_analysis)
+    contribution = assessment["requirementContribution"]
+
+    assert assessment["computedBankScore"]["points"] == 45
+    assert contribution["maximumPoints"] == 60
+    assert contribution["calculatedPoints"] == 60
+    assert contribution["status"] == "CALCULATED"
+    assert assessment["confirmedBankScore"]["points"] is None
+    assert assessment["staffReviewStatus"] == "PENDING_REVIEW"
 
 
 def test_balance_reconciliation_does_not_imply_financial_requirements_passed():

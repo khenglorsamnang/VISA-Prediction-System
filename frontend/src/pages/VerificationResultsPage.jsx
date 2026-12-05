@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   CalendarDays,
@@ -13,20 +13,29 @@ import {
   Hourglass,
   Percent,
   Printer,
-  ShieldAlert,
   Eye,
+  X,
 } from "lucide-react";
-import { Link, useParams } from "react-router-dom";
-import { api } from "./pageUtils";
+import { Link, useLocation, useParams } from "react-router-dom";
+import { api, isBankStatementRequirement } from "./pageUtils";
+import { buildDocumentRequirementRows } from "../utils/documentRequirementRows.js";
 import AbaBankPanel from "../components/AbaBankPanel";
+import {
+  getBankStatementDocumentDetails,
+  groupVerificationDocuments,
+} from "../utils/bankStatementGroups";
+import { claimRequestedDocumentNavigation } from "../utils/requestedDocumentNavigation";
 import {
   AutomatedVerificationReport,
   BankStatementAnalysis,
   Metric,
 } from "../components/VerificationReportDetails";
 
-function isPhotoDocument(document) {
-  return String(document.requirementCode || "").toLowerCase().includes("photo");
+function isBankStatementDocument(document = {}) {
+  return (
+    Boolean(document.bankStatementAnalysis || document.abaStatementAnalysis) ||
+    isBankStatementRequirement(document)
+  );
 }
 
 const escapeHtml = (value) =>
@@ -38,27 +47,60 @@ const escapeHtml = (value) =>
 
 export default function VerificationResultsPage({ profile = {} }) {
   const { applicationId } = useParams();
+  const { search } = useLocation();
+  const requestedDocumentId = new URLSearchParams(search).get("documentId");
   const [results, setResults] = useState(null);
   const [documentThumbnails, setDocumentThumbnails] = useState({});
   const [selectedDocumentId, setSelectedDocumentId] = useState("");
-  const [documentPdfPreview, setDocumentPdfPreview] = useState({ documentId: "", url: "", error: "" });
-  const [isDocumentPreviewOpen, setIsDocumentPreviewOpen] = useState(true);
-  const [busy, setBusy] = useState(false);
+  const [documentPdfPreview, setDocumentPdfPreview] = useState({
+    documentId: "",
+    url: "",
+    error: "",
+  });
+  const [isDocumentPreviewOpen, setIsDocumentPreviewOpen] = useState(false);
+  const [downloadingDocumentId, setDownloadingDocumentId] = useState("");
+  const requestedDocumentScrollKey = useRef("");
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
-  const [reviewForms, setReviewForms] = useState({});
   const canManage = ["ADMIN", "STAFF"].includes(profile.role);
 
   const loadResults = async () => {
     const response = await api.get(`/verification/results/${applicationId}`);
     setResults(response.data);
   };
-  const selectedDocument = results?.documents?.find(
-    (item) => item.documentId === selectedDocumentId,
-  ) || results?.documents?.[0];
+  const selectedDocument =
+    results?.documents?.find(
+      (item) => item.documentId === selectedDocumentId,
+    ) || results?.documents?.[0];
   const selectedDocumentContentUrl = selectedDocument?.contentUrl;
   const selectedDocumentMimeType = selectedDocument?.mimeType;
   const selectedDocumentPreviewId = selectedDocument?.documentId;
+
+  const downloadDocument = async (item) => {
+    if (!item.contentUrl) {
+      setError("The original document is unavailable for download.");
+      return;
+    }
+    setDownloadingDocumentId(item.documentId);
+    setError("");
+    try {
+      const response = await api.get(item.contentUrl, {
+        responseType: "blob",
+      });
+      const url = URL.createObjectURL(response.data);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = item.fileName || "bank-statement";
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (requestError) {
+      setError(
+        requestError?.response?.data?.message ||
+          "Unable to download the original document.",
+      );
+    } finally {
+      setDownloadingDocumentId("");
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -81,7 +123,31 @@ export default function VerificationResultsPage({ profile = {} }) {
   }, [applicationId]);
 
   useEffect(() => {
+    if (!requestedDocumentId || !results?.documents?.length) return;
+    if (
+      results.documents.some(
+        (item) => String(item.documentId) === String(requestedDocumentId),
+      )
+    ) {
+      const navigationKey = `${applicationId}:${requestedDocumentId}`;
+      if (
+        !claimRequestedDocumentNavigation(
+          requestedDocumentScrollKey,
+          navigationKey,
+        )
+      ) {
+        return;
+      }
+      setSelectedDocumentId(requestedDocumentId);
+      document
+        .getElementById("document-verification-details")
+        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, [applicationId, requestedDocumentId, results]);
+
+  useEffect(() => {
     const needsRefresh = results?.documents?.some((item) => {
+      if (!isBankStatementDocument(item)) return false;
       const status = String(item.ocrStatus || "").toUpperCase();
       return (
         ["OCR_PENDING", "OCR_PROCESSING"].includes(status) ||
@@ -108,18 +174,20 @@ export default function VerificationResultsPage({ profile = {} }) {
     let active = true;
     const objectUrls = [];
     Promise.all(
-      results.documents.filter((document) => document.mimeType?.startsWith("image/")).map(async (document) => {
-        try {
-          const response = await api.get(document.contentUrl, {
-            responseType: "blob",
-          });
-          const url = URL.createObjectURL(response.data);
-          objectUrls.push(url);
-          return [document.documentId, url];
-        } catch {
-          return [document.documentId, ""];
-        }
-      }),
+      results.documents
+        .filter((document) => document.mimeType?.startsWith("image/"))
+        .map(async (document) => {
+          try {
+            const response = await api.get(document.contentUrl, {
+              responseType: "blob",
+            });
+            const url = URL.createObjectURL(response.data);
+            objectUrls.push(url);
+            return [document.documentId, url];
+          } catch {
+            return [document.documentId, ""];
+          }
+        }),
     ).then((items) => {
       if (!active) return;
       setDocumentThumbnails(Object.fromEntries(items));
@@ -132,29 +200,36 @@ export default function VerificationResultsPage({ profile = {} }) {
 
   useEffect(() => {
     if (
-      selectedDocumentMimeType !== "application/pdf"
-      || !selectedDocumentPreviewId
-      || !selectedDocumentContentUrl
+      selectedDocumentMimeType !== "application/pdf" ||
+      !selectedDocumentPreviewId ||
+      !selectedDocumentContentUrl
     ) {
       return undefined;
     }
 
     const controller = new AbortController();
     let objectUrl = "";
-    api.get(selectedDocumentContentUrl, {
-      responseType: "blob",
-      signal: controller.signal,
-    })
+    api
+      .get(selectedDocumentContentUrl, {
+        responseType: "blob",
+        signal: controller.signal,
+      })
       .then((response) => {
         objectUrl = URL.createObjectURL(response.data);
-        setDocumentPdfPreview({ documentId: selectedDocumentPreviewId, url: objectUrl, error: "" });
+        setDocumentPdfPreview({
+          documentId: selectedDocumentPreviewId,
+          url: objectUrl,
+          error: "",
+        });
       })
       .catch((requestError) => {
         if (!controller.signal.aborted) {
           setDocumentPdfPreview({
             documentId: selectedDocumentPreviewId,
             url: "",
-            error: requestError?.response?.data?.message || "Document preview could not be loaded.",
+            error:
+              requestError?.response?.data?.message ||
+              "Document preview could not be loaded.",
           });
         }
       });
@@ -168,75 +243,6 @@ export default function VerificationResultsPage({ profile = {} }) {
     selectedDocumentContentUrl,
     selectedDocumentMimeType,
   ]);
-
-  const downloadReceiptNumber = async (number) => {
-    if (typeof number !== "string" || !number.trim()) return;
-    setError("");
-    try {
-      const response = await api.get(
-        `/verification/receipts/${encodeURIComponent(number)}/pdf`,
-        { responseType: "blob" },
-      );
-      const url = URL.createObjectURL(response.data);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `${number}.pdf`;
-      link.click();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch (requestError) {
-      setError(
-        requestError?.response?.data?.message ||
-          "Unable to download the receipt.",
-      );
-    }
-  };
-
-  // Keep DOM click events out of the receipt-number argument. Both current
-  // and historical downloads use the same authenticated blob request.
-  const downloadReceipt = () => downloadReceiptNumber(results?.receiptNumber);
-
-  const rerunDocumentVerification = async (documentId) => {
-    setBusy(true);
-    setError("");
-    try {
-      await api.post(`/documents/${documentId}/verification/retry`);
-      await loadResults();
-      setNotice("Document verification was rerun using the saved OCR evidence.");
-    } catch (requestError) {
-      setError(
-        requestError?.response?.data?.message ||
-          "Unable to rerun document verification.",
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const reviewDocument = async (item) => {
-    const form = reviewForms[item.documentId] || {};
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      await api.patch(`/documents/${item.documentId}/review`, {
-        status: form.status || "NEEDS_REVIEW",
-        reason: form.reason || "",
-      });
-      await loadResults();
-      setReviewForms((current) => ({
-        ...current,
-        [item.documentId]: { ...current[item.documentId], reason: "" },
-      }));
-      setNotice("Document review override saved with its audit reason.");
-    } catch (requestError) {
-      setError(
-        requestError?.response?.data?.message ||
-          "Unable to save the document review.",
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
 
   if (!results) {
     return (
@@ -252,7 +258,7 @@ export default function VerificationResultsPage({ profile = {} }) {
           <p role="status" className="text-slate-600">
             Loading verification report…
           </p>
-        )}
+          )}
       </main>
     );
   }
@@ -260,15 +266,31 @@ export default function VerificationResultsPage({ profile = {} }) {
   const application = results.application || {};
   const applicant = results.applicant || {};
   const summary = results.summary || {};
-  const readiness = summary.readinessScore;
   const bankRequirementScores = Object.fromEntries(
     (summary.bankStatementScore || []).map((item) => [item.documentId, item]),
   );
   const documents = results.documents || [];
+  const requirementScores = summary.requirementScores || [];
+  const savedRequirementsById = Object.fromEntries(
+    (results.requirements || []).map((item) => [
+      String(item.requirementId),
+      item,
+    ]),
+  );
+  const requirementResultRows = buildDocumentRequirementRows(
+    requirementScores,
+    documents,
+    results.requirements || [],
+  );
+  const requirementById = Object.fromEntries(
+    requirementScores.map((item) => [String(item.requirementId), item]),
+  );
+  const bankStatementDocuments = documents.filter(isBankStatementDocument);
   const latestVerification = results.latestVerification;
   const report = results.verificationReport || {};
   const receiptNumber = results.receiptNumber;
-  const finalized = Boolean(receiptNumber) && results.receiptIsCurrent !== false;
+  const finalized =
+    Boolean(receiptNumber) && results.receiptIsCurrent !== false;
   const reportStatus = finalized
     ? report.finalStatus || application.status || "RECORDED"
     : summary.automatedVerificationStatus || "INSUFFICIENT_DATA";
@@ -278,65 +300,94 @@ export default function VerificationResultsPage({ profile = {} }) {
       : reportStatus === "REJECTED"
         ? "border-red-200 bg-red-50 text-red-800"
         : "border-amber-200 bg-amber-50 text-amber-900";
-  const allChecks = documents.flatMap((item) =>
-    (item.automatedVerification?.checks || []).map((check) => ({
-      ...check,
-      fileName: item.fileName,
-      documentStatus: item.status,
-    })),
-  );
-  const passedChecks = allChecks.filter((check) => check.status === "PASSED");
-  const unresolvedChecks = allChecks.filter(
-    (check) => check.status !== "PASSED" && String(check.documentStatus || "").toUpperCase() !== "VERIFIED",
-  );
   const terminalDocumentStates = [
     "VERIFIED",
     "REJECTED",
     "SUSPICIOUS",
     "INSUFFICIENT_DATA",
   ];
-  const pendingDocuments = documents.filter(
+  const pendingDocuments = bankStatementDocuments.filter(
     (item) =>
       !terminalDocumentStates.includes(String(item.status || "").toUpperCase()),
   ).length;
-  const totalPages = summary.ocrProgress?.totalPages ?? 0;
-  const processedPages = summary.ocrProgress?.pagesProcessed ?? 0;
+  const rejectedBankStatements = bankStatementDocuments.filter((item) =>
+    ["REJECTED", "FAIL"].includes(String(item.status || "").toUpperCase()),
+  ).length;
+  const verificationScore = Number(
+    summary.documentAssessmentScore ??
+      summary.documentReadiness ??
+      summary.verificationPercentage ??
+      0,
+  );
+  const earnedScorePoints =
+    summary.earnedPoints ?? summary.verifiedPoints ?? 0;
+  const maximumScorePoints =
+    summary.maximumPoints ?? summary.totalAvailablePoints ?? 0;
   const reportDate = latestVerification?.createdAt || application.createdAt;
   const printReport = () => {
     const invoiceReference =
       receiptNumber ||
       application.applicationNumber ||
-      `INV-${String(applicationId || "").slice(-8).toUpperCase()}`;
+      `INV-${String(applicationId || "")
+        .slice(-8)
+        .toUpperCase()}`;
     const issueDate = reportDate
-      ? new Intl.DateTimeFormat("en-US", { year: "numeric", month: "short", day: "2-digit" }).format(new Date(reportDate))
+      ? new Intl.DateTimeFormat("en-US", {
+          year: "numeric",
+          month: "short",
+          day: "2-digit",
+        }).format(new Date(reportDate))
       : "Not recorded";
     const dueDate = reportDate
-      ? new Intl.DateTimeFormat("en-US", { year: "numeric", month: "short", day: "2-digit" }).format(
-          new Date(new Date(reportDate).getTime() + 7 * 86400000),
-        )
+      ? new Intl.DateTimeFormat("en-US", {
+          year: "numeric",
+          month: "short",
+          day: "2-digit",
+        }).format(new Date(new Date(reportDate).getTime() + 7 * 86400000))
       : "Not recorded";
-    const verificationPercent = Math.round(Number(summary.documentReadiness ?? summary.verificationPercentage ?? 0));
-    const verificationStatus = reportStatus === "VERIFIED" ? "Verified" : "Pending Review";
-    const verificationRows = requirementScores.length
-      ? requirementScores.map((item, index) => {
-          const status = statusMeta(item.status).label;
-          const score = `${item.earnedPoints ?? 0} / ${item.configuredPoints ?? 0}`;
-          return `<tr>
+    const verificationPercent = Math.round(
+      Number(summary.documentReadiness ?? summary.verificationPercentage ?? 0),
+    );
+    const verificationStatus =
+      reportStatus === "READY_FOR_STAFF_REVIEW"
+        ? "Ready for Staff Review"
+        : reportStatus === "VERIFIED"
+          ? "Verified"
+          : "Pending Review";
+    const verificationRows = requirementResultRows.length
+      ? requirementResultRows
+          .map((item, index) => {
+            const status = statusMeta(item.status).label;
+            const uploaded = item.status === "UPLOADED";
+            const ordinaryAssessed =
+              !item.isBankStatement && item.status === "VERIFIED";
+            const confirmed = item.isBankStatement && item.status === "VERIFIED";
+            const score = uploaded || ordinaryAssessed
+              ? `${item.earnedPoints} / ${item.configuredPoints} earned`
+              : confirmed
+                ? `${item.earnedPoints} / ${item.configuredPoints} confirmed`
+                : `${item.earnedPoints} / ${item.configuredPoints}`;
+            return `<tr>
             <td>${index + 1}</td>
-            <td>${escapeHtml(item.name || "Document")}</td>
+            <td>${escapeHtml(item.name || "Document")}${item.documents.length ? `<br /><small>${escapeHtml(item.documents.map((document) => document.fileName).filter(Boolean).join(", "))}</small>` : ""}</td>
             <td><span class="${status === "Verified" ? "ok" : "pending"}">● ${escapeHtml(status)}</span></td>
             <td>${escapeHtml(score)}</td>
-            <td>${status === "Verified" ? "Requirements complete" : "Needs review"}</td>
+          <td>${ordinaryAssessed ? "Upload and requirement completeness assessed; contents and authenticity are not validated" : uploaded ? "Uploaded evidence; submit to assess the requirement" : status === "Missing" ? "Required upload is missing" : status === "Optional" ? "Optional document was not uploaded" : confirmed ? "Bank Statement contribution confirmed" : "Bank Statement review is pending"}</td>
           </tr>`;
-        }).join("")
-      : documents.map((item, index) => `<tr>
+          })
+          .join("")
+      : documents
+          .map(
+            (item, index) => `<tr>
           <td>${index + 1}</td>
           <td>${escapeHtml(documentName(item))}</td>
           <td><span class="${String(item.status).toUpperCase() === "VERIFIED" ? "ok" : "pending"}">● ${escapeHtml(statusMeta(item.status).label)}</span></td>
           <td>${escapeHtml(`${item.awardedPoints ?? 0} / ${item.assignedPoints ?? 0}`)}</td>
           <td>${escapeHtml(item.verificationComments || item.rejectionReason || "—")}</td>
-        </tr>`).join("");
-    const approved = reportStatus === "VERIFIED";
+        </tr>`,
+          )
+          .join("");
+    const approved = reportStatus === "READY_FOR_STAFF_REVIEW";
     const printFrame = document.createElement("iframe");
     printFrame.title = "Invoice print";
     printFrame.setAttribute("aria-hidden", "true");
@@ -476,9 +527,9 @@ export default function VerificationResultsPage({ profile = {} }) {
                 <section class="verification">
                   <div>
                     <div class="score-row"><span class="shield">✓</span><strong>${Math.round(verificationPercent)}%</strong></div>
-                    <span>Document Verified</span>
+                    <span>Submission completeness</span>
                     <div class="progress"><div style="width:${Math.max(0, Math.min(100, verificationPercent))}%"></div></div>
-                    <div class="status">✓ ${escapeHtml(approved ? "APPROVED FOR REVIEW" : verificationStatus.toUpperCase())}</div>
+                    <div class="status">${escapeHtml(approved ? "READY FOR STAFF REVIEW" : verificationStatus.toUpperCase())}</div>
                   </div>
                 </section>
               </div>
@@ -542,18 +593,32 @@ export default function VerificationResultsPage({ profile = {} }) {
     }, 250);
   };
   const pdfAction = printReport;
-  const bankDocuments = documents.filter((item) => item.bankStatementAnalysis);
-  const requirementScores = summary.requirementScores || [];
-  const requirementById = Object.fromEntries(
-    requirementScores.map((item) => [String(item.requirementId), item]),
+  const groupedVerificationDocuments = groupVerificationDocuments(
+    documents,
+    summary.bankStatementGroups || [],
   );
   const documentName = (item) =>
+    (item.isAdditionalDocument && item.additionalDocumentName) ||
     requirementById[String(item.requirementId)]?.name ||
     item.requirementCode ||
     item.fileName ||
     "Document";
+  const employmentTypeLabel = (employmentType) => {
+    if (employmentType === "employee") return "Employee";
+    if (employmentType === "company") return "Company Owner";
+    if (employmentType === "businessOwner") return "Business Owner";
+    return "";
+  };
   const statusMeta = (status) => {
     const normalized = String(status || "PROCESSING").toUpperCase();
+    if (normalized === "OPTIONAL") {
+      return {
+        label: "Optional",
+        icon: FileText,
+        badge: "bg-slate-100 text-slate-600",
+        border: "border-slate-200",
+      };
+    }
     if (normalized === "VERIFIED" || normalized === "PASS") {
       return {
         label: "Verified",
@@ -572,10 +637,18 @@ export default function VerificationResultsPage({ profile = {} }) {
     }
     if (normalized === "NOT_UPLOADED" || normalized === "MISSING") {
       return {
-        label: "Not submitted",
+        label: "Missing",
         icon: FileText,
         badge: "bg-slate-100 text-slate-600",
         border: "border-slate-200",
+      };
+    }
+    if (normalized === "UPLOADED") {
+      return {
+        label: "Uploaded",
+        icon: CheckCircle2,
+        badge: "bg-emerald-50 text-emerald-700",
+        border: "border-emerald-200",
       };
     }
     return {
@@ -585,28 +658,187 @@ export default function VerificationResultsPage({ profile = {} }) {
       border: "border-amber-200",
     };
   };
-  const verificationSummaryMetrics = [
-    {
-      label: "Required documents verified",
-      value: `${summary.verificationPercentage ?? 0}%`,
-    },
-    {
-      label: "Document readiness",
-      value: `${summary.documentReadiness ?? 0}%`,
-    },
-    {
-      label: "Earned document points",
-      value: `${summary.earnedPoints ?? 0} / ${summary.maximumPoints ?? 0}`,
-    },
-    {
-      label: "OCR page progress",
-      value: `${summary.ocrProgress?.percentage ?? 0}%`,
-      detail: `${processedPages} of ${totalPages} pages processed`,
-    },
-    {
-      label: "Missing required documents",
-      value: summary.missingRequiredDocuments?.length ?? 0,
-    },
+  const renderDocumentVerificationDetails = (
+    item,
+    isGroupedBankStatement = false,
+    bankGroup = null,
+  ) => {
+    const bankAssessment =
+      bankRequirementScores[item.documentId] || item.bankStatementAnalysis;
+    const isBankStatement =
+      Boolean(bankAssessment) || isBankStatementDocument(item);
+    const bankDocumentDetails = isBankStatement
+      ? getBankStatementDocumentDetails(item, results.applicant?.fullName)
+      : null;
+
+    return (
+      <details
+        key={item.documentId}
+        className="group p-4"
+        open={String(item.documentId) === String(selectedDocumentId)}
+      >
+        <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 text-sm">
+          <span className="min-w-0 flex-1">
+            <span className="block truncate font-semibold text-slate-900">
+              {documentName(item)}
+            </span>
+            <span className="mt-1 block truncate text-xs text-slate-500">
+              {item.fileName}
+            </span>
+            {item.isAdditionalDocument && (
+              <span className="mt-1 inline-flex rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700">
+                Additional Document
+                {employmentTypeLabel(item.employmentType)
+                  ? ` · ${employmentTypeLabel(item.employmentType)}`
+                  : ""}
+              </span>
+            )}
+            {bankGroup && (
+              <span className="mt-1 block text-xs text-slate-500">
+                {bankGroup.fileCountLabel} · Total transactions:{" "}
+                {bankGroup.transactionCount} · {bankGroup.combinedScoreLabel}
+              </span>
+            )}
+            {isBankStatement && (
+              <>
+                <span className="mt-1 block text-xs text-slate-600">
+                  Applicant: {bankDocumentDetails.applicantName} · Account
+                  holder: {bankDocumentDetails.accountHolderName}
+                </span>
+              </>
+            )}
+          </span>
+          <span className="text-xs text-slate-600">
+            Document status:{" "}
+            {isBankStatement
+              ? item.status
+              : item.verificationStatus || item.status || "UPLOADED"}
+          </span>
+        </summary>
+        <div className="mt-4 space-y-4">
+          {!isBankStatement && (
+            <p className="text-sm font-semibold text-slate-800">
+              Uploaded as evidence only; document contents are not analyzed.
+            </p>
+          )}
+          {isBankStatement &&
+            item.automatedVerification &&
+            !item.abaStatementAnalysis && (
+            <AutomatedVerificationReport
+              verification={item.automatedVerification}
+              isPhoto={false}
+            />
+          )}
+          {item.abaStatementAnalysis && canManage && (
+            <AbaBankPanel
+              documentId={item.documentId}
+              applicationId={applicationId}
+              canManage={canManage}
+              onChange={loadResults}
+            />
+          )}
+          {item.bankStatementAnalysis && !item.abaStatementAnalysis && (
+            <BankStatementAnalysis
+              analysis={item.bankStatementAnalysis}
+              showDetailsByDefault={isGroupedBankStatement}
+              documentConfiguration={
+                savedRequirementsById[String(item.requirementId)]
+                  ?.documentConfiguration || {}
+              }
+              documentId={item.documentId}
+              canManage={canManage}
+              onChange={loadResults}
+              requirementScore={{
+                ...(bankRequirementScores[item.documentId] || {}),
+                maximumConfiguredPoints: bankRequirementScores[
+                  item.documentId
+                ]?.bankDiagnosticScore
+                  ? (summary.requirementScores || []).find(
+                      (requirement) =>
+                        String(
+                          requirement.requirementId || requirement._id,
+                        ) === String(item.requirementId),
+                    )?.configuredPoints ||
+                    item.assignedPoints ||
+                    0
+                  : item.assignedPoints || 0,
+              }}
+            />
+          )}
+          {(item.verificationComments || item.rejectionReason) && (
+            <p className="text-sm text-slate-600">
+              {item.verificationComments || item.rejectionReason}
+            </p>
+          )}
+          {isBankStatement &&
+            Object.keys(item.extractedFields || {}).length > 0 && (
+            <details className="rounded-lg bg-slate-50 p-3">
+              <summary className="cursor-pointer text-sm font-semibold text-slate-800">
+                Extracted fields
+              </summary>
+              <dl className="mt-3 grid gap-2 text-xs sm:grid-cols-2">
+                {Object.entries(item.extractedFields).map(([key, value]) => (
+                  <div key={key} className="min-w-0">
+                    <dt className="font-medium text-slate-500">{key}</dt>
+                    <dd className="break-words text-slate-800">
+                      {Array.isArray(value)
+                        ? `${value.length} entries`
+                        : value && typeof value === "object"
+                          ? JSON.stringify(value)
+                          : String(value ?? "—")}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </details>
+          )}
+        </div>
+      </details>
+    );
+  };
+  const verificationDocumentRows = [
+    ...groupedVerificationDocuments.groups.flatMap((group) => {
+      const score = group.computedBankScore || {};
+      const transactionCount =
+        group.transactionCount ??
+        group.documents.reduce(
+          (count, item) =>
+            count +
+            (Array.isArray(item.bankStatementAnalysis?.transactions)
+              ? item.bankStatementAnalysis.transactions.length
+              : 0),
+          0,
+        );
+      const fileCountLabel = `${group.documents.length} ${
+        group.documents.length === 1 ? "file" : "files"
+      }`;
+      const percentage =
+        score.available && score.points != null && Number(score.maximum) > 0
+          ? (
+              (Number(score.points) / Number(score.maximum)) *
+              100
+            ).toFixed(2)
+          : null;
+      const bankGroup = {
+        ...group,
+        fileCountLabel,
+        transactionCount,
+        combinedScoreLabel: score.available
+          ? `Combined score: ${Number(score.points).toFixed(2)} / ${score.maximum}${percentage == null ? "" : ` · ${percentage}%`}`
+          : `Combined score unavailable / ${score.maximum ?? 45}`,
+      };
+
+      return group.documents.map((item, index) =>
+        renderDocumentVerificationDetails(
+          item,
+          true,
+          index === 0 ? bankGroup : null,
+        ),
+      );
+    }),
+    ...groupedVerificationDocuments.ungroupedDocuments.map((item) =>
+      renderDocumentVerificationDetails(item),
+    ),
   ];
   return (
     <main className="verification-report mx-auto max-w-[1500px] space-y-5">
@@ -614,7 +846,8 @@ export default function VerificationResultsPage({ profile = {} }) {
         <div className="flex items-center gap-3">
           <div>
             <p className="verification-breadcrumb text-xs font-semibold text-blue-700">
-              Visa Applications <span aria-hidden="true">›</span> Verification Results
+              Visa Applications <span aria-hidden="true">›</span> Verification
+              Results
             </p>
             <h1 className="text-2xl font-bold text-slate-900">
               Application assessment
@@ -640,8 +873,7 @@ export default function VerificationResultsPage({ profile = {} }) {
             onClick={pdfAction}
             className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-800"
           >
-            <Download className="h-4 w-4" aria-hidden="true" />{" "}
-            Print / Save PDF
+            <Download className="h-4 w-4" aria-hidden="true" /> Print / Save PDF
           </button>
           <button
             type="button"
@@ -661,15 +893,6 @@ export default function VerificationResultsPage({ profile = {} }) {
           {error}
         </p>
       )}
-      {notice && (
-        <p
-          role="status"
-          className="rounded-xl bg-emerald-50 p-3 text-sm text-emerald-800"
-        >
-          {notice}
-        </p>
-      )}
-
       <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         {[
           {
@@ -680,11 +903,11 @@ export default function VerificationResultsPage({ profile = {} }) {
             color: "bg-blue-50 text-blue-700",
           },
           {
-            label: "Verified documents",
-            value: summary.verifiedDocuments ?? 0,
-            detail: `${summary.totalDocuments ? Math.round(((summary.verifiedDocuments || 0) / summary.totalDocuments) * 100) : 0}% complete`,
-            Icon: CheckCircle2,
-            color: "bg-emerald-50 text-emerald-600",
+            label: "Verification score",
+            value: `${verificationScore}%`,
+            detail: `Evidence completeness · ${earnedScorePoints} / ${maximumScorePoints} configured points`,
+            Icon: Percent,
+            color: "bg-violet-50 text-violet-600",
           },
           {
             label: "Pending review",
@@ -695,8 +918,10 @@ export default function VerificationResultsPage({ profile = {} }) {
           },
           {
             label: "Rejected documents",
-            value: summary.rejectedDocuments ?? 0,
-            detail: "0%",
+            value: rejectedBankStatements,
+            detail: bankStatementDocuments.length
+              ? `${Math.round((rejectedBankStatements / bankStatementDocuments.length) * 100)}% of Bank Statements`
+              : "Bank Statements only",
             Icon: CircleX,
             color: "bg-red-50 text-red-600",
           },
@@ -715,15 +940,25 @@ export default function VerificationResultsPage({ profile = {} }) {
             <div className="flex items-start justify-between gap-3">
               <div>
                 <p className="text-xs font-semibold text-slate-500">{label}</p>
-                <p className="mt-2 text-2xl font-extrabold text-slate-900">{value}</p>
-                <p className="mt-1 text-[11px] font-medium text-slate-500">{detail}</p>
+                <p className="mt-2 text-2xl font-extrabold text-slate-900">
+                  {value}
+                </p>
+                <p className="mt-1 text-[11px] font-medium text-slate-500">
+                  {detail}
+                </p>
+                {label === "Submission completeness" && (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Upload count only; verification and requirement results are
+                    separate.
+                  </p>
+                )}
               </div>
             </div>
             <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-slate-100">
               <div
-                className={`h-full rounded-full ${label === "Rejected documents" ? "bg-red-500" : label === "Pending review" ? "bg-amber-500" : "bg-emerald-500"}`}
+                className={`h-full rounded-full ${label === "Submission completeness" ? "bg-violet-500" : label === "Rejected documents" ? "bg-red-500" : label === "Pending review" ? "bg-amber-500" : "bg-emerald-500"}`}
                 style={{
-                  width: `${label === "Submission completeness" ? summary.submissionCompleteness || 0 : label === "Verified documents" ? (summary.totalDocuments ? ((summary.verifiedDocuments || 0) / summary.totalDocuments) * 100 : 0) : label === "Total documents" ? 100 : label === "Rejected documents" ? (summary.totalDocuments ? ((summary.rejectedDocuments || 0) / summary.totalDocuments) * 100 : 0) : (pendingDocuments ? 45 : 0)}%`,
+                width: `${label === "Submission completeness" ? summary.submissionCompleteness || 0 : label === "Verification score" ? Math.max(0, Math.min(100, verificationScore)) : label === "Total documents" ? 100 : label === "Rejected documents" ? (bankStatementDocuments.length ? (rejectedBankStatements / bankStatementDocuments.length) * 100 : 0) : pendingDocuments ? 45 : 0}%`,
                 }}
               />
             </div>
@@ -731,49 +966,139 @@ export default function VerificationResultsPage({ profile = {} }) {
         ))}
       </section>
 
-      <section>
+      <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+        <div className="border-b border-slate-100 px-5 py-4">
+          <h2 className="text-base font-bold text-slate-900">
+            Requirement upload status
+          </h2>
+          <p className="mt-1 text-xs text-slate-600">
+            Ordinary documents are assessed by upload completeness and configured requirement points only.
+          </p>
+        </div>
+        {requirementResultRows.length ? (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[700px] text-left text-sm">
+              <thead className="bg-slate-50 text-xs uppercase text-slate-500">
+                <tr>
+                <th className="px-4 py-3 font-semibold">Document</th>
+                <th className="px-4 py-3 font-semibold">Uploaded filename</th>
+                <th className="px-4 py-3 font-semibold">Status</th>
+                <th className="px-4 py-3 text-right font-semibold">Configured points</th>
+                <th className="px-4 py-3 text-right font-semibold">Earned points</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {requirementResultRows.map((row) => {
+                const meta = statusMeta(row.status);
+                return (
+                  <tr key={row.requirementId}>
+                    <td className="px-4 py-3 font-medium text-slate-900">
+                      {row.name || "Document"}
+                    </td>
+                    <td className="px-4 py-3 text-slate-600">
+                      {row.documents.length
+                        ? row.documents.map((item) => item.fileName).filter(Boolean).join(", ") || "Filename unavailable"
+                        : "—"}
+                    </td>
+                    <td className="px-4 py-3">
+                      <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-bold ${meta.badge}`}>
+                        {row.isBankStatement ? meta.label.toUpperCase() : row.status}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-right text-slate-700">
+                      {row.configuredPoints}
+                    </td>
+                    <td className="px-4 py-3 text-right font-semibold text-slate-900">
+                      {row.earnedPoints}
+                    </td>
+                  </tr>
+                );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="p-5 text-sm text-slate-500">
+            No applicable document requirements are available.
+          </p>
+        )}
+      </section>
+
+      <section className="hidden">
         <article className="verification-panel overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
           <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
             <div>
               <h2 className="flex items-center gap-2 text-base font-bold text-slate-900">
                 <FolderOpen className="h-5 w-5 text-blue-700" /> Document list
               </h2>
-              <p className="mt-1 text-xs text-slate-500">Uploaded files and their current verification state</p>
+              <p className="mt-1 text-xs text-slate-500">
+                Uploaded files and their current verification state
+              </p>
             </div>
           </div>
           <div className="divide-y divide-slate-100">
-            {documents.length ? documents.map((item) => {
-              const meta = statusMeta(item.status);
-              const StatusIcon = meta.icon;
-              const selected = selectedDocument?.documentId === item.documentId;
-              return (
-                <button
-                  type="button"
-                  key={item.documentId}
-                  aria-pressed={selected}
-                  onClick={() => {
-                    setSelectedDocumentId(item.documentId);
-                    setIsDocumentPreviewOpen(true);
-                  }}
-                  className={`verification-document-row flex w-full items-center gap-3 p-4 text-left transition ${selected ? "bg-blue-50/50" : "hover:bg-blue-50/50"} ${meta.label === "Verified" ? "is-verified" : meta.label === "Rejected" ? "is-rejected" : "is-pending"}`}
-                >
-                  {documentThumbnails[item.documentId] ? (
-                    <img src={documentThumbnails[item.documentId]} alt="" className="h-14 w-16 rounded-lg border border-slate-200 object-cover" />
-                  ) : (
-                    <span className="flex h-14 w-16 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-700"><FileText className="h-7 w-7" /></span>
-                  )}
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-bold text-slate-900">{documentName(item)}</span>
-                    <span className="mt-1 block truncate text-xs text-slate-500">{item.fileName}</span>
-                    {item.uploadDate && <span className="mt-1 block text-[11px] text-slate-400">Uploaded {new Date(item.uploadDate).toLocaleDateString()}</span>}
-                  </span>
-                  <span className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-xs font-bold ${meta.badge}`}>
-                    <StatusIcon className="h-3.5 w-3.5" /> {meta.label}
-                  </span>
-                </button>
-              );
-            }) : (
-              <p className="p-6 text-sm text-slate-500">No documents uploaded.</p>
+            {documents.length ? (
+              documents.map((item) => {
+                const meta = statusMeta(item.status);
+                const StatusIcon = meta.icon;
+                const selected =
+                  selectedDocument?.documentId === item.documentId;
+                return (
+                  <button
+                    type="button"
+                    key={item.documentId}
+                    aria-pressed={selected}
+                    onClick={() => {
+                      setSelectedDocumentId(item.documentId);
+                      setIsDocumentPreviewOpen(true);
+                    }}
+                    className={`verification-document-row flex w-full items-center gap-3 p-4 text-left transition ${selected ? "bg-blue-50/50" : "hover:bg-blue-50/50"} ${meta.label === "Verified" ? "is-verified" : meta.label === "Rejected" ? "is-rejected" : "is-pending"}`}
+                  >
+                    {documentThumbnails[item.documentId] ? (
+                      <img
+                        src={documentThumbnails[item.documentId]}
+                        alt=""
+                        className="h-14 w-16 rounded-lg border border-slate-200 object-cover"
+                      />
+                    ) : (
+                      <span className="flex h-14 w-16 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-700">
+                        <FileText className="h-7 w-7" />
+                      </span>
+                    )}
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-bold text-slate-900">
+                        {documentName(item)}
+                      </span>
+                      <span className="mt-1 block truncate text-xs text-slate-500">
+                        {item.fileName}
+                      </span>
+                      {item.isAdditionalDocument && (
+                        <span className="mt-1 inline-flex rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700">
+                          Additional Document
+                          {employmentTypeLabel(item.employmentType)
+                            ? ` · ${employmentTypeLabel(item.employmentType)}`
+                            : ""}
+                        </span>
+                      )}
+                      {item.uploadDate && (
+                        <span className="mt-1 block text-[11px] text-slate-400">
+                          Uploaded{" "}
+                          {new Date(item.uploadDate).toLocaleDateString()}
+                        </span>
+                      )}
+                    </span>
+                    <span
+                      className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-xs font-bold ${meta.badge}`}
+                    >
+                      <StatusIcon className="h-3.5 w-3.5" /> {meta.label}
+                    </span>
+                  </button>
+                );
+              })
+            ) : (
+              <p className="p-6 text-sm text-slate-500">
+                No documents uploaded.
+              </p>
             )}
           </div>
           {selectedDocument && (
@@ -789,7 +1114,9 @@ export default function VerificationResultsPage({ profile = {} }) {
                   <Eye className="h-4 w-4 text-blue-700" />
                   Document preview
                 </span>
-                <ChevronDown className={`h-4 w-4 text-slate-500 transition-transform ${isDocumentPreviewOpen ? "rotate-180" : ""}`} />
+                <ChevronDown
+                  className={`h-4 w-4 text-slate-500 transition-transform ${isDocumentPreviewOpen ? "rotate-180" : ""}`}
+                />
               </button>
               <div
                 id="document-preview-content"
@@ -805,13 +1132,19 @@ export default function VerificationResultsPage({ profile = {} }) {
                       alt={selectedDocument.fileName}
                       className="max-h-[420px] max-w-full object-contain"
                     />
-                  ) : Object.prototype.hasOwnProperty.call(documentThumbnails, selectedDocument.documentId) ? (
-                    <p className="text-sm text-slate-500">Image preview could not be loaded.</p>
+                  ) : Object.prototype.hasOwnProperty.call(
+                      documentThumbnails,
+                      selectedDocument.documentId,
+                    ) ? (
+                    <p className="text-sm text-slate-500">
+                      Image preview could not be loaded.
+                    </p>
                   ) : (
                     <p className="text-sm text-slate-500">Loading document…</p>
                   )
                 ) : selectedDocument.mimeType === "application/pdf" ? (
-                  documentPdfPreview.documentId === selectedDocument.documentId && documentPdfPreview.url ? (
+                  documentPdfPreview.documentId ===
+                    selectedDocument.documentId && documentPdfPreview.url ? (
                     <iframe
                       title={selectedDocument.fileName}
                       src={documentPdfPreview.url}
@@ -819,7 +1152,8 @@ export default function VerificationResultsPage({ profile = {} }) {
                     />
                   ) : (
                     <p className="text-sm text-slate-500">
-                      {documentPdfPreview.documentId === selectedDocument.documentId && documentPdfPreview.error
+                      {documentPdfPreview.documentId ===
+                        selectedDocument.documentId && documentPdfPreview.error
                         ? documentPdfPreview.error
                         : "Loading document…"}
                     </p>
@@ -833,7 +1167,6 @@ export default function VerificationResultsPage({ profile = {} }) {
             </div>
           )}
         </article>
-
       </section>
 
       <section className="hidden grid gap-4 xl:grid-cols-[1.65fr_1fr]">
@@ -911,7 +1244,9 @@ export default function VerificationResultsPage({ profile = {} }) {
           <p className="mt-1 text-xs">
             {finalized
               ? "Staff-finalized document review"
-              : "Automated checks only · authenticity not confirmed"}
+              : bankStatementDocuments.length
+                ? "Ordinary documents are upload-only; Bank Statement processing is separate."
+                : "Upload completeness only; document contents and authenticity are not assessed."}
           </p>
         </article>
       </section>
@@ -937,475 +1272,51 @@ export default function VerificationResultsPage({ profile = {} }) {
       </section>
 
       <section className="hidden rounded-2xl border border-blue-200 bg-blue-50 p-5 shadow-sm">
-        <h2 className="font-bold text-blue-950">Document-based assessment score</h2>
+        <h2 className="font-bold text-blue-950">
+          Document submission completeness
+        </h2>
         <p className="mt-2 text-3xl font-extrabold text-blue-900">
           {summary.documentAssessmentScore ?? summary.documentReadiness ?? 0}%
         </p>
         <p className="mt-1 text-sm text-blue-900">
-          Earned {summary.earnedPoints ?? summary.verifiedPoints ?? 0} / {summary.maximumPoints ?? summary.totalAvailablePoints ?? 0} configured points
+          Earned {summary.earnedPoints ?? summary.verifiedPoints ?? 0} /{" "}
+          {summary.maximumPoints ?? summary.totalAvailablePoints ?? 0}{" "}
+          configured points
         </p>
         <p className="mt-1 text-xs text-blue-800">
-          Required completed: {summary.verifiedRequiredDocuments ?? 0} / {summary.totalRequiredDocuments ?? 0} · Missing: {summary.missingRequiredDocuments?.length ?? 0} · Processing: {summary.processingDocuments ?? 0} · Rejected: {summary.rejectedDocuments ?? 0} · Needs review: {summary.needsReviewDocuments ?? 0}
+          Required uploaded: {summary.uploadedRequiredDocuments ?? 0} /{" "}
+          {summary.totalRequiredDocuments ?? 0} · Missing:{" "}
+          {summary.missingRequiredDocuments?.length ?? 0} · Processing:{" "}
+          {summary.processingDocuments ?? 0} · Rejected:{" "}
+          {summary.rejectedDocuments ?? 0} · Needs review:{" "}
+          {summary.needsReviewDocuments ?? 0}
         </p>
         <p className="mt-1 text-xs text-blue-800">
-          Last calculated: {summary.lastCalculationAt ? new Date(summary.lastCalculationAt).toLocaleString() : "Not calculated"}
+          Last calculated:{" "}
+          {summary.lastCalculationAt
+            ? new Date(summary.lastCalculationAt).toLocaleString()
+            : "Not calculated"}
         </p>
       </section>
 
-      <p className="hidden flex items-start gap-2 rounded-xl border border-blue-200 bg-blue-50 p-3 text-sm text-blue-950">
-        <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-        OCR and automated consistency checks do not prove document authenticity
-        or determine visa approval. Only a recorded staff decision is shown as
-        finalized.
-      </p>
-
-      <section className="grid gap-4">
-        <article className="verification-panel overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-          <div className="flex items-center justify-between border-b border-slate-100 bg-white px-4 py-3 text-sm font-bold text-slate-900">
-            <span className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-blue-700" />
-            Automated verification results
-            </span>
-            <span className="text-xs font-semibold text-blue-700">View detailed report →</span>
-          </div>
-          <div className="grid divide-y divide-slate-200 md:grid-cols-3 md:divide-x md:divide-y-0">
-            <div className="p-4">
-              <h3 className="text-sm font-bold text-slate-900">OCR results</h3>
-              <p className="mt-2 text-sm font-semibold text-slate-800">
-                {summary.ocrCompletedDocuments ?? 0}/{summary.totalDocuments ?? documents.length} documents
-              </p>
-              <p className="mt-1 text-xs text-slate-600">{processedPages}/{totalPages} pages · {summary.documentProcessingStatus || "Status unavailable"}</p>
-            </div>
-            <div className="p-4">
-              <h3 className="text-sm font-bold text-slate-900">Field checks</h3>
-              <p className="mt-2 text-sm font-semibold text-slate-800">{passedChecks.length}/{allChecks.length} passed</p>
-              <p className="mt-1 text-xs text-slate-600">{summary.automatedVerificationStatus || "Status unavailable"}</p>
-            </div>
-            <div className="p-4">
-              <h3 className="text-sm font-bold text-slate-900">Consistency</h3>
-              {bankDocuments.length ? (
-                bankDocuments.map((item) => (
-                  <div key={item.documentId} className="mt-2 text-xs text-slate-600">
-                    <p className="truncate">{item.fileName}</p>
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      <span className="rounded-full bg-slate-100 px-2 py-1">{item.abaStatementAnalysis?.reviewStatus || item.bankStatementAnalysis.financialRequirementStatus || "Status unavailable"}</span>
-                      <span className="rounded-full bg-slate-100 px-2 py-1">{item.abaStatementAnalysis?.reconciliationStatus || item.bankStatementAnalysis.reconciliation?.status || "Reconciliation unavailable"}</span>
-                    </div>
-                  </div>
-                ))
-              ) : (
-                <p className="mt-3 text-xs text-slate-500">
-                  No bank statement consistency result available.
-                </p>
-              )}
-            </div>
-          </div>
-          {unresolvedChecks.length > 0 && (
-            <details className="border-t border-amber-200 bg-amber-50 p-4">
-              <summary className="cursor-pointer text-sm font-bold text-amber-900">
-                {unresolvedChecks.length} check{unresolvedChecks.length === 1 ? "" : "s"} need review
-              </summary>
-              <ul className="mt-3 grid gap-2 text-xs text-amber-900 sm:grid-cols-2">
-                {unresolvedChecks.map((check, index) => (
-                  <li key={`${check.fileName}-${check.code}-${index}`}>
-                    {check.fileName}: {check.label} · {check.status}
-                  </li>
-                ))}
-              </ul>
-            </details>
-          )}
-        </article>
-      </section>
-
-      <section className="grid gap-4">
-        <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="flex items-start gap-3">
-            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-700">
-              <CircleCheck className="h-5 w-5" />
-            </span>
-            <div>
-              <h2 className="font-bold text-slate-900">Verification summary</h2>
-              <p className="mt-1 text-sm text-slate-500">
-                Document workflow progress at a glance
-              </p>
-            </div>
-          </div>
-          <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-            {verificationSummaryMetrics.map((item) => (
-              <div
-                key={item.label}
-                className="rounded-xl border border-slate-100 bg-slate-50/80 p-4"
-              >
-                <p className="text-xs font-medium text-slate-500">{item.label}</p>
-                <p className="mt-2 text-2xl font-bold tracking-tight text-slate-900">
-                  {item.value}
-                </p>
-                {item.detail && (
-                  <p className="mt-1 text-xs text-slate-500">{item.detail}</p>
-                )}
-              </div>
-            ))}
-          </div>
-          <p className="mt-4 border-t border-slate-100 pt-3 text-xs text-slate-500">
-            Workflow indicators only; they do not represent visa approval probability.
-          </p>
-        </article>
-        {readiness && summary.scoringVersion !== "evidence-v3" && (
-          <article className="rounded-2xl border border-indigo-200 bg-white p-5 shadow-sm">
-            <div className="flex flex-wrap items-start justify-between gap-4">
-              <div>
-                <p className="text-sm font-semibold text-indigo-700">Document Requirement Score</p>
-                <p className="mt-1 text-xs text-slate-500">Calculated from the application's saved Requirements Management configuration</p>
-              </div>
-              <div className="text-right">
-                <p className="text-4xl font-extrabold text-slate-900">{readiness.score}%</p>
-                <p className="text-xs font-semibold text-slate-500">{readiness.earnedPoints} / {readiness.maximum} points</p>
-              </div>
-            </div>
-            <div className="mt-3 h-3 overflow-hidden rounded-full bg-slate-100">
-              <div className="h-full rounded-full bg-indigo-600" style={{ width: `${Math.max(0, Math.min(100, readiness.score || 0))}%` }} />
-            </div>
-            {readiness.manualReviewRequired && (
-              <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-                <strong>Manual review required:</strong> One or more documents are processing, incomplete, or awaiting review.
-                {readiness.reviewFlags?.length > 0 && <p className="mt-1">{readiness.reviewFlags.join(" · ")}</p>}
-              </div>
-            )}
-            {readiness.gateApplied && (
-              <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-                <strong>Required-document gate:</strong> Required items remain incomplete.
-                {readiness.missingRequiredDocuments?.length > 0 && <p className="mt-1">Missing: {readiness.missingRequiredDocuments.join(", ")}</p>}
-              </div>
-            )}
-            <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-              {Object.entries(readiness.components || {}).map(([key, item]) => (
-                <div key={key} className="min-h-20 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
-                  <p className="text-xs font-medium capitalize text-slate-500">
-                    {item.label || key.replaceAll("_", " ")}
-                  </p>
-                  <p className="mt-1 text-lg font-bold text-slate-900">
-                    {item.points == null ? "Not available" : item.points} / {item.maximum}
-                  </p>
-                  {key === "bank_statement" && (
-                    <>
-                      <p className="mt-2 text-xs text-slate-500">
-                        OCR confidence: {item.ocrConfidence == null ? "Unavailable" : `${Math.round(item.ocrConfidence * 100)}%`}
-                        {" · "}Balance reconciliation: {item.balanceReconciliationStatus || "NOT_AVAILABLE"}
-                      </p>
-                      {Object.keys(item.fieldConfidence || {}).length > 0 && (
-                        <details className="mt-2 text-xs text-slate-600">
-                          <summary className="cursor-pointer font-semibold">
-                            OCR field confidence
-                          </summary>
-                          <ul className="mt-2 space-y-1 text-slate-500">
-                            {Object.entries(item.fieldConfidence).map(([field, evidence]) => (
-                              <li key={field}>
-                                {field}: {evidence.confidence == null ? "confidence unavailable" : `${Math.round(evidence.confidence * 100)}%`}
-                              </li>
-                            ))}
-                          </ul>
-                        </details>
-                      )}
-                    </>
-                  )}
-                </div>
-              ))}
-            </div>
-            {readiness.recommendations?.length > 0 && (
-              <div className="mt-4">
-                <h3 className="text-sm font-semibold text-slate-800">Recommended actions</h3>
-                <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-slate-600">
-                  {readiness.recommendations.map((tip) => <li key={tip}>{tip}</li>)}
-                </ul>
-              </div>
-            )}
-            <p className="mt-4 text-xs text-slate-500">{readiness.disclaimer}</p>
-          </article>
-        )}
-      </section>
-
-      <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+      <section id="document-verification-details" className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="flex items-center gap-2 bg-slate-900 px-4 py-3 text-sm font-bold text-white">
           <FileText className="h-4 w-4" />
-          Document verification details
+          Document upload and Bank Statement review details
         </div>
         {documents.length ? (
           <div className="divide-y divide-slate-100">
-            {documents.map((item) => {
-              const bankAssessment =
-                bankRequirementScores[item.documentId] ||
-                item.bankStatementAnalysis;
-              const bankAnalysis = item.bankStatementAnalysis || {};
-              const monthlyBalanceChecks =
-                bankAssessment?.monthlyBalanceChecks ||
-                bankAnalysis.monthlyBalanceChecks ||
-                [];
-              const computedBankScore = bankAssessment?.computedBankScore;
-              const confirmedBankScore = bankAssessment?.confirmedBankScore;
-              const bankScorePercentage =
-                computedBankScore?.available &&
-                computedBankScore.points != null &&
-                Number(computedBankScore.maximum) > 0
-                  ? (
-                      (Number(computedBankScore.points) /
-                        Number(computedBankScore.maximum)) *
-                      100
-                    ).toFixed(2)
-                  : null;
-              const requirementContribution =
-                bankAssessment?.requirementContribution;
-              const isBankStatement =
-                Boolean(bankAssessment) ||
-                /bank.*statement|bank_statement/i.test(
-                  `${item.requirementCode || ""} ${item.requirementName || ""}`,
-                );
-              return (
-              <details key={item.documentId} className="group p-4">
-                <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 text-sm">
-                  <span className="min-w-0 flex-1 truncate font-semibold text-slate-900">{item.fileName}</span>
-                  <span className="text-xs text-slate-600">{item.status}</span>
-                  {isBankStatement && <span className="rounded-full bg-teal-50 px-2.5 py-1 text-xs font-semibold text-teal-800">
-                    {computedBankScore?.available
-                      ? `Current calculated score: ${Number(computedBankScore.points).toFixed(2)} / ${computedBankScore.maximum}${bankScorePercentage == null ? "" : ` · ${bankScorePercentage}%`}`
-                      : "Score unavailable"}
-                  </span>}
-                </summary>
-                <div className="mt-4 space-y-4">
-                  {!isBankStatement && <p className="text-sm font-semibold text-slate-800">
-                    Score: {item.awardedPoints ?? "Not available"} / {item.assignedPoints ?? "Not available"}
-                  </p>}
-                  {isBankStatement && (
-                    <details className="rounded-lg border border-slate-200 px-3 py-1 text-xs text-slate-600">
-                      <summary className="cursor-pointer font-semibold">Score and review details</summary>
-                      <div className="grid gap-2 py-2 sm:grid-cols-2">
-                        <p>Document contribution: {requirementContribution?.available && requirementContribution.points != null
-                          ? `${Number(requirementContribution.points).toFixed(2)} / ${requirementContribution.maximum}`
-                          : `Unavailable / ${requirementContribution?.maximum ?? "—"}`}</p>
-                        <p>Confirmed score: {confirmedBankScore?.status === "CONFIRMED"
-                          ? `${confirmedBankScore.points} / ${confirmedBankScore.maximum}`
-                          : "Not yet confirmed"}</p>
-                      </div>
-                    </details>
-                  )}
-                  {isBankStatement && monthlyBalanceChecks.length > 0 && (
-                      <div className="rounded-lg border border-slate-200 bg-white p-3 text-xs">
-                        <p className="font-semibold text-slate-700">Monthly closing balances <span className="font-normal text-slate-500">· supporting evidence</span></p>
-                        <ul className="mt-2 grid gap-2 text-slate-600 sm:grid-cols-3">
-                          {monthlyBalanceChecks.map((month) => {
-                            const formatUsd = (value) => {
-                              const amount = Number(value);
-                              return value == null || !Number.isFinite(amount)
-                                ? "Unavailable"
-                                : `USD ${amount.toLocaleString("en-US", {
-                                    minimumFractionDigits: 2,
-                                    maximumFractionDigits: 2,
-                                  })}`;
-                            };
-                            const belowMinimum =
-                              month.minimumBalanceStatus === "BELOW_MINIMUM";
-                            return (
-                              <li key={month.month} className={`rounded-md p-2 ${belowMinimum ? "border border-red-200 bg-red-50" : "bg-slate-50"}`}>
-                                <strong className="text-slate-800">{month.month}</strong>
-                                {" · "}
-                                {belowMinimum ? (
-                                  <span className="font-semibold text-red-700">Below minimum · manual review</span>
-                                ) : month.closingBalance == null ? (
-                                  "Balance unavailable"
-                                ) : (
-                                  `${String(month.currency || "USD").toUpperCase()} ${Number(month.closingBalance).toLocaleString(
-                                    "en-US",
-                                    { minimumFractionDigits: 2, maximumFractionDigits: 2 },
-                                  )}`
-                                )}
-                                {belowMinimum && (
-                                  <span className="mt-1 block font-medium text-red-700">
-                                    Closing balance: {formatUsd(month.closingBalance)} · Minimum: {formatUsd(month.minimumRequired)} · Shortfall: {formatUsd(month.shortfall)}
-                                  </span>
-                                )}
-                                {month.sourcePage
-                                  ? <span className="mt-1 block text-slate-500">Page {month.sourcePage}{month.sourceTransaction ? ` · row ${month.sourceTransaction}` : ""}</span>
-                                  : ""}
-                              </li>
-                            );
-                          })}
-                        </ul>
-                      </div>
-                    )}
-                  <details className="text-xs text-slate-600">
-                    <summary className="cursor-pointer font-semibold">Document and OCR details</summary>
-                    <div className="mt-2 grid gap-2 sm:grid-cols-2">
-                      <p>Reference: {item.documentReference || "Unavailable"}</p>
-                      <p>OCR: {item.ocrStatus || "Unavailable"} · {item.pagesProcessed}/{item.totalPages} pages</p>
-                      <p>OCR confidence: {item.ocrConfidence == null ? "Unavailable" : `${Math.round(Number(item.ocrConfidence) * 100)}%`}</p>
-                      <p>Missing fields: {(item.missingFields || []).length ? item.missingFields.join(", ") : "None"}</p>
-                      {summary.scoringVersion !== "evidence-v3" && <p>Points: {item.awardedPoints}/{item.assignedPoints}</p>}
-                    </div>
-                  </details>
-                  {item.automatedVerification?.crossDocumentChecks?.some(
-                    (check) => check.status !== "PASSED",
-                  ) && (
-                    <details className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                      <summary className="cursor-pointer font-semibold">
-                        Other review notes ({item.automatedVerification.crossDocumentChecks.filter((check) => check.status !== "PASSED").length})
-                      </summary>
-                      <ul className="mt-2 list-disc space-y-1 pl-5">
-                        {item.automatedVerification.crossDocumentChecks
-                          .filter((check) => check.status !== "PASSED")
-                          .map((check) => <li key={check.code}>{check.label}: {check.reason}</li>)}
-                      </ul>
-                    </details>
-                  )}
-                  {item.automatedVerification && !item.abaStatementAnalysis && (
-                    <AutomatedVerificationReport
-                      verification={item.automatedVerification}
-                      isPhoto={isPhotoDocument(item)}
-                    />
-                  )}
-                  {item.abaStatementAnalysis && canManage && (
-                    <AbaBankPanel documentId={item.documentId} applicationId={applicationId} canManage={canManage} onChange={loadResults} />
-                  )}
-                  {item.bankStatementAnalysis && !item.abaStatementAnalysis && (
-                      <BankStatementAnalysis
-                        analysis={item.bankStatementAnalysis}
-                        documentId={item.documentId}
-                        canManage={canManage}
-                        onChange={loadResults}
-                        requirementScore={{
-                          ...(bankRequirementScores[item.documentId] || {}),
-                          maximumConfiguredPoints:
-                            bankRequirementScores[item.documentId]?.bankDiagnosticScore
-                              ? (summary.requirementScores || []).find(
-                                  (requirement) =>
-                                    String(requirement.requirementId || requirement._id) === String(item.requirementId),
-                                )?.configuredPoints || item.assignedPoints || 0
-                              : item.assignedPoints || 0,
-                        }}
-                      />
-                  )}
-                  {(item.verificationComments || item.rejectionReason) && (
-                    <p className="text-sm text-slate-600">
-                      {item.verificationComments || item.rejectionReason}
-                    </p>
-                  )}
-                  {canManage &&
-                    !finalized &&
-                    !item.abaStatementAnalysis &&
-                    (isPhotoDocument(item) ||
-                      item.ocrStatus === "OCR_COMPLETED") && (
-                    <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="text-sm font-semibold text-amber-900">
-                          Staff review / override
-                        </p>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() =>
-                            rerunDocumentVerification(item.documentId)
-                          }
-                          className="rounded-lg border border-blue-300 bg-white px-3 py-1.5 text-xs font-semibold text-blue-800 disabled:opacity-50"
-                        >
-                          Rerun automated checks
-                        </button>
-                      </div>
-                      <div className="grid gap-2 sm:grid-cols-[180px_1fr_auto]">
-                        <select
-                          aria-label={`Review status for ${item.fileName}`}
-                          value={
-                            reviewForms[item.documentId]?.status ||
-                            "NEEDS_REVIEW"
-                          }
-                          onChange={(event) =>
-                            setReviewForms((current) => ({
-                              ...current,
-                              [item.documentId]: {
-                                ...current[item.documentId],
-                                status: event.target.value,
-                              },
-                            }))
-                          }
-                          className="rounded-lg border border-amber-300 bg-white px-3 py-2 text-sm"
-                        >
-                          <option value="NEEDS_REVIEW">Needs review</option>
-                          <option value="VERIFIED">Verified</option>
-                          <option value="REJECTED">Rejected</option>
-                          <option value="INSUFFICIENT_DATA">
-                            Insufficient data
-                          </option>
-                        </select>
-                        <input
-                          aria-label={`Review reason for ${item.fileName}`}
-                          value={reviewForms[item.documentId]?.reason || ""}
-                          onChange={(event) =>
-                            setReviewForms((current) => ({
-                              ...current,
-                              [item.documentId]: {
-                                ...current[item.documentId],
-                                reason: event.target.value,
-                              },
-                            }))
-                          }
-                          placeholder="Required reason for this review or override"
-                          className="min-w-0 rounded-lg border border-amber-300 bg-white px-3 py-2 text-sm"
-                        />
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => reviewDocument(item)}
-                          className="rounded-lg bg-amber-800 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"
-                        >
-                          Save review
-                        </button>
-                      </div>
-                      {item.manualReviewHistory?.length > 0 && (
-                        <ul className="space-y-1 text-xs text-amber-950">
-                          {item.manualReviewHistory.map((review, index) => (
-                            <li key={`${review.reviewedAt}-${index}`}>
-                              {review.status} · {review.reason} ·{" "}
-                              {review.reviewedAt
-                                ? new Date(review.reviewedAt).toLocaleString()
-                                : "time unavailable"}
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
-                  )}
-                  {Object.keys(item.extractedFields || {}).length > 0 && (
-                    <details className="rounded-lg bg-slate-50 p-3">
-                      <summary className="cursor-pointer text-sm font-semibold text-slate-800">
-                        Extracted fields
-                      </summary>
-                      <dl className="mt-3 grid gap-2 text-xs sm:grid-cols-2">
-                        {Object.entries(item.extractedFields).map(
-                          ([key, value]) => (
-                            <div key={key} className="min-w-0">
-                              <dt className="font-medium text-slate-500">
-                                {key}
-                              </dt>
-                              <dd className="break-words text-slate-800">
-                                {Array.isArray(value)
-                                  ? `${value.length} entries`
-                                  : value && typeof value === "object"
-                                    ? JSON.stringify(value)
-                                    : String(value ?? "—")}
-                              </dd>
-                            </div>
-                          ),
-                        )}
-                      </dl>
-                    </details>
-                  )}
-                </div>
-              </details>
-              );
-            })}
+            {verificationDocumentRows}
           </div>
         ) : (
           <p className="p-5 text-sm text-slate-500">No documents uploaded.</p>
         )}
       </section>
 
-      <section className="verification-invoice" aria-label="Visa service invoice">
+      <section
+        className="verification-invoice"
+        aria-label="Visa service invoice"
+      >
         <header className="verification-invoice-header">
           <div className="verification-invoice-brand">
             <span>V</span>
@@ -1417,14 +1328,22 @@ export default function VerificationResultsPage({ profile = {} }) {
           </div>
           <div className="verification-invoice-number">
             <span>Invoice</span>
-            <strong>{receiptNumber || application.applicationNumber || `INV-${applicationId.slice(-8).toUpperCase()}`}</strong>
+            <strong>
+              {receiptNumber ||
+                application.applicationNumber ||
+                `INV-${applicationId.slice(-8).toUpperCase()}`}
+            </strong>
           </div>
         </header>
 
         <div className="verification-invoice-meta">
           <div>
             <span>Issue date</span>
-            <strong>{reportDate ? new Date(reportDate).toLocaleDateString("en-US") : "—"}</strong>
+            <strong>
+              {reportDate
+                ? new Date(reportDate).toLocaleDateString("en-US")
+                : "—"}
+            </strong>
           </div>
           <div>
             <span>Payment status</span>
@@ -1435,12 +1354,32 @@ export default function VerificationResultsPage({ profile = {} }) {
         <div className="verification-invoice-section">
           <h2>Applicant information</h2>
           <div className="verification-invoice-grid">
-            <div><span>Applicant name</span><strong>{applicant.fullName || "—"}</strong></div>
-            <div><span>Passport number</span><strong>{applicant.passportNumber || "—"}</strong></div>
-            <div><span>Nationality</span><strong>{applicant.nationality || "—"}</strong></div>
-            <div><span>Destination country</span><strong>{application.destination || "—"}</strong></div>
-            <div><span>Visa type</span><strong>{application.visaTypeName || "—"}</strong></div>
-            <div><span>Application reference</span><strong>{application.applicationNumber || application.id || "—"}</strong></div>
+            <div>
+              <span>Applicant name</span>
+              <strong>{applicant.fullName || "—"}</strong>
+            </div>
+            <div>
+              <span>Passport number</span>
+              <strong>{applicant.passportNumber || "—"}</strong>
+            </div>
+            <div>
+              <span>Nationality</span>
+              <strong>{applicant.nationality || "—"}</strong>
+            </div>
+            <div>
+              <span>Destination country</span>
+              <strong>{application.destination || "—"}</strong>
+            </div>
+            <div>
+              <span>Visa type</span>
+              <strong>{application.visaTypeName || "—"}</strong>
+            </div>
+            <div>
+              <span>Application reference</span>
+              <strong>
+                {application.applicationNumber || application.id || "—"}
+              </strong>
+            </div>
           </div>
         </div>
 
@@ -1448,15 +1387,36 @@ export default function VerificationResultsPage({ profile = {} }) {
           <h2>Invoice details</h2>
           <table>
             <thead>
-              <tr><th>Description</th><th>Amount (USD)</th></tr>
+              <tr>
+                <th>Description</th>
+                <th>Amount (USD)</th>
+              </tr>
             </thead>
             <tbody>
-              <tr><td>Visa Application Service Fee</td><td>Not recorded</td></tr>
-              <tr><td>Document Preparation &amp; Review</td><td>Not recorded</td></tr>
-              <tr><td>Visa Application Government Fee</td><td>Not recorded</td></tr>
-              <tr><td>Additional Service Fee</td><td>Not recorded</td></tr>
-              <tr><td>Discount</td><td>Not recorded</td></tr>
-              <tr className="verification-invoice-total"><td>Total amount due</td><td>Not recorded</td></tr>
+              <tr>
+                <td>Visa Application Service Fee</td>
+                <td>Not recorded</td>
+              </tr>
+              <tr>
+                <td>Document Preparation &amp; Review</td>
+                <td>Not recorded</td>
+              </tr>
+              <tr>
+                <td>Visa Application Government Fee</td>
+                <td>Not recorded</td>
+              </tr>
+              <tr>
+                <td>Additional Service Fee</td>
+                <td>Not recorded</td>
+              </tr>
+              <tr>
+                <td>Discount</td>
+                <td>Not recorded</td>
+              </tr>
+              <tr className="verification-invoice-total">
+                <td>Total amount due</td>
+                <td>Not recorded</td>
+              </tr>
             </tbody>
           </table>
         </div>
@@ -1482,9 +1442,14 @@ export default function VerificationResultsPage({ profile = {} }) {
             <h2>Terms &amp; conditions</h2>
             <ol>
               <li>Payment must be made by the due date stated above.</li>
-              <li>Government visa fees are subject to the applicable authority.</li>
+              <li>
+                Government visa fees are subject to the applicable authority.
+              </li>
               <li>Service fees are separate from government visa fees.</li>
-              <li>Visa approval is determined solely by the relevant immigration authority.</li>
+              <li>
+                Visa approval is determined solely by the relevant immigration
+                authority.
+              </li>
             </ol>
           </div>
           <div className="verification-invoice-signature">
@@ -1495,6 +1460,92 @@ export default function VerificationResultsPage({ profile = {} }) {
         </footer>
       </section>
 
+      {isDocumentPreviewOpen && selectedDocument && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 sm:p-6">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="document-preview-title"
+            className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
+          >
+            <header className="flex items-start justify-between gap-4 border-b border-slate-200 px-5 py-4">
+              <div className="min-w-0">
+                <h2
+                  id="document-preview-title"
+                  className="text-base font-bold text-slate-900"
+                >
+                  Document preview
+                </h2>
+                <p className="mt-1 truncate text-sm text-slate-600">
+                  {selectedDocument.fileName}
+                </p>
+              </div>
+              <button
+                type="button"
+                autoFocus
+                aria-label="Close preview"
+                onClick={() => setIsDocumentPreviewOpen(false)}
+                className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </header>
+            <div className="flex min-h-[300px] flex-1 items-center justify-center overflow-auto bg-slate-50 p-3">
+              {selectedDocument.mimeType?.startsWith("image/") ? (
+                documentThumbnails[selectedDocument.documentId] ? (
+                  <img
+                    src={documentThumbnails[selectedDocument.documentId]}
+                    alt={selectedDocument.fileName}
+                    className="max-h-[70vh] max-w-full object-contain"
+                  />
+                ) : Object.prototype.hasOwnProperty.call(
+                    documentThumbnails,
+                    selectedDocument.documentId,
+                  ) ? (
+                  <p className="text-sm text-slate-500">
+                    Image preview could not be loaded.
+                  </p>
+                ) : (
+                  <p className="text-sm text-slate-500">Loading document…</p>
+                )
+              ) : selectedDocument.mimeType === "application/pdf" ? (
+                documentPdfPreview.documentId ===
+                  selectedDocument.documentId && documentPdfPreview.url ? (
+                  <iframe
+                    title={selectedDocument.fileName}
+                    src={documentPdfPreview.url}
+                    className="h-[70vh] w-full rounded-lg bg-white"
+                  />
+                ) : (
+                  <p className="text-sm text-slate-500">
+                    {documentPdfPreview.documentId ===
+                      selectedDocument.documentId && documentPdfPreview.error
+                      ? documentPdfPreview.error
+                      : "Loading document…"}
+                  </p>
+                )
+              ) : (
+                <p className="text-sm text-slate-500">
+                  Preview is not available for this file type.
+                </p>
+              )}
+            </div>
+            <footer className="flex justify-end border-t border-slate-200 px-5 py-3">
+              <button
+                type="button"
+                disabled={downloadingDocumentId === selectedDocument.documentId}
+                onClick={() => downloadDocument(selectedDocument)}
+                className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <Download className="h-4 w-4" aria-hidden="true" />
+                {downloadingDocumentId === selectedDocument.documentId
+                  ? "Downloading…"
+                  : "Download original"}
+              </button>
+            </footer>
+          </section>
+        </div>
+      )}
     </main>
   );
 }

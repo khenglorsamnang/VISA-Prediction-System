@@ -24,6 +24,7 @@ from ..core.errors import APIError
 from ..services.bank_statement_scoring import calculate_document_verification_score
 from ..services.aba_integration import analyze_aba_pdf, aba_to_legacy_ocr, decrypted_render_bytes, reviewed_analysis
 from ..services.automated_document_verification import (
+    evaluate_document_configuration,
     evaluate_automated_document_verification,
 )
 from ..services.bank_statement_scoring import analyze_bank_statement
@@ -35,12 +36,21 @@ from ..services.document_metrics import (
     bank_requirement_points,
     summarize_documents,
 )
-from ..services.photo_validation import validate_applicant_photo
-from ..services.assessment_context import application_requirements, canonical_summary, policy_snapshot
+from ..services.document_processing_policy import is_bank_statement_requirement
+from ..services.assessment_context import (
+    application_requirements,
+    bank_statement_analysis_input_fingerprint,
+    bank_statement_analysis_thresholds_match_snapshot,
+    bank_statement_scoring_policy,
+    bank_statement_scoring_context,
+    canonical_summary,
+    policy_snapshot,
+)
 from ..services.readiness_scoring import calculate_bank_score_assessment
 from ..services.cross_document_consistency import (
     document_consistency_checks,
     document_kind,
+    has_bank_statement_blocking_checks,
 )
 from .document_workflow import (
     document_workflow_status,
@@ -59,6 +69,9 @@ _SIGNATURES = {
     ".jpeg": (b"\xff\xd8\xff",),
     ".png": (b"\x89PNG\r\n\x1a\n",),
 }
+_ADDITIONAL_DOCUMENT_EMPLOYMENT_TYPES = frozenset(
+    {"employee", "company", "businessOwner"}
+)
 _PRIVATE_DIR = PROJECT_ROOT / "backend" / "storage" / "private"
 _OCR_TASKS: dict[str, asyncio.Task[None]] = {}
 _MAX_OCR_ATTEMPTS = 3
@@ -67,15 +80,7 @@ _PDF_PASSWORDS: dict[str, str] = {}
 
 
 def _is_bank_requirement(requirement: dict[str, Any], document: dict[str, Any] | None = None) -> bool:
-    value = " ".join(
-        str(item or "")
-        for item in (
-            requirement.get("code"),
-            requirement.get("name"),
-            (document or {}).get("requirementCode"),
-        )
-    ).casefold()
-    return "bank" in value and ("statement" in value or "3 month" in value or "3_month" in value)
+    return is_bank_statement_requirement(requirement, document)
 
 
 def _aba_review_messages(analysis: dict[str, Any]) -> list[str]:
@@ -88,7 +93,12 @@ def _aba_review_messages(analysis: dict[str, Any]) -> list[str]:
     return messages
 
 
-async def _refresh_application_score(database: AsyncDatabase, application: dict[str, Any] | None) -> None:
+async def _refresh_application_score(
+    database: AsyncDatabase,
+    application: dict[str, Any] | None,
+    *,
+    raise_on_error: bool = False,
+) -> None:
     """Keep the cached application summary current after document state changes."""
     if not application or not application.get("_id"):
         return
@@ -102,7 +112,15 @@ async def _refresh_application_score(database: AsyncDatabase, application: dict[
         if not requirements:
             requirements = application.get("requirementSnapshot") or []
         requirements = application_requirements(application, requirements)
-        requirements = [{**item, "requirementId": str(item.get("_id") or item.get("requirementId"))} for item in requirements]
+        requirements = [
+            {
+                **item,
+                "requirementId": str(
+                    item.get("requirementId") or item.get("_id")
+                ),
+            }
+            for item in requirements
+        ]
         documents = await database["documents"].find({"applicationId": str(application["_id"])}).to_list(length=None)
         documents = [d for d in documents if str(d.get("applicationId") or "") == str(application["_id"])]
         summary = canonical_summary(application, requirements, documents)
@@ -112,9 +130,14 @@ async def _refresh_application_score(database: AsyncDatabase, application: dict[
             {"_id": application["_id"]},
             {"$set": {
                 "completenessScore": summary["documentAssessmentScore"],
+                "documentAssessmentScore": summary["documentAssessmentScore"],
                 "documentReadiness": summary["documentAssessmentScore"],
                 "earnedPoints": summary["earnedPoints"],
                 "maximumPoints": summary["maximumPoints"],
+                "overallVerificationPercentage": summary.get(
+                    "overallVerificationPercentage",
+                    summary["documentAssessmentScore"],
+                ),
                 "verificationPercentage": summary["verificationPercentage"],
                 "submissionCompleteness": summary["submissionCompleteness"],
                 "verificationMetricsCurrent": summary.get("processingDocuments", 0) == 0,
@@ -130,13 +153,38 @@ async def _refresh_application_score(database: AsyncDatabase, application: dict[
                 "updatedAt": now,
             }},
         )
+        for document in documents:
+            synchronization = document.get("verificationSynchronization")
+            if (
+                str(document.get("status") or "").upper() == "VERIFIED"
+                and isinstance(synchronization, dict)
+                and synchronization.get("status") == "PENDING"
+            ):
+                await database["documents"].update_one(
+                    {
+                        "_id": document.get("_id"),
+                        "applicationId": str(application["_id"]),
+                        "status": "VERIFIED",
+                        "verificationSynchronization.status": "PENDING",
+                    },
+                    {
+                        "$set": {
+                            "verificationSynchronization.status": "COMPLETE",
+                            "verificationSynchronization.completedAt": now.isoformat(),
+                        }
+                    },
+                )
     except PyMongoError:
         logger.exception("Could not refresh application score")
+        if raise_on_error:
+            raise
 
 
 async def _refresh_cross_document_consistency(
     database: AsyncDatabase,
     application_id: str,
+    *,
+    raise_application_score_errors: bool = False,
 ) -> None:
     application = await database["visaapplications"].find_one(id_query(application_id))
     if not application:
@@ -202,12 +250,30 @@ async def _refresh_cross_document_consistency(
         aba_verified = False
         if kind == "bank_statement" and document.get("abaStatementAnalysis"):
             aba = document["abaStatementAnalysis"]
-            aba_verified = (
-                aba.get("reviewStatus") == "VERIFIED"
-                and aba.get("reconciliationStatus") == "RECONCILED"
-                and aba.get("statementStrengthScore") is not None
-                and not (aba.get("score") or {}).get("provisional")
+            finalized_bank_review = (
+                str(
+                    document.get("staffReviewStatus")
+                    or aba.get("staffReviewStatus")
+                    or ""
+                ).upper()
+                == "CONFIRMED"
+                and str(
+                    document.get("documentReviewStatus")
+                    or aba.get("documentReviewStatus")
+                    or ""
+                ).upper()
+                == "CONFIRMED"
+                and str(
+                    document.get("financialEvidenceStatus")
+                    or aba.get("financialEvidenceStatus")
+                    or ""
+                ).upper()
+                == "VERIFIED"
+                and str(aba.get("reviewStatus") or "").upper() == "VERIFIED"
+                and str(aba.get("reconciliationStatus") or "").upper()
+                == "RECONCILED"
             )
+            aba_verified = finalized_bank_review
             blockers = _aba_review_messages(aba)
             cross_checks.append(
                 {
@@ -227,10 +293,16 @@ async def _refresh_cross_document_consistency(
                 }
             )
         cross_failed = any(
-            str(item.get("status") or "").upper() != "PASSED"
+            str(item.get("status") or "").upper()
+            not in (
+                {"PASSED"}
+                if kind == "bank_statement"
+                else {"PASSED", "NOT_APPLICABLE"}
+            )
             for item in cross_checks
         )
         if kind == "bank_statement":
+            bank_document_blocked = has_bank_statement_blocking_checks(cross_checks)
             internal_checks_passed = (
                 aba_verified
                 if document.get("abaStatementAnalysis")
@@ -245,23 +317,37 @@ async def _refresh_cross_document_consistency(
                 base_status == "FAILED"
                 and str(document.get("ocrStatus") or "").upper() == "OCR_FAILED"
             ):
-                status = "FAILED"
+                verification_status = "FAILED"
             elif cross_failed:
-                status = "NEEDS_REVIEW"
+                verification_status = "NEEDS_REVIEW"
             elif base_status in {"REJECTED", "FAILED"}:
-                status = base_status
+                verification_status = base_status
             elif internal_checks_passed:
-                status = "VERIFIED"
+                verification_status = "VERIFIED"
             else:
-                status = "NEEDS_REVIEW"
+                verification_status = "NEEDS_REVIEW"
+
+            # Application-level cross-document issues remain visible in the
+            # automated assessment, but must not undo a completed bank review.
+            if (
+                aba_verified
+                and base_status not in {"REJECTED", "FAILED"}
+                and not bank_document_blocked
+                and str(document.get("ocrStatus") or "").upper() != "OCR_FAILED"
+            ):
+                document_status = "VERIFIED"
+            else:
+                document_status = verification_status
         else:
-            status = (
+            document_status = (
                 "NEEDS_REVIEW"
                 if cross_failed
                 else base_status
-                if base_status in {"VERIFIED", "REJECTED", "FAILED"}
+                if base_status
+                in {"VERIFIED", "REJECTED", "FAILED", "INSUFFICIENT_DATA", "PENDING"}
                 else "NEEDS_REVIEW"
             )
+            verification_status = document_status
         previous_cross_reasons = {
             str(item.get("reason") or "")
             for item in verification.get("crossDocumentChecks") or []
@@ -291,15 +377,15 @@ async def _refresh_cross_document_consistency(
             **verification,
             "baseStatus": base_status,
             "baseReasons": base_reasons,
-            "status": status,
+            "status": verification_status,
             "checks": [*base_checks, *cross_checks],
             "crossDocumentChecks": cross_checks,
             "reasons": reasons,
         }
         if (
-            str(document.get("status") or "").upper() == status
+            str(document.get("status") or "").upper() == document_status
             and verification.get("crossDocumentChecks") == cross_checks
-            and verification.get("status") == status
+            and verification.get("status") == verification_status
         ):
             continue
         history = list(document.get("automatedVerificationHistory") or [])
@@ -308,9 +394,9 @@ async def _refresh_cross_document_consistency(
             {"_id": document["_id"]},
             {
                 "$set": {
-                    "status": status,
-                    "workflowStatus": status,
-                    "automatedVerificationStatus": status,
+                    "status": document_status,
+                    "workflowStatus": document_status,
+                    "automatedVerificationStatus": verification_status,
                     "automatedVerification": updated_verification,
                     "automatedVerificationHistory": history,
                     "crossDocumentConsistency": cross_checks,
@@ -320,25 +406,66 @@ async def _refresh_cross_document_consistency(
         )
         updated_any = updated_any or bool(update_result.matched_count)
     if updated_any or documents:
-        await _refresh_application_score(database, application)
+        if raise_application_score_errors:
+            await _refresh_application_score(
+                database,
+                application,
+                raise_on_error=True,
+            )
+        else:
+            await _refresh_application_score(database, application)
 
 
 async def _persist_initial_bank_statement_analysis(
     document: dict[str, Any],
     database: AsyncDatabase,
 ) -> None:
-    if not _is_bank_requirement(
-        {"code": document.get("requirementCode")},
-        document,
-    ):
-        return
     fresh_document = await database["documents"].find_one(
         id_query(str(document.get("_id") or ""))
     )
-    if not fresh_document or isinstance(fresh_document.get("bankStatementAnalysis"), dict):
+    if not fresh_document:
+        return
+    if int(fresh_document.get("transactionSourceReviewRevision") or 0) > int(
+        fresh_document.get("bankStatementScoreRevision") or 0
+    ):
         return
     application_id = str(fresh_document.get("applicationId") or "")
     application = await database["visaapplications"].find_one(id_query(application_id))
+    snapshots = application_requirements(application or {}, [])
+    requirement = next(
+        (
+            item
+            for item in snapshots
+            if item.get("requirementId")
+            == str(fresh_document.get("requirementId") or "")
+        ),
+        {},
+    )
+    if not _is_bank_requirement(requirement or {"code": fresh_document.get("requirementCode")}, fresh_document):
+        return
+    scoring_context = bank_statement_scoring_context(
+        application or {},
+        fresh_document,
+    )
+    input_fingerprint = bank_statement_analysis_input_fingerprint(fresh_document)
+    existing_analysis = fresh_document.get("bankStatementAnalysis")
+    if (
+        isinstance(existing_analysis, dict)
+        and existing_analysis.get("visaRequirementConfigurationFingerprint")
+        == scoring_context["configurationFingerprint"]
+        and existing_analysis.get("bankAnalysisInputFingerprint")
+        == input_fingerprint
+        and bank_statement_analysis_thresholds_match_snapshot(
+            existing_analysis, scoring_context
+        )
+    ):
+        return
+    if isinstance(existing_analysis, dict) and not fresh_document.get("extractedFields"):
+        logger.warning(
+            "Kept existing bank analysis for document_id=%s because extracted fields are unavailable for recalculation",
+            fresh_document.get("_id"),
+        )
+        return
     owner_id = str(
         (application or {}).get("customer")
         or (application or {}).get("customerId")
@@ -358,13 +485,19 @@ async def _persist_initial_bank_statement_analysis(
         fresh_document.get("extractedFields") or {},
         raw_text=str(fresh_document.get("ocrText") or ""),
         applicant_name=str(applicant.get("fullName") or ""),
-        config=policy["bank_statement_scoring"],
+        config=bank_statement_scoring_policy(
+            policy["bank_statement_scoring"], scoring_context
+        ),
         financial_config=policy["financial_scoring"],
         ocr_complete=str(fresh_document.get("ocrStatus") or "").upper()
         == "OCR_COMPLETED",
         transaction_source_reviews=fresh_document.get("transactionSourceReviews") or {},
         document_id=str(fresh_document.get("_id") or ""),
     )
+    analysis["visaRequirementConfigurationFingerprint"] = scoring_context[
+        "configurationFingerprint"
+    ]
+    analysis["bankAnalysisInputFingerprint"] = input_fingerprint
     analysis.update(
         calculate_bank_score_assessment(
             fresh_document,
@@ -373,10 +506,100 @@ async def _persist_initial_bank_statement_analysis(
             requirement_maximum=fresh_document.get("requirementMaximumPoints"),
         )
     )
-    await database["documents"].update_one(
-        {"_id": fresh_document["_id"]},
-        {"$set": {"bankStatementAnalysis": analysis}},
+    latest_application = (
+        await database["visaapplications"].find_one(id_query(application_id))
+        if application_id
+        else None
     )
+    latest_context = bank_statement_scoring_context(
+        latest_application or {},
+        fresh_document,
+    )
+    if latest_context["configurationFingerprint"] != scoring_context["configurationFingerprint"]:
+        logger.warning(
+            "Skipped stale bank analysis for document_id=%s after VISA requirements changed",
+            fresh_document.get("_id"),
+        )
+        return
+    saved = await database["documents"].update_one(
+        {"_id": fresh_document["_id"], "updatedAt": fresh_document.get("updatedAt")},
+        {
+            "$set": {
+                "bankStatementAnalysis": analysis,
+                "updatedAt": datetime.now(timezone.utc),
+            }
+        },
+    )
+    if not saved.matched_count:
+        logger.warning(
+            "Skipped stale bank analysis for document_id=%s after document evidence changed",
+            fresh_document.get("_id"),
+        )
+
+
+async def _persist_bank_statement_requirement_validation(
+    application: dict[str, Any],
+    document: dict[str, Any],
+    requirement: dict[str, Any],
+    database: AsyncDatabase,
+) -> dict[str, Any]:
+    application_id = str(application.get("_id") or "")
+    document_id = str(document.get("_id") or "")
+    if not application_id or not document_id:
+        raise APIError(409, "Application and document identifiers are required for VISA validation")
+
+    scoring_context = bank_statement_scoring_context(application, document)
+    evidence_fingerprint = bank_statement_analysis_input_fingerprint(document)
+    existing = document.get("bankStatementRequirementValidation")
+    if (
+        isinstance(existing, dict)
+        and existing.get("applicationId") == application_id
+        and existing.get("documentId") == document_id
+        and existing.get("configurationFingerprint")
+        == scoring_context["configurationFingerprint"]
+        and existing.get("evidenceFingerprint") == evidence_fingerprint
+    ):
+        return existing
+
+    assessment = evaluate_document_configuration(
+        requirement,
+        document.get("extractedFields"),
+        document.get("bankStatementAnalysis"),
+    )
+    if assessment is None:
+        assessment = {
+            "status": "NOT_CONFIGURED",
+            "reason": "No complete saved VISA bank-statement configuration is available.",
+        }
+    document_reference = document.get("documentReference") or (
+        f"DOC-{document_id.replace('-', '')[:12].upper()}"
+    )
+    validation = {
+        **assessment,
+        "applicationId": application_id,
+        "documentId": document_id,
+        "documentReference": document_reference,
+        "requirementId": str(document.get("requirementId") or ""),
+        "visaTypeCode": application.get("visaTypeCode")
+        or application.get("visaType"),
+        "configurationFingerprint": scoring_context["configurationFingerprint"],
+        "evidenceFingerprint": evidence_fingerprint,
+        "evaluatedAt": datetime.now(timezone.utc),
+    }
+    update_query = {"_id": document["_id"]}
+    if document.get("updatedAt") is not None:
+        update_query["updatedAt"] = document["updatedAt"]
+    saved = await database["documents"].update_one(
+        update_query,
+        {"$set": {"bankStatementRequirementValidation": validation}},
+    )
+    if not saved.matched_count:
+        raise APIError(
+            409,
+            "The bank statement changed during VISA requirement validation; reload the results.",
+        )
+    document["bankStatementRequirementValidation"] = validation
+    return validation
 
 
 class OCRJobContract(BaseModel):
@@ -401,7 +624,7 @@ class OCRJobContract(BaseModel):
 def _document_type(requirement: dict[str, Any] | None) -> str:
     if not requirement:
         return "unknown"
-    if requirement.get("qualityScorer") == "ABA_STATEMENT_V1":
+    if is_bank_statement_requirement(requirement):
         return "bank_statement"
     code = re.sub(
         r"[^a-z0-9]+",
@@ -421,9 +644,6 @@ def _document_type(requirement: dict[str, Any] | None) -> str:
         "id_card",
         "identity_document",
         "nid",
-    }:
-        return "national_id"
-    if code in {
         "passport",
         "photo",
         "bank_statement",
@@ -432,7 +652,6 @@ def _document_type(requirement: dict[str, Any] | None) -> str:
         "salary_slip",
         "salary_certificate",
         "employment_certificate",
-        "national_id",
         "marriage_certificate",
         "birth_certificate",
         "invitation_letter",
@@ -443,11 +662,31 @@ def _document_type(requirement: dict[str, Any] | None) -> str:
         "travel_insurance",
     }:
         return {
+            "national_id_card": "national_id",
+            "nationalid": "national_id",
+            "nationalidcard": "national_id",
+            "national_identity": "national_id",
+            "national_identity_card": "national_id",
+            "identity_card": "national_id",
+            "id_card": "national_id",
+            "identity_document": "national_id",
+            "nid": "national_id",
             "salary_certificate": "salary_slip",
             "employment_certificate": "employment_letter",
             "flight_reservation": "flight_booking",
             "other_supporting_document": "other",
         }.get(code, code)
+    configured_type = re.sub(
+        r"[^a-z0-9]+",
+        "_",
+        str(requirement.get("documentType") or "").strip().casefold(),
+    ).strip("_")
+    if configured_type:
+        return {
+            "national_id": "national_id",
+            "employment_certificate": "employment_letter",
+            "other_supporting_documents": "other",
+        }.get(configured_type, configured_type)
     label = str(requirement.get("name") or "").casefold()
     if "passport" in label:
         return "passport"
@@ -463,8 +702,6 @@ def _document_type(requirement: dict[str, Any] | None) -> str:
         return "national_id"
     if "photo" in label or "photograph" in label:
         return "photo"
-    if "bank" in label:
-        return "bank_statement"
     if "fixed deposit" in label:
         return "fixed_deposit"
     if "employment" in label:
@@ -482,26 +719,6 @@ def _document_type(requirement: dict[str, Any] | None) -> str:
     if "flight" in label or "air ticket" in label:
         return "flight_booking"
     return "unknown"
-
-
-async def _is_photo_document(
-    database: AsyncDatabase,
-    document: dict[str, Any],
-) -> bool:
-    if _document_type(
-        {
-            "code": document.get("requirementCode"),
-            "name": document.get("requirementName"),
-        }
-    ) == "photo":
-        return True
-    requirement_id = document.get("requirementId")
-    if not requirement_id:
-        return False
-    requirement = await database["visarequirements"].find_one(
-        id_query(str(requirement_id))
-    )
-    return _document_type(requirement) == "photo"
 
 
 def _normalize_legacy_ocr_result(
@@ -835,7 +1052,7 @@ async def _run_automated_document_verification(
     database: AsyncDatabase,
     *,
     ocr_status: str,
-    ocr_confidence: float = 0,
+    ocr_confidence: float | None = None,
     extracted_fields: dict[str, Any] | None = None,
     content_hash: str | None = None,
     detected_document_type: str | None = None,
@@ -861,23 +1078,38 @@ async def _run_automated_document_verification(
         if owner_id
         else {}
     ) or {}
-    requirements = (application or {}).get("requirementSnapshot") or []
+    requirements = application_requirements(application or {}, [])
     requirement = next(
         (
             item
             for item in requirements
-            if str(item.get("requirementId") or item.get("_id") or "")
-            == str(document.get("requirementId") or "")
+            if item.get("requirementId") == str(document.get("requirementId") or "")
         ),
         {},
     )
-    if not requirement and document.get("requirementId"):
+    if (
+        not requirement
+        and not requirements
+        and document.get("requirementId")
+    ):
         requirement = (
             await database["visarequirements"].find_one(
                 id_query(str(document["requirementId"]))
             )
             or {}
         )
+    if not is_bank_statement_requirement(requirement, document):
+        raise APIError(
+            409,
+            "Content verification is only available for Bank Statements.",
+        )
+    if _is_bank_requirement(requirement, document):
+        await _persist_initial_bank_statement_analysis(document, database)
+        refreshed_document = await database["documents"].find_one(
+            id_query(str(document.get("_id") or ""))
+        )
+        if refreshed_document:
+            document = {**document, **refreshed_document}
     duplicate_reference = None
     active_documents = await database["documents"].find(
         {"applicationId": application_id}
@@ -912,40 +1144,6 @@ async def _run_automated_document_verification(
         if ocr_text is not None
         else document.get("ocrText", ""),
     }
-    is_photo = _document_type(requirement or {"code": document.get("requirementCode")}) == "photo"
-    if is_photo:
-        image_path = Path(str(document.get("storagePath") or "")).resolve()
-        try:
-            image_path.relative_to(_PRIVATE_DIR.resolve())
-            photo_content = image_path.read_bytes() if image_path.is_file() else b""
-        except (OSError, ValueError):
-            logger.warning(
-                "Photo image is unavailable for validation: document_id=%s",
-                document.get("_id"),
-            )
-            photo_content = b""
-        if photo_content:
-            verification_document["photoValidation"] = validate_applicant_photo(
-                photo_content,
-                str(document.get("fileName") or ""),
-                str(document.get("mimeType") or ""),
-                requirement.get("photoRules"),
-            )
-        else:
-            verification_document["photoValidation"] = {
-                "checks": [
-                    {
-                        "code": "PHOTO_VALIDATION_UNAVAILABLE",
-                        "label": "Photo image validation",
-                        "status": "NEEDS_REVIEW",
-                        "reason": "The stored image is unavailable; staff must inspect or request the photo again.",
-                        "fields": [],
-                    }
-                ],
-                "manualReviewRequired": bool(
-                    (requirement.get("photoRules") or {}).get("manualReviewRequired")
-                ),
-            }
     if content_hash:
         verification_document["contentHash"] = content_hash
     bank_statement_analysis = None
@@ -1032,22 +1230,12 @@ async def _run_automated_document_verification(
         "awardedPoints": (
             bank_requirement_points(bank_statement_analysis, assigned_points)
             if _is_bank_requirement(requirement, document) and result["status"] == "VERIFIED"
-            else round(assigned_points * float(result.get("photoPointsRatio") or 0), 2)
-            if is_photo and result["status"] != "REJECTED"
             else assigned_points if result["status"] == "VERIFIED" else 0
         ),
         "updatedAt": now,
     }
     if isinstance(bank_statement_analysis, dict):
         update["bankStatementAnalysis"] = bank_statement_analysis
-    if is_photo:
-        update.update(
-            {
-                "ocrStatus": "NOT_REQUIRED",
-                "ocrError": "",
-                "ocrMessage": "OCR is not required for applicant photos.",
-            }
-        )
     if verification_document.get("detectedDocumentType"):
         update["detectedDocumentType"] = verification_document[
             "detectedDocumentType"
@@ -1101,6 +1289,10 @@ async def _complete_local_aba(document: dict[str, Any], database: AsyncDatabase,
         application = await database["visaapplications"].find_one(
             id_query(str(fresh.get("applicationId") or ""))
         )
+        scoring_context = bank_statement_scoring_context(
+            application or {},
+            fresh,
+        )
         applicant_id = str(
             (application or {}).get("customer")
             or (application or {}).get("customerId")
@@ -1115,12 +1307,26 @@ async def _complete_local_aba(document: dict[str, Any], database: AsyncDatabase,
         compatibility_analysis = analyze_bank_statement(
             fields,
             raw_text="",
-            config=policy["bank_statement_scoring"],
+            config=bank_statement_scoring_policy(
+                policy["bank_statement_scoring"], scoring_context
+            ),
             financial_config=policy["financial_scoring"],
             applicant_name=str(applicant.get("fullName") or ""),
             ocr_complete=True,
             transaction_source_reviews=fresh.get("transactionSourceReviews") or {},
             document_id=str(fresh.get("_id") or ""),
+        )
+        compatibility_analysis[
+            "visaRequirementConfigurationFingerprint"
+        ] = scoring_context["configurationFingerprint"]
+        compatibility_analysis["bankAnalysisInputFingerprint"] = (
+            bank_statement_analysis_input_fingerprint(
+                {
+                    **fresh,
+                    "extractedFields": fields,
+                    "ocrStatus": "OCR_COMPLETED" if complete else "OCR_FAILED",
+                }
+            )
         )
         compatibility_analysis["evidenceConvention"] = "Legacy major-unit diagnostic only; authoritative ABA values are in abaStatementAnalysis."
         compatibility_analysis.update(
@@ -1134,6 +1340,23 @@ async def _complete_local_aba(document: dict[str, Any], database: AsyncDatabase,
                 requirement_maximum=fresh.get("requirementMaximumPoints"),
             )
         )
+    if complete:
+        latest_application = await database["visaapplications"].find_one(
+            id_query(str(fresh.get("applicationId") or ""))
+        )
+        latest_context = bank_statement_scoring_context(
+            latest_application or {},
+            fresh,
+        )
+        if (
+            latest_context["configurationFingerprint"]
+            != scoring_context["configurationFingerprint"]
+        ):
+            logger.warning(
+                "Skipped stale local bank analysis for document_id=%s after VISA requirements changed",
+                fresh.get("_id"),
+            )
+            return
     now = datetime.now(timezone.utc)
     await collection.update_one(
         {"_id": document["_id"], "ocrLeaseOwner": lease_id, "status": {"$nin": ["DELETED", "REPLACED"]}},
@@ -1211,6 +1434,25 @@ async def _process_document_ocr(
     storage_path = Path(str(document.get("storagePath") or ""))
     content_hash: str | None = None
     try:
+        if not is_bank_statement_requirement({}, document):
+            await collection.update_one(
+                {"_id": document["_id"], "ocrLeaseOwner": lease_id},
+                {
+                    "$set": {
+                        "status": "UPLOADED",
+                        "workflowStatus": "UPLOADED",
+                        "ocrStatus": "NOT_REQUIRED",
+                        "ocrPagesProcessed": 0,
+                        "ocrTotalPages": 0,
+                        "ocrProgressPercent": 0,
+                        "ocrMessage": (
+                            "Uploaded as evidence only; document contents are not processed."
+                        ),
+                        "updatedAt": datetime.now(timezone.utc),
+                    }
+                },
+            )
+            return
         storage_path.resolve().relative_to(_PRIVATE_DIR.resolve())
         if not storage_path.is_file():
             raise FileNotFoundError("Stored document file is unavailable.")
@@ -1220,14 +1462,6 @@ async def _process_document_ocr(
         requirement_code = _document_type(
             {"code": document.get("requirementCode")}
         )
-        if requirement_code == "photo":
-            await _run_automated_document_verification(
-                document,
-                database,
-                ocr_status="NOT_REQUIRED",
-                content_hash=content_hash,
-            )
-            return
         await collection.update_one(
             {"_id": document["_id"]},
             {
@@ -1379,11 +1613,23 @@ async def _process_document_ocr(
                             "OCR returned incomplete or inconsistent page results."
                         )
                     fields = result.get("fields")
+                    is_passport = str(requirement_code or "").casefold() == "passport"
+                    if is_passport:
+                        persisted_fields = fields if isinstance(fields, dict) else {}
+                        logger.info(
+                            "Passport OCR diagnostic stage=mongo_write_attempt "
+                            "full_name_present=%s surname_present=%s "
+                            "given_names_present=%s confidence=%s",
+                            bool(persisted_fields.get("fullName")),
+                            bool(persisted_fields.get("surname")),
+                            bool(persisted_fields.get("givenNames")),
+                            result.get("confidence"),
+                        )
                     bank_statement_check = _bank_statement_field_score(
                         requirement_code,
                         result,
                     )
-                    await collection.update_one(
+                    persistence_result = await collection.update_one(
                         {"_id": document["_id"]},
                         {
                             "$set": {
@@ -1399,7 +1645,11 @@ async def _process_document_ocr(
                                     for page in result["pages"]
                                 ],
                                 "ocrProgressPercent": 100,
-                                "ocrConfidence": float(result.get("confidence") or 0),
+                                "ocrConfidence": (
+                                    float(result["confidence"])
+                                    if isinstance(result.get("confidence"), (int, float))
+                                    else None
+                                ),
                                 "contentHash": content_hash,
                                 "ocrMessage": str(
                                     job.get("message")
@@ -1438,12 +1688,26 @@ async def _process_document_ocr(
                             }
                         },
                     )
+                    if is_passport:
+                        logger.info(
+                            "Passport OCR diagnostic stage=mongo_persisted "
+                            "document_matched=%s full_name_present=%s",
+                            persistence_result.matched_count > 0,
+                            bool(
+                                isinstance(fields, dict)
+                                and fields.get("fullName")
+                            ),
+                        )
                     if is_partial:
                         await _run_automated_document_verification(
                             document,
                             database,
                             ocr_status="OCR_PARTIAL",
-                            ocr_confidence=float(result.get("confidence") or 0),
+                            ocr_confidence=(
+                                float(result["confidence"])
+                                if isinstance(result.get("confidence"), (int, float))
+                                else None
+                            ),
                             extracted_fields=(
                                 fields if isinstance(fields, dict) else {}
                             ),
@@ -1466,7 +1730,11 @@ async def _process_document_ocr(
                         document,
                         database,
                         ocr_status="OCR_COMPLETED",
-                        ocr_confidence=float(result.get("confidence") or 0),
+                        ocr_confidence=(
+                            float(result["confidence"])
+                            if isinstance(result.get("confidence"), (int, float))
+                            else None
+                        ),
                         extracted_fields=(
                             fields if isinstance(fields, dict) else {}
                         ),
@@ -1577,16 +1845,44 @@ async def upload_document(
     application_id: str = Form(alias="applicationId"),
     requirement_id: str = Form(default="", alias="requirementId"),
     legacy_requirement_id: str = Form(default="", alias="requirement"),
+    additional_document_name: str = Form(
+        default="", alias="additionalDocumentName"
+    ),
+    employment_type: str = Form(default="", alias="employmentType"),
     replace_document_id: str | None = Form(default=None, alias="replaceDocumentId"),
     pdf_password: str = Form(default="", alias="pdfPassword"),
+    defer_processing: bool = Form(default=False, alias="deferProcessing"),
     database: AsyncDatabase = Depends(get_mongo_database),
     principal: dict[str, str] = Depends(get_current_principal),
 ) -> JSONResponse:
     requirement_id = requirement_id or legacy_requirement_id
+    additional_document_name = additional_document_name.strip()
+    employment_type = employment_type.strip()
     if len(pdf_password) > 1024:
         raise APIError(400, "PDF password must contain at most 1024 characters")
-    if not requirement_id:
+    if len(additional_document_name) > 120:
+        raise APIError(400, "Additional document name must contain at most 120 characters")
+    is_additional_document = bool(additional_document_name)
+    if (
+        is_additional_document
+        and employment_type not in _ADDITIONAL_DOCUMENT_EMPLOYMENT_TYPES
+    ):
+        return JSONResponse(
+            status_code=400,
+            content={"message": "A valid employment type is required for additional documents"},
+        )
+    if not requirement_id and not is_additional_document:
         return JSONResponse(status_code=400, content={"message": "Requirement ID is required"})
+    if requirement_id and is_additional_document:
+        return JSONResponse(
+            status_code=400,
+            content={"message": "A document cannot be both an additional document and a requirement upload"},
+        )
+    if is_additional_document and replace_document_id:
+        return JSONResponse(
+            status_code=400,
+            content={"message": "Additional documents cannot replace requirement documents"},
+        )
     if not file.filename:
         return JSONResponse(status_code=400, content={"message": "A document file is required"})
     safe_filename = Path(file.filename).name[:255]
@@ -1602,45 +1898,57 @@ async def upload_document(
         owner_id = str(application.get("customer") or application.get("customerId") or "")
         if principal["role"] == "CUSTOMER" and owner_id != principal["id"]:
             return JSONResponse(status_code=404, content={"message": "Application not found"})
-        current_requirements = await database["visarequirements"].find(
-            {"visaTypeId": application.get("visaTypeId"), "status": "ACTIVE"}
-        ).to_list(length=None)
-        application_snapshot = application_requirements(
-            application,
-            current_requirements or application.get("requirementSnapshot") or [],
-        )
-        requirement = next(
-            (
-                item
-                for item in application_snapshot
-                if str(item.get("requirementId") or item.get("_id") or "")
-                == requirement_id
-            ),
-            None,
-        )
-        if not requirement:
-            return JSONResponse(status_code=404, content={"message": "Requirement not found"})
-        if str(requirement.get("visaTypeId")) != str(application.get("visaTypeId")):
-            snapshot_ids = {
-                str(item.get("requirementId"))
-                for item in application.get("requirementSnapshot", [])
-            }
-            if requirement_id not in snapshot_ids:
-                return JSONResponse(status_code=400, content={"message": "Requirement does not belong to this application"})
+        requirement = None
+        if not is_additional_document:
+            current_requirements = await database["visarequirements"].find(
+                {"visaTypeId": application.get("visaTypeId"), "status": "ACTIVE"}
+            ).to_list(length=None)
+            application_snapshot = application_requirements(
+                application,
+                current_requirements or application.get("requirementSnapshot") or [],
+            )
+            requirement = next(
+                (
+                    item
+                    for item in application_snapshot
+                    if str(item.get("requirementId") or item.get("_id") or "")
+                    == requirement_id
+                ),
+                None,
+            )
+            if not requirement:
+                return JSONResponse(status_code=404, content={"message": "Requirement not found"})
+            if str(requirement.get("visaTypeId")) != str(application.get("visaTypeId")):
+                snapshot_ids = {
+                    str(item.get("requirementId"))
+                    for item in application.get("requirementSnapshot", [])
+                }
+                if requirement_id not in snapshot_ids:
+                    return JSONResponse(status_code=400, content={"message": "Requirement does not belong to this application"})
     except PyMongoError as error:
         logger.exception("Could not verify document upload: %s", error.__class__.__name__)
         raise APIError(503, "Document upload could not be verified") from error
 
-    detected_type = _document_type(requirement)
+    detected_type = "other" if is_additional_document else _document_type(requirement)
+    is_bank_statement = _is_bank_requirement(
+        requirement or {},
+        {"requirementCode": detected_type},
+    )
+    processing_deferred = defer_processing or not is_bank_statement
     max_size = (
         BANK_STATEMENT_MAX_FILE_SIZE
-        if detected_type == "bank_statement"
+        if is_bank_statement
+        else settings.max_file_size
+        if is_additional_document
         else min(
             int(requirement.get("maxFileSize") or settings.max_file_size),
             settings.max_file_size,
         )
     )
-    accepted = [str(item).lower().lstrip(".") for item in requirement.get("acceptedFormats", [])]
+    accepted = [
+        str(item).lower().lstrip(".")
+        for item in (requirement or {}).get("acceptedFormats", [])
+    ]
     if accepted and extension.lstrip(".") not in accepted:
         return JSONResponse(status_code=400, content={"message": "File format is not accepted for this requirement"})
     content = await file.read(max_size + 1)
@@ -1653,14 +1961,56 @@ async def upload_document(
         return JSONResponse(status_code=400, content={"message": "File content does not match its extension"})
 
     try:
-        duplicate = await database["documents"].find_one(
-            {
-                "applicationId": application_id,
-                "requirementId": requirement_id,
-                "status": {"$ne": "DELETED"},
-            }
-        )
-        if duplicate and not requirement.get("allowMultiple", False) and not replace_document_id:
+        if is_additional_document:
+            duplicate = None
+        elif detected_type == "bank_statement" and not replace_document_id:
+            maximum_files = requirement.get("maxFiles", 3)
+            if (
+                isinstance(maximum_files, bool)
+                or not isinstance(maximum_files, int)
+                or not 1 <= maximum_files <= 3
+            ):
+                raise APIError(
+                    500,
+                    "Bank Statement file limit configuration is invalid",
+                )
+            existing_documents = await database["documents"].find(
+                {
+                    "applicationId": application_id,
+                    "requirementId": requirement_id,
+                }
+            ).to_list(length=None)
+            active_documents = [
+                document
+                for document in existing_documents
+                if str(document.get("status") or "").upper()
+                not in {"DELETED", "REPLACED"}
+            ]
+            if len(active_documents) >= maximum_files:
+                return JSONResponse(
+                    status_code=409,
+                    content={
+                        "message": (
+                            f"A maximum of {maximum_files} bank statement files "
+                            "is allowed for this requirement"
+                        )
+                    },
+                )
+            duplicate = active_documents[0] if active_documents else None
+        else:
+            duplicate = await database["documents"].find_one(
+                {
+                    "applicationId": application_id,
+                    "requirementId": requirement_id,
+                    "status": {"$ne": "DELETED"},
+                }
+            )
+        if (
+            duplicate
+            and detected_type != "bank_statement"
+            and not requirement.get("allowMultiple", False)
+            and not replace_document_id
+        ):
             return JSONResponse(status_code=409, content={"message": "A document already exists for this requirement"})
         previous = (
             await database["documents"].find_one(id_query(replace_document_id))
@@ -1686,11 +2036,28 @@ async def upload_document(
             "customerId": str(application.get("customer") or application.get("customerId") or ""),
             "visaTypeId": str(application.get("visaTypeId") or ""),
             "requirementId": requirement_id,
-            "requirementMaximumPoints": requirement.get(
-                "maximumEarnedPoints",
-                requirement.get("weight", requirement.get("points", 0)),
+            "requirementMaximumPoints": (
+                0
+                if is_additional_document
+                else requirement.get(
+                    "maximumEarnedPoints",
+                    requirement.get("weight", requirement.get("points", 0)),
+                )
             ),
-            "requirementCode": detected_type,
+            "requirementCode": (
+                "other_supporting_document"
+                if is_additional_document
+                else detected_type
+            ),
+            **(
+                {
+                    "isAdditionalDocument": True,
+                    "additionalDocumentName": additional_document_name,
+                    "employmentType": employment_type,
+                }
+                if is_additional_document
+                else {}
+            ),
             "fileName": safe_filename,
             "mimeType": {
                 ".pdf": "application/pdf",
@@ -1700,9 +2067,17 @@ async def upload_document(
             }[extension],
             "size": len(content),
             "storagePath": str(storage_path),
-            "status": "PROCESSING",
-            "workflowStatus": "OCR_PENDING",
-            "ocrStatus": "OCR_PENDING",
+            "status": "UPLOADED" if processing_deferred else "PROCESSING",
+            "workflowStatus": (
+                "UPLOADED" if processing_deferred else "OCR_PENDING"
+            ),
+            "ocrStatus": (
+                "NOT_STARTED"
+                if defer_processing and is_bank_statement
+                else "NOT_REQUIRED"
+                if not is_bank_statement
+                else "OCR_PENDING"
+            ),
             "ocrPagesProcessed": 0,
             "ocrTotalPages": 0,
             "ocrPageNumbers": [],
@@ -1711,10 +2086,16 @@ async def upload_document(
             "ocrAttempt": 1,
             "ocrJobId": None,
             "ocrError": "",
-            "ocrMessage": "Reading document...",
+            "ocrMessage": (
+                "Uploaded as evidence only; document contents are not processed."
+                if not is_bank_statement
+                else "Bank statement processing starts after submission."
+                if defer_processing
+                else "Reading bank statement..."
+            ),
             "ocrResultStatus": "",
             "rejectionReason": "",
-            "ocrConfidence": 0,
+            "ocrConfidence": 0 if is_bank_statement else None,
             "extractedFields": {},
             "missingFields": [],
             "bankStatementCheckPercent": None,
@@ -1733,40 +2114,26 @@ async def upload_document(
             )
         updated_application = dict(application)
         updated_application["verificationMetricsCurrent"] = False
+        if not is_bank_statement:
+            updated_application["ordinaryRequirementAssessmentCurrent"] = False
         updated_application["updatedAt"] = now
         await database["visaapplications"].replace_one(
             {"_id": application["_id"]}, updated_application
         )
-        await _refresh_application_score(database, updated_application)
+        if not processing_deferred:
+            await _refresh_application_score(database, updated_application)
     except PyMongoError as error:
         if "storage_path" in locals():
             storage_path.unlink(missing_ok=True)
         logger.exception("Could not save uploaded document: %s", error.__class__.__name__)
         raise APIError(503, "Document could not be saved") from error
 
-    if detected_type == "photo":
-        try:
-            await _run_automated_document_verification(
-                document,
-                database,
-                ocr_status="NOT_REQUIRED",
-                content_hash=hashlib.sha256(content).hexdigest(),
-            )
-            document = (
-                await database["documents"].find_one(id_query(document_id))
-                or document
-            )
-        except PyMongoError as error:
-            logger.exception(
-                "Could not validate uploaded applicant photo: document_id=%s",
-                document_id,
-            )
-            raise APIError(503, "Applicant photo validation could not be saved") from error
-
-    if isinstance(pdf_password,str) and pdf_password:
+    if is_bank_statement and isinstance(pdf_password, str) and pdf_password:
         _PDF_PASSWORDS[document_id] = pdf_password
     pdf_password = ""
-    if detected_type != "photo" and not _schedule_document_ocr(document, database, 1):
+    if not processing_deferred and not _schedule_document_ocr(
+        document, database, 1
+    ):
         _PDF_PASSWORDS.pop(document_id, None)
         logger.error("Duplicate OCR task prevented for document_id=%s", document_id)
         document.update(
@@ -1795,7 +2162,7 @@ async def upload_document(
             "document": public_document(public_workflow_document(document)),
             "ocr": {
                 "status": document["ocrStatus"],
-                "confidence": 0,
+                "confidence": 0 if is_bank_statement else None,
                 "fields": {},
                 "missing_fields": [],
                 "pages_processed": 0,
@@ -1864,21 +2231,10 @@ async def retry_document_ocr(
         and str(document.get("customerId") or "") != principal["id"]
     ):
         return JSONResponse(status_code=404, content={"message": "Document not found"})
-    if await _is_photo_document(database, document):
-        await _run_automated_document_verification(
-            document,
-            database,
-            ocr_status="NOT_REQUIRED",
-            content_hash=document.get("contentHash"),
-        )
-        refreshed = await collection.find_one(id_query(document_id))
+    if not _is_bank_requirement({}, document):
         return JSONResponse(
-            content={
-                "document": public_document(
-                    public_workflow_document(refreshed or document)
-                ),
-                "message": "Photo checks completed; OCR is not required.",
-            }
+            status_code=409,
+            content={"message": "OCR retry is only available for Bank Statements."},
         )
     password = (payload or {}).get("pdfPassword")
     if password is not None and (not isinstance(password, str) or len(password) > 1024):
@@ -1950,9 +2306,16 @@ async def retry_document_ocr(
             },
         )
         if update_result.matched_count:
+            application_update = {
+                "verificationMetricsCurrent": False,
+                "predictionInputsCurrent": False,
+                "predictionStatus": "STALE",
+            }
+            if not _is_bank_requirement({}, document):
+                application_update["ordinaryRequirementAssessmentCurrent"] = False
             await database["visaapplications"].update_one(
                 id_query(str(document.get("applicationId") or "")),
-                {"$set": {"verificationMetricsCurrent": False, "predictionInputsCurrent": False, "predictionStatus": "STALE"}},
+                {"$set": application_update},
             )
     except PyMongoError as error:
         logger.exception("Could not retry OCR: document_id=%s", document_id)
@@ -2017,8 +2380,16 @@ async def retry_document_verification(
             return JSONResponse(
                 status_code=404, content={"message": "Document not found"}
             )
-        is_photo_document = _document_type({"code": document.get("requirementCode")}) == "photo"
-        if not has_completed_ocr(document) and not is_photo_document:
+        if not _is_bank_requirement({}, document):
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "message": (
+                        "Content verification retry is only available for Bank Statements."
+                    )
+                },
+            )
+        if not has_completed_ocr(document):
             return JSONResponse(
                 status_code=409,
                 content={
@@ -2028,12 +2399,12 @@ async def retry_document_verification(
         result = await _run_automated_document_verification(
             document,
             database,
-            ocr_status=(
-                str(document.get("ocrStatus") or "OCR_FAILED")
-                if is_photo_document
-                else "OCR_COMPLETED"
+            ocr_status="OCR_COMPLETED",
+            ocr_confidence=(
+                float(document["ocrConfidence"])
+                if isinstance(document.get("ocrConfidence"), (int, float))
+                else None
             ),
-            ocr_confidence=float(document.get("ocrConfidence") or 0),
             extracted_fields=document.get("extractedFields")
             if isinstance(document.get("extractedFields"), dict)
             else {},
@@ -2069,6 +2440,15 @@ async def ocr_document(
     requirement_code: str = Form(default="unknown", alias="requirement_code"),
     _principal: dict[str, str] = Depends(get_current_principal),
 ) -> JSONResponse:
+    normalized_requirement_code = requirement_code.strip().lower() or "unknown"
+    if not is_bank_statement_requirement({"code": normalized_requirement_code}):
+        await file.close()
+        return JSONResponse(
+            status_code=409,
+            content={
+                "message": "OCR is only available for Bank Statements."
+            },
+        )
     filename = Path(file.filename or "document").name
     extension = Path(filename).suffix.lower()
     signatures = _SIGNATURES.get(extension)
@@ -2078,10 +2458,9 @@ async def ocr_document(
             status_code=400,
             content={"message": "Only PDF, JPG, JPEG, and PNG files are supported"},
         )
-    normalized_requirement_code = requirement_code.strip().lower() or "unknown"
     max_file_size = (
         BANK_STATEMENT_MAX_FILE_SIZE
-        if normalized_requirement_code == "bank_statement"
+        if is_bank_statement_requirement({"code": normalized_requirement_code})
         else settings.max_file_size
     )
     content = await file.read(max_file_size + 1)
@@ -2171,9 +2550,16 @@ async def delete_document(
             {"_id": document["_id"]},
             {"$set": {"status": "DELETED", "updatedAt": datetime.now(timezone.utc)}},
         )
+        application_update = {
+            "verificationMetricsCurrent": False,
+            "predictionInputsCurrent": False,
+            "predictionStatus": "STALE",
+        }
+        if not _is_bank_requirement({}, document):
+            application_update["ordinaryRequirementAssessmentCurrent"] = False
         await database["visaapplications"].update_one(
             id_query(str(document.get("applicationId") or "")),
-            {"$set": {"verificationMetricsCurrent": False, "predictionInputsCurrent": False, "predictionStatus": "STALE"}},
+            {"$set": application_update},
         )
         application = await database["visaapplications"].find_one(
             id_query(str(document.get("applicationId") or ""))
@@ -2232,9 +2618,17 @@ async def review_document(
         document = await database["documents"].find_one(id_query(document_id))
         if not document:
             return JSONResponse(status_code=404, content={"message": "Document not found"})
+        if not _is_bank_requirement({}, document):
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "message": (
+                        "Ordinary documents are upload-only evidence and do not have content-review states."
+                    )
+                },
+            )
         if (
             not has_completed_ocr(document)
-            and _document_type({"code": document.get("requirementCode")}) != "photo"
         ):
             return JSONResponse(
                 status_code=409,

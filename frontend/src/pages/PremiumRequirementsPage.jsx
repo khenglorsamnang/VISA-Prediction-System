@@ -6,31 +6,31 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   CircleAlert,
-  ClipboardList,
   Clock3,
   Copy,
   Ellipsis,
   FileCheck2,
-  FilePlus2,
   FileText,
   Filter,
-  Globe2,
   History,
-  Image,
   ListFilter,
-  MapPin,
   Pencil,
   Plus,
   Search,
   ShieldCheck,
   Star,
   Trash2,
-  ArrowUpDown,
   X,
 } from "lucide-react";
 import { api } from "./pageUtils";
 import { useTranslation } from "react-i18next";
+import {
+  DOCUMENT_CATEGORY_SECTIONS,
+  EMPLOYMENT_DOCUMENT_SUBCATEGORIES,
+  getRequirementClassification,
+} from "../components/requirementSelection.js";
 import "./RequirementsPage.css";
 
 const EMPTY_VISA = {
@@ -42,6 +42,7 @@ const EMPTY_VISA = {
   visaClass: "S",
   applicantNationality: "KHM",
   additionalNotes: "",
+  applicantFieldConfiguration: [],
 };
 
 const EMPTY_REQUIREMENT = {
@@ -49,12 +50,51 @@ const EMPTY_REQUIREMENT = {
   required: true,
   conditional: false,
   weight: "",
+  category: "",
+  employmentSubcategory: "",
+  documentType: "OTHER_SUPPORTING_DOCUMENTS",
+  maxFiles: 3,
+  documentConfiguration: {},
   description: "",
   acceptedFormats: "pdf,jpg,jpeg,png",
   maxFileSize: 10485760,
   displayOrder: 0,
   allowMultiple: false,
   status: "ACTIVE",
+};
+
+const DOCUMENT_TYPES = [
+  ["PASSPORT", "Passport"],
+  ["PHOTO", "Photo"],
+  ["NATIONAL_ID", "National ID"],
+  ["BANK_STATEMENT", "Bank Statement"],
+  ["FIXED_DEPOSIT", "Fixed Deposit"],
+  ["EMPLOYMENT_CERTIFICATE", "Employment Certificate"],
+  ["BUSINESS_DOCUMENTS", "Business Documents"],
+  ["TRAVEL_ITINERARY", "Travel Itinerary"],
+  ["ACCOMMODATION", "Accommodation"],
+  ["OTHER_SUPPORTING_DOCUMENTS", "Other Supporting Documents"],
+];
+
+const documentTypeFromName = (item) => {
+  const identity = `${item.code || ""} ${item.name || ""}`.toLowerCase();
+  if (/bank.?statement/.test(identity)) return "BANK_STATEMENT";
+  if (/fixed.?deposit/.test(identity)) return "FIXED_DEPOSIT";
+  if (/passport/.test(identity)) return "PASSPORT";
+  if (/photo|photograph/.test(identity)) return "PHOTO";
+  if (/national.?id|identity.?card/.test(identity)) return "NATIONAL_ID";
+  if (/employment/.test(identity)) return "EMPLOYMENT_CERTIFICATE";
+  if (/business/.test(identity)) return "BUSINESS_DOCUMENTS";
+  if (/itinerary|flight.?booking/.test(identity)) return "TRAVEL_ITINERARY";
+  if (/accommodation|hotel/.test(identity)) return "ACCOMMODATION";
+  return "";
+};
+
+const inferDocumentType = (item) => {
+  const inferredType = documentTypeFromName(item);
+  if (inferredType) return inferredType;
+  if (item.documentType) return item.documentType;
+  return "OTHER_SUPPORTING_DOCUMENTS";
 };
 
 const POINTS_VALIDATION_MESSAGE = "Points must be between 0 and 100.";
@@ -83,19 +123,26 @@ const formatDate = (value, language) =>
         month: "short",
         day: "numeric",
       }).format(new Date(value))
-    : language === "kh" ? "មិនមានកំណត់ត្រា" : "Not recorded";
+    : language === "kh"
+      ? "មិនមានកំណត់ត្រា"
+      : "Not recorded";
 const translateDuration = (value, t) => {
   const match = String(value || "").match(/^(\d+)\s+(Days?|Years?)$/i);
   if (!match) return value;
   const isYear = match[2].toLowerCase().startsWith("y");
-  const key = `${match[1]}${isYear ? Number(match[1]) === 1 ? "Year" : "Years" : "Days"}`;
+  const key = `${match[1]}${isYear ? (Number(match[1]) === 1 ? "Year" : "Years") : "Days"}`;
   return t(key, { defaultValue: value });
 };
 const categoryCode = (category) =>
   CATEGORY_CODES[String(category || "").toLowerCase()] ||
-  String(category || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
+  String(category || "")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "")
+    .slice(0, 6);
 const durationCode = (validity) => {
-  const match = String(validity || "").match(/^(\d+)\s*(D|DAY|DAYS|Y|YEAR|YEARS)$/i);
+  const match = String(validity || "").match(
+    /^(\d+)\s*(D|DAY|DAYS|Y|YEAR|YEARS)$/i,
+  );
   if (!match) return "";
   const unit = match[2].toUpperCase().startsWith("Y") ? "Y" : "D";
   return `${Number(match[1])}${unit}`;
@@ -104,8 +151,12 @@ const makeVisaCode = (form, countries) => {
   const country = countries.find((item) => item._id === form.countryId);
   const duration = durationCode(form.validity);
   const stayDays = Number(form.allowedStayDays);
-  const nationality = String(form.applicantNationality || "").trim().toUpperCase();
-  const visaClass = String(form.visaClass || "").trim().toUpperCase();
+  const nationality = String(form.applicantNationality || "")
+    .trim()
+    .toUpperCase();
+  const visaClass = String(form.visaClass || "")
+    .trim()
+    .toUpperCase();
   if (
     !country ||
     !ENTRY_CODES[form.entryType] ||
@@ -126,10 +177,17 @@ function Toast({ message, type, onClose }) {
     return () => window.clearTimeout(timer);
   }, [message, onClose]);
   return (
-    <div className={`vreq-toast vreq-toast-${type}`} role={type === "error" ? "alert" : "status"}>
+    <div
+      className={`vreq-toast vreq-toast-${type}`}
+      role={type === "error" ? "alert" : "status"}
+    >
       {type === "error" ? <CircleAlert size={18} /> : <Check size={18} />}
       <span>{message}</span>
-      <button type="button" aria-label={t("dismissNotification")} onClick={onClose}>
+      <button
+        type="button"
+        aria-label={t("dismissNotification")}
+        onClick={onClose}
+      >
         <X size={16} />
       </button>
     </div>
@@ -153,10 +211,57 @@ function RequirementEditor({
   canRemove,
 }) {
   const { t } = useTranslation();
+  const [collapsed, setCollapsed] = useState(Boolean(item.name.trim()));
+  const configuration = item.documentConfiguration || {};
+  const isCollapsed = collapsed && Boolean(item.name.trim());
+  const changeName = (name) => {
+    const detectedType = documentTypeFromName({ ...item, name });
+    const currentType = inferDocumentType(item);
+    const nextType = detectedType || currentType;
+    onChange({
+      ...item,
+      name,
+      ...(detectedType ? { documentType: detectedType } : {}),
+      ...(nextType !== currentType ? { documentConfiguration: {} } : {}),
+    });
+  };
+  const category = DOCUMENT_CATEGORY_SECTIONS.find(
+    (option) => option.key === item.category,
+  );
+  const employmentSubcategory = EMPLOYMENT_DOCUMENT_SUBCATEGORIES.find(
+    (option) => option.key === item.employmentSubcategory,
+  );
   return (
-    <article className="vreq-requirement-editor">
-      <div className="vreq-requirement-number">{String(index + 1).padStart(2, "0")}</div>
-      <div className="vreq-requirement-fields vreq-requirement-fields-simple">
+    <article
+      className="vreq-requirement-editor"
+      onClick={(event) => {
+        if (
+          !isCollapsed &&
+          item.name.trim() &&
+          !event.target.closest(
+            "input, select, textarea, button, label, .vreq-input-icon",
+          )
+        ) {
+          setCollapsed(true);
+        }
+      }}
+      onBlur={(event) => {
+        if (
+          !event.currentTarget.contains(event.relatedTarget) &&
+          item.name.trim()
+        ) {
+          setCollapsed(true);
+        }
+      }}
+    >
+      <div className="vreq-requirement-number">
+        {String(index + 1).padStart(2, "0")}
+      </div>
+      <fieldset
+        className="vreq-requirement-fields vreq-requirement-fields-simple"
+        disabled={isCollapsed}
+        hidden={isCollapsed}
+      >
         <Field label={t("requirementName")}>
           <div className="vreq-input-icon">
             <FileText size={16} aria-hidden="true" />
@@ -167,7 +272,10 @@ function RequirementEditor({
               aria-label={t("requirementName")}
               value={item.name}
               placeholder={t("validPassportPlaceholder")}
-              onChange={(event) => onChange({ ...item, name: event.target.value })}
+              onChange={(event) => {
+                setCollapsed(false);
+                changeName(event.target.value);
+              }}
             />
           </div>
         </Field>
@@ -182,30 +290,204 @@ function RequirementEditor({
               required
               aria-label={t("points")}
               value={item.weight}
-              onChange={(event) =>
-                onChange({ ...item, weight: event.target.value })
-              }
+              onChange={(event) => {
+                const value = event.target.value;
+                onChange({
+                  ...item,
+                  weight:
+                    value === ""
+                      ? ""
+                      : String(Math.min(100, Math.max(0, Number(value)))),
+                });
+              }}
             />
           </div>
         </Field>
-        {canRemove && (
-          <button type="button" className="vreq-icon-button vreq-remove-requirement"
-            aria-label={`${t("remove")} ${item.name || t("requirementName")}`} onClick={onRemove}>
-            <Trash2 size={16} />
+        <div className="vreq-requirement-card-actions">
+          <button
+            type="button"
+            className="vreq-icon-button"
+            aria-expanded="true"
+            aria-label={`Collapse ${item.name || t("requirementName")}`}
+            onClick={() => setCollapsed(true)}
+          >
+            <ChevronUp size={16} aria-hidden="true" />
           </button>
-        )}
-      </div>
-      <div className="vreq-requirement-details">
-        <Field label="Accepted formats (PDF, JPG, JPEG, PNG)">
-          <input
+          {canRemove && (
+            <button
+              type="button"
+              className="vreq-icon-button vreq-remove-requirement"
+              aria-label={`${t("remove")} ${item.name || t("requirementName")}`}
+              onClick={onRemove}
+            >
+              <Trash2 size={16} />
+            </button>
+          )}
+        </div>
+      </fieldset>
+      <fieldset
+        className="vreq-requirement-details"
+        disabled={isCollapsed}
+        hidden={isCollapsed}
+      >
+        <Field label="Document section">
+          <select
             required
-            value={item.acceptedFormats}
-            placeholder="pdf,jpg,jpeg,png"
-            onChange={(event) =>
-              onChange({ ...item, acceptedFormats: event.target.value })
-            }
-          />
+            value={category?.key || ""}
+            onChange={(event) => {
+              const nextCategory = event.target.value;
+              onChange({
+                ...item,
+                category: nextCategory,
+                employmentSubcategory:
+                  nextCategory === "employment"
+                    ? item.employmentSubcategory || ""
+                    : "",
+              });
+            }}
+          >
+            <option value="">Select a document section</option>
+            {DOCUMENT_CATEGORY_SECTIONS.map((option) => (
+              <option key={option.key} value={option.key}>
+                {option.title}
+              </option>
+            ))}
+          </select>
         </Field>
+        {item.category === "employment" && (
+          <Field label="Employment subcategory">
+            <select
+              required
+              value={item.employmentSubcategory || ""}
+              onChange={(event) =>
+                onChange({
+                  ...item,
+                  employmentSubcategory: event.target.value,
+                })
+              }
+            >
+              <option value="">Select an employment subcategory</option>
+              {EMPLOYMENT_DOCUMENT_SUBCATEGORIES.map((subcategory) => (
+                <option key={subcategory.key} value={subcategory.key}>
+                  {subcategory.title}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
+        {inferDocumentType(item) === "BANK_STATEMENT" && (
+          <>
+            <Field label="Document category / type">
+              <select value="BANK_STATEMENT" disabled>
+                <option value="BANK_STATEMENT">Bank Statement</option>
+              </select>
+            </Field>
+            <Field label="Maximum Bank Statement files (1-3)">
+              <input
+                type="number"
+                min="1"
+                max="3"
+                step="1"
+                required
+                value={item.maxFiles ?? 3}
+                onChange={(event) =>
+                  onChange({
+                    ...item,
+                    maxFiles:
+                      event.target.value === ""
+                        ? ""
+                        : Number(event.target.value),
+                  })
+                }
+              />
+            </Field>
+            <Field label="Minimum Balance (USD)">
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                required
+                value={configuration.minimumBalanceUsd ?? ""}
+                onChange={(event) =>
+                  onChange({
+                    ...item,
+                    documentConfiguration: {
+                      ...configuration,
+                      minimumBalanceUsd: event.target.value,
+                    },
+                  })
+                }
+              />
+            </Field>
+            <section
+              className="vreq-transaction-review-thresholds"
+              aria-label="Transaction Review Thresholds"
+            >
+              <div>
+                <h4>Transaction Review Thresholds</h4>
+                <p>
+                  Money In and Money Out are flagged at or above their threshold;
+                  balances are flagged below theirs. Leave any field blank to use
+                  that threshold&apos;s system default. These settings apply only
+                  to this VISA code.
+                </p>
+              </div>
+              <div className="vreq-transaction-review-threshold-fields">
+                <Field label="Money In Threshold (USD)">
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={configuration.moneyInThresholdUsd ?? ""}
+                    onChange={(event) =>
+                      onChange({
+                        ...item,
+                        documentConfiguration: {
+                          ...configuration,
+                          moneyInThresholdUsd: event.target.value,
+                        },
+                      })
+                    }
+                  />
+                </Field>
+                <Field label="Money Out Threshold (USD)">
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={configuration.moneyOutThresholdUsd ?? ""}
+                    onChange={(event) =>
+                      onChange({
+                        ...item,
+                        documentConfiguration: {
+                          ...configuration,
+                          moneyOutThresholdUsd: event.target.value,
+                        },
+                      })
+                    }
+                  />
+                </Field>
+                <Field label="Low Balance Threshold (USD)">
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={configuration.lowBalanceThresholdUsd ?? ""}
+                    onChange={(event) =>
+                      onChange({
+                        ...item,
+                        documentConfiguration: {
+                          ...configuration,
+                          lowBalanceThresholdUsd: event.target.value,
+                        },
+                      })
+                    }
+                  />
+                </Field>
+              </div>
+            </section>
+          </>
+        )}
         <Field label="Requirement status">
           <select
             value={item.status || "ACTIVE"}
@@ -228,15 +510,24 @@ function RequirementEditor({
             <option value="optional">Optional</option>
           </select>
         </Field>
-        <Field label="Additional notes">
-          <input
-            value={item.description || ""}
-            onChange={(event) =>
-              onChange({ ...item, description: event.target.value })
-            }
-          />
-        </Field>
-      </div>
+      </fieldset>
+      {isCollapsed && (
+        <button
+          type="button"
+          className="vreq-requirement-collapsed"
+          aria-expanded="false"
+          onClick={() => setCollapsed(false)}
+        >
+          <span className="vreq-requirement-collapsed-name">{item.name}</span>
+          <span className="vreq-requirement-collapsed-section">
+            {category?.title || "No section selected"}
+            {item.category === "employment" && employmentSubcategory
+              ? ` · ${employmentSubcategory.title}`
+              : ""}
+          </span>
+          <ChevronDown size={16} aria-hidden="true" />
+        </button>
+      )}
     </article>
   );
 }
@@ -367,8 +658,12 @@ export default function PremiumRequirementsPage() {
         );
       })
       .sort((left, right) => {
-        const leftTime = new Date(left.updatedAt || left.createdAt || 0).getTime();
-        const rightTime = new Date(right.updatedAt || right.createdAt || 0).getTime();
+        const leftTime = new Date(
+          left.updatedAt || left.createdAt || 0,
+        ).getTime();
+        const rightTime = new Date(
+          right.updatedAt || right.createdAt || 0,
+        ).getTime();
         return sortNewest ? rightTime - leftTime : leftTime - rightTime;
       });
   }, [countryFilter, query, sortNewest, statusFilter, typeFilter, visaTypes]);
@@ -378,9 +673,6 @@ export default function PremiumRequirementsPage() {
     (currentPage - 1) * PAGE_SIZE,
     currentPage * PAGE_SIZE,
   );
-  const totalRequirements = requirements.filter(
-    (item) => item.status !== "ARCHIVED",
-  ).length;
   const generatedCode = makeVisaCode(
     {
       ...visaForm,
@@ -393,13 +685,16 @@ export default function PremiumRequirementsPage() {
         ]
       : countries,
   );
-  const existingCountryForDraft = addCountryOpen && countryForm.isoCode
-    ? countries.find(
-        (country) =>
-          country.isoCode.toUpperCase() === countryForm.isoCode.toUpperCase(),
-      )
-    : null;
-  const categories = [...new Set(visaTypes.map((item) => item.category).filter(Boolean))];
+  const existingCountryForDraft =
+    addCountryOpen && countryForm.isoCode
+      ? countries.find(
+          (country) =>
+            country.isoCode.toUpperCase() === countryForm.isoCode.toUpperCase(),
+        )
+      : null;
+  const categories = [
+    ...new Set(visaTypes.map((item) => item.category).filter(Boolean)),
+  ];
   const selectedCountry = countriesById.get(selectedVisa?.countryId);
   const selectedRequirements = selectedVisa
     ? (requirementsByVisa.get(selectedVisa._id) || []).filter(
@@ -442,9 +737,7 @@ export default function PremiumRequirementsPage() {
           0,
         );
         const remainingPoints = Math.max(0, 100 - otherActivePoints);
-        if (
-          !isValidPoints(item.weight)
-        ) {
+        if (!isValidPoints(item.weight)) {
           notify(POINTS_VALIDATION_MESSAGE, "error");
         } else if (
           ["INACTIVE", "ARCHIVED"].includes(item.status)
@@ -467,13 +760,32 @@ export default function PremiumRequirementsPage() {
       return;
     }
     const items = (requirementsByVisa.get(visa._id) || [])
-      .sort((left, right) => (left.displayOrder || 0) - (right.displayOrder || 0))
-      .map((item) => ({
-        ...item,
-        acceptedFormats: (item.acceptedFormats || []).join(","),
-        maxFileSize: item.maxFileSize || 10485760,
-        displayOrder: item.displayOrder || 0,
-      }));
+      .sort(
+        (left, right) => (left.displayOrder || 0) - (right.displayOrder || 0),
+      )
+      .map((item) => {
+        const documentType = inferDocumentType(item);
+        const classification = getRequirementClassification(item);
+        const documentConfiguration = {
+          ...(item.documentConfiguration || {}),
+        };
+        delete documentConfiguration.minimumStatementPeriodMonths;
+        return {
+          ...item,
+          documentType,
+          maxFiles:
+            documentType === "BANK_STATEMENT" ? item.maxFiles ?? 3 : undefined,
+          category: classification.category,
+          employmentSubcategory:
+            classification.category === "employment"
+              ? item.employmentSubcategory || classification.subcategory
+              : "",
+          documentConfiguration,
+          acceptedFormats: (item.acceptedFormats || []).join(","),
+          maxFileSize: item.maxFileSize || 10485760,
+          displayOrder: item.displayOrder || 0,
+        };
+      });
     setAddCountryOpen(false);
     setEditingId(visa._id);
     setVisaForm({
@@ -485,6 +797,7 @@ export default function PremiumRequirementsPage() {
       visaClass: visa.visaClass,
       applicantNationality: visa.applicantNationality,
       additionalNotes: visa.additionalNotes || "",
+      applicantFieldConfiguration: visa.applicantFieldConfiguration || [],
       effectiveDate: visa.effectiveDate?.slice(0, 10) || "",
       officialSourceUrl: visa.officialSourceUrl || "",
     });
@@ -502,12 +815,20 @@ export default function PremiumRequirementsPage() {
       );
     } else if (existingActiveTotal > 100) {
       notify(
-        `Existing Active requirements exceed 100 points. Remaining points: ${Math.max(0, 100 - existingActiveTotal).toFixed(2).replace(/\.00$/, "")}. Please correct them before saving.`,
+        `Existing Active requirements exceed 100 points. Remaining points: ${Math.max(
+          0,
+          100 - existingActiveTotal,
+        )
+          .toFixed(2)
+          .replace(/\.00$/, "")}. Please correct them before saving.`,
         "error",
       );
     }
     setSelectedVisa(null);
-    window.setTimeout(() => formRef.current?.scrollIntoView({ behavior: "smooth" }), 50);
+    window.setTimeout(
+      () => formRef.current?.scrollIntoView({ behavior: "smooth" }),
+      50,
+    );
   };
 
   const resetForm = () => {
@@ -515,44 +836,143 @@ export default function PremiumRequirementsPage() {
     setEditingRequirementIndex(null);
     setAddCountryOpen(false);
     setCountryForm({ name: "", isoCode: "", flag: "", nationality: "" });
-    setVisaForm(EMPTY_VISA);
+    setVisaForm({ ...EMPTY_VISA, applicantFieldConfiguration: [] });
     setRequirementDrafts([{ ...EMPTY_REQUIREMENT }]);
   };
 
   const buildRequirementPayload = (item, index, existingRequirement) => {
-    const requestedFormats = item.acceptedFormats
+    if (
+      !DOCUMENT_CATEGORY_SECTIONS.some(
+        (option) => option.key === item.category,
+      ) ||
+      (item.category === "employment" &&
+        !EMPLOYMENT_DOCUMENT_SUBCATEGORIES.some(
+          (subcategory) => subcategory.key === item.employmentSubcategory,
+        ))
+    ) {
+      throw new Error(
+        `${item.name || "Requirement"}: Choose a document section and applicable employment subcategory.`,
+      );
+    }
+    const requestedFormats = String(item.acceptedFormats || "")
       .split(",")
       .map((format) => format.trim().toLowerCase().replace(/^\./, ""))
       .filter(Boolean);
-    const photo = /photo|photograph/i.test(`${item.name} ${item.code || ""}`);
+
+    const photo =
+      inferDocumentType(item) === "PHOTO" ||
+      /photo|photograph/i.test(`${item.name} ${item.code || ""}`);
+
     const supportedFormats = new Set(["pdf", "jpg", "jpeg", "png"]);
+    const photoFormats = new Set(["jpg", "jpeg", "png"]);
+
     if (
       !requestedFormats.length ||
-      requestedFormats.some((format) => !supportedFormats.has(format)) ||
-      (photo && requestedFormats.includes("pdf"))
+      requestedFormats.some((format) => !supportedFormats.has(format))
     ) {
       throw new Error(
-        `${item.name}: Choose supported formats (PDF, JPG, JPEG, PNG). Photos accept JPG, JPEG, and PNG only.`,
+        `${item.name}: Choose supported formats (PDF, JPG, JPEG, PNG).`,
       );
     }
-    const formats = [...new Set(requestedFormats)];
+
+    // Photo requirements automatically exclude PDF.
+    const formats = [
+      ...new Set(
+        requestedFormats.filter((format) =>
+          photo ? photoFormats.has(format) : supportedFormats.has(format),
+        ),
+      ),
+    ];
+
+    if (!formats.length) {
+      throw new Error(`${item.name}: Photos accept JPG, JPEG, and PNG only.`);
+    }
+
+    const documentType = inferDocumentType(item);
+    let documentConfiguration = {};
+    if (documentType === "BANK_STATEMENT") {
+      const currentConfiguration = item.documentConfiguration || {};
+      documentConfiguration = {
+        minimumBalanceUsd: Number(currentConfiguration.minimumBalanceUsd),
+      };
+      for (const field of [
+        "moneyInThresholdUsd",
+        "moneyOutThresholdUsd",
+        "lowBalanceThresholdUsd",
+      ]) {
+        const value = currentConfiguration[field];
+        if (value == null || String(value).trim() === "") continue;
+        const number = Number(value);
+        if (!Number.isFinite(number) || number < 0) {
+          throw new Error(`${item.name}: ${field} must be a non-negative number.`);
+        }
+        documentConfiguration[field] = number;
+      }
+      if (
+        documentConfiguration.moneyInThresholdUsd != null ||
+        documentConfiguration.moneyOutThresholdUsd != null ||
+        documentConfiguration.lowBalanceThresholdUsd != null
+      ) {
+        documentConfiguration.currency = "USD";
+      }
+    } else if (documentType === "FIXED_DEPOSIT") {
+      documentConfiguration = {
+        minimumDepositAmountUsd: Number(
+          item.documentConfiguration?.minimumDepositAmountUsd,
+        ),
+      };
+    }
+    const maxFiles = Number(item.maxFiles ?? 3);
+    if (
+      documentType === "BANK_STATEMENT" &&
+      (!Number.isInteger(maxFiles) || maxFiles < 1 || maxFiles > 3)
+    ) {
+      throw new Error(
+        `${item.name}: Maximum Bank Statement files must be between 1 and 3.`,
+      );
+    }
+
     const payload = {
       name: item.name.trim(),
       description: item.description || "",
-      code: item.code || item.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, ""),
+      code:
+        item.code ||
+        item.name
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "_")
+          .replace(/^_|_$/g, ""),
       weight: Number(item.weight),
       scoringMode: item.scoringMode || "FIXED",
       minimumEarnedPoints: String(item.minimumEarnedPoints ?? 0),
       maximumEarnedPoints: String(item.weight ?? 0),
-      qualityScorer: item.scoringMode === "DYNAMIC" ? (item.qualityScorer || "MANUAL_RUBRIC") : "FIXED",
+      qualityScorer:
+        item.scoringMode === "DYNAMIC"
+          ? item.qualityScorer || "MANUAL_RUBRIC"
+          : "FIXED",
       qualityScorerVersion: item.qualityScorerVersion || "1.0",
-      mappingVersion: item.mappingVersion || (item.qualityScorer === "ABA_STATEMENT_V1" ? "bank-linear-1-to-10-v1" : null),
-      qualityRubric: typeof item.qualityRubric === "string" ? JSON.parse(item.qualityRubric || "null") : item.qualityRubric || null,
-      applicabilityRule: typeof item.applicabilityRule === "string" ? JSON.parse(item.applicabilityRule || "null") : item.applicabilityRule || null,
-      evidenceRules: typeof item.evidenceRules === "string" ? JSON.parse(item.evidenceRules || "{}") : item.evidenceRules || {},
+      mappingVersion:
+        item.mappingVersion ||
+        (item.qualityScorer === "ABA_STATEMENT_V1"
+          ? "bank-linear-1-to-10-v1"
+          : null),
+      qualityRubric:
+        typeof item.qualityRubric === "string"
+          ? JSON.parse(item.qualityRubric || "null")
+          : item.qualityRubric || null,
+      applicabilityRule:
+        typeof item.applicabilityRule === "string"
+          ? JSON.parse(item.applicabilityRule || "null")
+          : item.applicabilityRule || null,
+      evidenceRules:
+        typeof item.evidenceRules === "string"
+          ? JSON.parse(item.evidenceRules || "{}")
+          : item.evidenceRules || {},
       alternativeGroupId: item.alternativeGroupId || null,
-      documentSelectionStrategy: item.documentSelectionStrategy || "REVIEWER_SELECTED_PRIMARY",
-      requiredForFinalAssessment: item.requiredForFinalAssessment ?? Boolean(item.required),
+      documentSelectionStrategy:
+        item.documentSelectionStrategy || "REVIEWER_SELECTED_PRIMARY",
+      requiredForFinalAssessment:
+        item.requiredForFinalAssessment ?? Boolean(item.required),
       sourceKind: item.sourceKind || "INTERNAL",
       sourceStatus: item.sourceStatus || "UNVERIFIED",
       sourceReviewedAt: item.sourceReviewedAt || null,
@@ -563,6 +983,14 @@ export default function PremiumRequirementsPage() {
       displayOrder: index,
       allowMultiple: Boolean(item.allowMultiple),
       status: item.status || "ACTIVE",
+      documentType,
+      ...(documentType === "BANK_STATEMENT"
+        ? { maxFiles }
+        : {}),
+      category: item.category,
+      employmentSubcategory:
+        item.category === "employment" ? item.employmentSubcategory : null,
+      documentConfiguration,
       source: item.source || "",
       effectiveFrom: item.effectiveFrom || "",
     };
@@ -587,23 +1015,30 @@ export default function PremiumRequirementsPage() {
       notify(t("checkVisaDetails"), "error");
       return;
     }
-    if (
-      requirementDrafts.some(
-        (item) =>
-          !item.name.trim()
-      )
-    ) {
-      notify(
-        t("completeEachRequirement"),
-        "error",
-      );
+    if (requirementDrafts.some((item) => !item.name.trim())) {
+      notify(t("completeEachRequirement"), "error");
       return;
     }
     if (
       requirementDrafts.some(
-        (item) => !isValidPoints(item.weight),
+        (item) =>
+          !DOCUMENT_CATEGORY_SECTIONS.some(
+            (option) => option.key === item.category,
+          ) ||
+          (item.category === "employment" &&
+            !EMPLOYMENT_DOCUMENT_SUBCATEGORIES.some(
+              (subcategory) =>
+                subcategory.key === item.employmentSubcategory,
+            )),
       )
     ) {
+      notify(
+        "Choose a document section and an employment subcategory for each requirement.",
+        "error",
+      );
+      return;
+    }
+    if (requirementDrafts.some((item) => !isValidPoints(item.weight))) {
       notify(POINTS_VALIDATION_MESSAGE, "error");
       return;
     }
@@ -623,9 +1058,8 @@ export default function PremiumRequirementsPage() {
         );
         return Number(item.weight) > 100 - otherActivePoints;
       });
-      const offendingItem = offendingIndex >= 0
-        ? requirementDrafts[offendingIndex]
-        : null;
+      const offendingItem =
+        offendingIndex >= 0 ? requirementDrafts[offendingIndex] : null;
       const remainingPoints = offendingItem
         ? Math.max(
             0,
@@ -658,8 +1092,7 @@ export default function PremiumRequirementsPage() {
       return;
     }
     const matchingVisa = visaTypes.find(
-      (visa) =>
-        visa._id !== editingId && visa.visaTypeCode === generatedCode,
+      (visa) => visa._id !== editingId && visa.visaTypeCode === generatedCode,
     );
 
     setSaving(true);
@@ -703,17 +1136,18 @@ export default function PremiumRequirementsPage() {
         throw new Error(t("chooseActiveCountry"));
       }
       savedCode =
-        makeVisaCode(
-          { ...visaForm, countryId: selectedCountry._id },
-          [...countries, selectedCountry],
-        ) || generatedCode;
+        makeVisaCode({ ...visaForm, countryId: selectedCountry._id }, [
+          ...countries,
+          selectedCountry,
+        ]) || generatedCode;
       const payload = {
         ...visaForm,
         visaTypeCode: savedCode,
         countryId: selectedCountry._id,
         name: `${selectedCountry.name} ${visaForm.category} Visa`,
         allowedStayDays: Number(visaForm.allowedStayDays),
-        validityDays: Number(durationCode(visaForm.validity).replace(/[DY]/, "")) *
+        validityDays:
+          Number(durationCode(visaForm.validity).replace(/[DY]/, "")) *
           (durationCode(visaForm.validity).endsWith("Y") ? 365 : 1),
       };
       const visaId = editingId || matchingVisa?._id || "";
@@ -764,21 +1198,40 @@ export default function PremiumRequirementsPage() {
         (item) => item.visaTypeId === savedVisaId,
       );
       const persistedByName = new Map(
-        reloadedRequirements.map((item) => [item.name.trim().toLowerCase(), item]),
+        reloadedRequirements.map((item) => [
+          item.name.trim().toLowerCase(),
+          item,
+        ]),
       );
       const missingRequirement = requirementsPayload.find((expected) => {
-        const persisted = persistedByName.get(expected.name.trim().toLowerCase());
+        const persisted = persistedByName.get(
+          expected.name.trim().toLowerCase(),
+        );
         return (
           !persisted ||
           persisted.required !== expected.required ||
+          persisted.documentType !== expected.documentType ||
+          persisted.category !== expected.category ||
+          persisted.employmentSubcategory !==
+            expected.employmentSubcategory ||
+          JSON.stringify(persisted.documentConfiguration || {}) !==
+            JSON.stringify(expected.documentConfiguration || {}) ||
           persisted.maxFileSize !== expected.maxFileSize ||
+          persisted.maxFiles !== expected.maxFiles ||
           persisted.status !== expected.status ||
           expected.acceptedFormats.some(
             (format) => !persisted.acceptedFormats?.includes(format),
           )
         );
       });
-      if (!reloadedVisa || missingRequirement || reloadedRequirements.length < requirementsPayload.length) {
+      if (
+        !reloadedVisa ||
+        JSON.stringify(
+          reloadedVisa.applicantFieldConfiguration || [],
+        ) !== JSON.stringify(payload.applicantFieldConfiguration) ||
+        missingRequirement ||
+        reloadedRequirements.length < requirementsPayload.length
+      ) {
         throw new Error(
           missingRequirement
             ? `Requirement '${missingRequirement.name}' was not persisted correctly`
@@ -794,8 +1247,8 @@ export default function PremiumRequirementsPage() {
           : matchingVisa && !matchingVisa.active
             ? t("archivedVisaRestored")
             : matchingVisa
-            ? t("existingVisaRequirementsUpdated")
-            : t("visaRequirementsCreated"),
+              ? t("existingVisaRequirementsUpdated")
+              : t("visaRequirementsCreated"),
       );
     } catch (requestError) {
       const failedRequirement = requestError?.response?.data?.failedRequirement;
@@ -811,7 +1264,11 @@ export default function PremiumRequirementsPage() {
           await refresh();
         } catch {
           notify(
-            t("countrySavedVisaFailed", { country: newlyCreatedCountry.name, code: savedCode, error: detailedMessage || t("pleaseRetry") }),
+            t("countrySavedVisaFailed", {
+              country: newlyCreatedCountry.name,
+              code: savedCode,
+              error: detailedMessage || t("pleaseRetry"),
+            }),
             "error",
           );
           return;
@@ -819,7 +1276,10 @@ export default function PremiumRequirementsPage() {
       }
       notify(
         newlyCreatedCountry
-          ? t("countrySavedFormFailed", { country: newlyCreatedCountry.name, error: detailedMessage || t("pleaseRetry") })
+          ? t("countrySavedFormFailed", {
+              country: newlyCreatedCountry.name,
+              error: detailedMessage || t("pleaseRetry"),
+            })
           : detailedMessage,
         "error",
       );
@@ -834,9 +1294,14 @@ export default function PremiumRequirementsPage() {
     try {
       const response = await api.post(`/visa-types/${visa._id}/duplicate`);
       await refresh();
-      notify(t("createdVisaCode", { code: response.data.visaType.visaTypeCode }));
+      notify(
+        t("createdVisaCode", { code: response.data.visaType.visaTypeCode }),
+      );
     } catch (requestError) {
-      notify(requestError?.response?.data?.message || t("unableDuplicateVisa"), "error");
+      notify(
+        requestError?.response?.data?.message || t("unableDuplicateVisa"),
+        "error",
+      );
     } finally {
       setSaving(false);
     }
@@ -862,14 +1327,15 @@ export default function PremiumRequirementsPage() {
           });
       setVisaTypes((current) =>
         current.map((item) =>
-          item._id === visa._id
-            ? { ...item, ...response.data.visaType }
-            : item,
+          item._id === visa._id ? { ...item, ...response.data.visaType } : item,
         ),
       );
       notify(response.data.message || t("visaStatusUpdated"));
     } catch (requestError) {
-      notify(requestError?.response?.data?.message || t("unableUpdateVisaStatus"), "error");
+      notify(
+        requestError?.response?.data?.message || t("unableUpdateVisaStatus"),
+        "error",
+      );
     } finally {
       setSaving(false);
     }
@@ -885,7 +1351,10 @@ export default function PremiumRequirementsPage() {
       await refresh();
       notify(response.data.message || t("visaCodeDeleted"));
     } catch (requestError) {
-      notify(requestError?.response?.data?.message || t("unableDeleteVisa"), "error");
+      notify(
+        requestError?.response?.data?.message || t("unableDeleteVisa"),
+        "error",
+      );
     } finally {
       setSaving(false);
     }
@@ -893,10 +1362,15 @@ export default function PremiumRequirementsPage() {
 
   const loadHistory = async (requirement) => {
     try {
-      const response = await api.get(`/requirements/${requirement._id}/history`);
+      const response = await api.get(
+        `/requirements/${requirement._id}/history`,
+      );
       setHistory(response.data.versions || []);
     } catch (requestError) {
-      notify(requestError?.response?.data?.message || t("unableLoadHistory"), "error");
+      notify(
+        requestError?.response?.data?.message || t("unableLoadHistory"),
+        "error",
+      );
     }
   };
 
@@ -915,7 +1389,9 @@ export default function PremiumRequirementsPage() {
         <button
           type="button"
           className="vreq-button vreq-button-primary"
-          onClick={() => formRef.current?.scrollIntoView({ behavior: "smooth" })}
+          onClick={() =>
+            formRef.current?.scrollIntoView({ behavior: "smooth" })
+          }
         >
           <Plus size={17} /> {t("createVisaCode")}
         </button>
@@ -924,10 +1400,12 @@ export default function PremiumRequirementsPage() {
       <section className="vreq-create-card" ref={formRef}>
         <div className="vreq-section-heading">
           <div>
-            <h2>{editingId ? t("editVisaRequirements") : t("createVisaRequirements")}</h2>
-            <p>
-              {t("configureTravelDetails")}
-            </p>
+            <h2>
+              {editingId
+                ? t("editVisaRequirements")
+                : t("createVisaRequirements")}
+            </h2>
+            <p>{t("configureTravelDetails")}</p>
           </div>
           {editingId && (
             <button
@@ -945,7 +1423,9 @@ export default function PremiumRequirementsPage() {
             <Field label={t("country")}>
               <select
                 required
-                value={addCountryOpen ? NEW_COUNTRY_DRAFT_ID : visaForm.countryId}
+                value={
+                  addCountryOpen ? NEW_COUNTRY_DRAFT_ID : visaForm.countryId
+                }
                 onChange={(event) => {
                   const addingCountry =
                     event.target.value === NEW_COUNTRY_DRAFT_ID;
@@ -974,7 +1454,9 @@ export default function PremiumRequirementsPage() {
                       {country.name} ({country.isoCode})
                     </option>
                   ))}
-                <option value={NEW_COUNTRY_DRAFT_ID}>{t("addNewCountry")}</option>
+                <option value={NEW_COUNTRY_DRAFT_ID}>
+                  {t("addNewCountry")}
+                </option>
               </select>
             </Field>
             {addCountryOpen && (
@@ -1037,13 +1519,18 @@ export default function PremiumRequirementsPage() {
                   }))
                 }
               >
-                {["Tourist", "Business", "Student", "Work", "Transit", "Family"].map(
-                  (item) => (
-                    <option key={item} value={item}>
-                      {t(item.toLowerCase())}
-                    </option>
-                  ),
-                )}
+                {[
+                  "Tourist",
+                  "Business",
+                  "Student",
+                  "Work",
+                  "Transit",
+                  "Family",
+                ].map((item) => (
+                  <option key={item} value={item}>
+                    {t(item.toLowerCase())}
+                  </option>
+                ))}
               </select>
             </Field>
             <Field label={t("visaDuration")}>
@@ -1056,11 +1543,16 @@ export default function PremiumRequirementsPage() {
                   }))
                 }
               >
-                {["30 Days", "60 Days", "90 Days", "180 Days", "1 Year", "2 Years"].map(
-                  (item) => (
-                    <option key={item}>{translateDuration(item, t)}</option>
-                  ),
-                )}
+                {[
+                  "30 Days",
+                  "60 Days",
+                  "90 Days",
+                  "180 Days",
+                  "1 Year",
+                  "2 Years",
+                ].map((item) => (
+                  <option key={item}>{translateDuration(item, t)}</option>
+                ))}
               </select>
             </Field>
             <Field label={t("allowedStay")}>
@@ -1166,20 +1658,11 @@ export default function PremiumRequirementsPage() {
           <div className="vreq-requirement-heading">
             <div>
               <h3>{t("documentRequirements")}</h3>
-              <p>Changes apply to new applications. Existing cases keep their saved scoring snapshot until explicitly recalculated.</p>
+              <p>
+                Changes apply to new applications. Existing cases keep their
+                saved scoring snapshot until explicitly recalculated.
+              </p>
             </div>
-            <button
-              type="button"
-              className="vreq-button vreq-button-primary"
-              onClick={() =>
-                setRequirementDrafts((current) => [
-                  ...current,
-                  { ...EMPTY_REQUIREMENT, displayOrder: current.length },
-                ])
-              }
-            >
-              <Plus size={16} /> {t("addRequirement")}
-            </button>
           </div>
           <div className="vreq-requirement-list">
             {requirementDrafts.map((item, index) => (
@@ -1197,28 +1680,27 @@ export default function PremiumRequirementsPage() {
               />
             ))}
           </div>
+          <div className="vreq-requirement-actions" style={{ marginTop: 12 }}>
+            <button
+              type="button"
+              className="vreq-button vreq-button-primary"
+              onClick={() =>
+                setRequirementDrafts((current) => [
+                  ...current,
+                  { ...EMPTY_REQUIREMENT, displayOrder: current.length },
+                ])
+              }
+            >
+              <Plus size={16} /> {t("addRequirement")}
+            </button>
+          </div>
           <div className="vreq-point-summary">
             <span>Active maximum points</span>
             <strong>
-              {activeMaximumPoints.toFixed(2).replace(/\.00$/, "")} / 100 · Remaining: {liveRemainingPoints.toFixed(2).replace(/\.00$/, "")}
+              {activeMaximumPoints.toFixed(2).replace(/\.00$/, "")} / 100 ·
+              Remaining: {liveRemainingPoints.toFixed(2).replace(/\.00$/, "")}
             </strong>
           </div>
-
-          <Field label={t("additionalNotes")} className="vreq-notes-field">
-            <textarea
-              rows={3}
-              maxLength={2000}
-              value={visaForm.additionalNotes || ""}
-              placeholder={t("optionalInternalGuidance")}
-              onChange={(event) =>
-                setVisaForm((current) => ({
-                  ...current,
-                  additionalNotes: event.target.value,
-                }))
-              }
-            />
-            <small>{(visaForm.additionalNotes || "").length}/2000 {t("countCharacters")}</small>
-          </Field>
 
           <div className="vreq-form-actions">
             <button
@@ -1234,12 +1716,15 @@ export default function PremiumRequirementsPage() {
               className="vreq-button vreq-button-primary"
               disabled={saving || !generatedCode}
             >
-              {saving ? t("saving") : editingId ? t("saveChanges") : t("createVisaRequirementsButton")}
+              {saving
+                ? t("saving")
+                : editingId
+                  ? t("saveChanges")
+                  : t("createVisaRequirementsButton")}
             </button>
           </div>
         </form>
       </section>
-
 
       <section className="vreq-list-card">
         <div className="vreq-list-header">
@@ -1293,16 +1778,26 @@ export default function PremiumRequirementsPage() {
             <select
               value={typeFilter}
               aria-label={t("filterVisaType")}
-              onChange={(event) => updateQuery(event.target.value, setTypeFilter)}
+              onChange={(event) =>
+                updateQuery(event.target.value, setTypeFilter)
+              }
             >
               <option value="">{t("allPurposes")}</option>
-              {[...new Set([...categories, "Tourist", "Business", "Student", "Work", "Transit", "Family"])].map(
-                (category) => (
-                  <option key={category} value={category}>
-                    {t(category.toLowerCase(), { defaultValue: category })}
-                  </option>
-                ),
-              )}
+              {[
+                ...new Set([
+                  ...categories,
+                  "Tourist",
+                  "Business",
+                  "Student",
+                  "Work",
+                  "Transit",
+                  "Family",
+                ]),
+              ].map((category) => (
+                <option key={category} value={category}>
+                  {t(category.toLowerCase(), { defaultValue: category })}
+                </option>
+              ))}
             </select>
             <ChevronDown size={14} />
           </label>
@@ -1333,7 +1828,10 @@ export default function PremiumRequirementsPage() {
         </div>
 
         {loading ? (
-          <div className="vreq-skeleton-list" aria-label={t("loadingVisaCodes")}>
+          <div
+            className="vreq-skeleton-list"
+            aria-label={t("loadingVisaCodes")}
+          >
             {Array.from({ length: 5 }, (_, index) => (
               <div className="vreq-skeleton-row" key={index}>
                 <span />
@@ -1345,7 +1843,12 @@ export default function PremiumRequirementsPage() {
           </div>
         ) : currentVisas.length ? (
           <>
-            <div className="vreq-table-wrap" tabIndex={0} role="region" aria-label="Visa program directory">
+            <div
+              className="vreq-table-wrap"
+              tabIndex={0}
+              role="region"
+              aria-label="Visa program directory"
+            >
               <table className="vreq-table">
                 <thead>
                   <tr>
@@ -1355,15 +1858,19 @@ export default function PremiumRequirementsPage() {
                     <th>{t("requirementsColumn")}</th>
                     <th>{t("lastUpdated")}</th>
                     <th>{t("status")}</th>
-                    <th><span className="vreq-visually-hidden">{t("actions")}</span></th>
+                    <th>
+                      <span className="vreq-visually-hidden">
+                        {t("actions")}
+                      </span>
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
                   {currentVisas.map((visa) => {
                     const country = countriesById.get(visa.countryId);
-                    const count = (requirementsByVisa.get(visa._id) || []).filter(
-                      (item) => item.status !== "ARCHIVED",
-                    ).length;
+                    const count = (
+                      requirementsByVisa.get(visa._id) || []
+                    ).filter((item) => item.status !== "ARCHIVED").length;
                     return (
                       <tr key={visa._id}>
                         <td>
@@ -1378,7 +1885,6 @@ export default function PremiumRequirementsPage() {
                         </td>
                         <td>
                           <span className="vreq-country-cell">
-                            
                             <span>
                               {country?.name || visa.destination}
                               <small>{visa.countryCode}</small>
@@ -1386,8 +1892,15 @@ export default function PremiumRequirementsPage() {
                           </span>
                         </td>
                         <td>
-                          <span className="vreq-type-pill">{t(visa.category.toLowerCase(), { defaultValue: visa.category })}</span>
-                          <small>{t(visa.entryType.toLowerCase())} {t("entryLabel")} · {translateDuration(visa.validity, t)}</small>
+                          <span className="vreq-type-pill">
+                            {t(visa.category.toLowerCase(), {
+                              defaultValue: visa.category,
+                            })}
+                          </span>
+                          <small>
+                            {t(visa.entryType.toLowerCase())} {t("entryLabel")}{" "}
+                            · {translateDuration(visa.validity, t)}
+                          </small>
                         </td>
                         <td>
                           <span className="vreq-count">
@@ -1396,11 +1909,17 @@ export default function PremiumRequirementsPage() {
                         </td>
                         <td>
                           <span className="vreq-updated">
-                            <Clock3 size={14} /> {formatDate(visa.updatedAt || visa.createdAt, i18n.language)}
+                            <Clock3 size={14} />{" "}
+                            {formatDate(
+                              visa.updatedAt || visa.createdAt,
+                              i18n.language,
+                            )}
                           </span>
                         </td>
                         <td>
-                          <span className={`vreq-status ${visa.active ? "is-active" : "is-inactive"}`}>
+                          <span
+                            className={`vreq-status ${visa.active ? "is-active" : "is-inactive"}`}
+                          >
                             <i /> {visa.active ? t("active") : t("archived")}
                           </span>
                         </td>
@@ -1422,17 +1941,34 @@ export default function PremiumRequirementsPage() {
                             </button>
                             {menuId === visa._id && (
                               <div className="vreq-action-menu" role="menu">
-                                <button role="menuitem" type="button" onClick={() => setSelectedVisa(visa)}>
+                                <button
+                                  role="menuitem"
+                                  type="button"
+                                  onClick={() => setSelectedVisa(visa)}
+                                >
                                   <FileCheck2 size={15} /> {t("viewDetails")}
                                 </button>
-                                <button role="menuitem" type="button" onClick={() => beginEdit(visa)}>
+                                <button
+                                  role="menuitem"
+                                  type="button"
+                                  onClick={() => beginEdit(visa)}
+                                >
                                   <Pencil size={15} /> {t("edit")}
                                 </button>
-                                <button role="menuitem" type="button" onClick={() => duplicateVisa(visa)}>
+                                <button
+                                  role="menuitem"
+                                  type="button"
+                                  onClick={() => duplicateVisa(visa)}
+                                >
                                   <Copy size={15} /> {t("duplicate")}
                                 </button>
-                                <button role="menuitem" type="button" onClick={() => toggleVisa(visa)}>
-                                  <ShieldCheck size={15} /> {visa.active ? t("archive") : t("activate")}
+                                <button
+                                  role="menuitem"
+                                  type="button"
+                                  onClick={() => toggleVisa(visa)}
+                                >
+                                  <ShieldCheck size={15} />{" "}
+                                  {visa.active ? t("archive") : t("activate")}
                                 </button>
                                 <button
                                   role="menuitem"
@@ -1457,9 +1993,12 @@ export default function PremiumRequirementsPage() {
             </div>
             <div className="vreq-pagination">
               <span>
-                {t("showing")} <strong>{(currentPage - 1) * PAGE_SIZE + 1}</strong>–
-                <strong>{Math.min(currentPage * PAGE_SIZE, visibleVisas.length)}</strong> of{" "}
-                <strong>{visibleVisas.length}</strong>
+                {t("showing")}{" "}
+                <strong>{(currentPage - 1) * PAGE_SIZE + 1}</strong>–
+                <strong>
+                  {Math.min(currentPage * PAGE_SIZE, visibleVisas.length)}
+                </strong>{" "}
+                of <strong>{visibleVisas.length}</strong>
               </span>
               <div>
                 <button
@@ -1470,7 +2009,9 @@ export default function PremiumRequirementsPage() {
                 >
                   <ChevronLeft size={17} />
                 </button>
-                <span>{t("page")} {currentPage} {t("of")} {pageCount}</span>
+                <span>
+                  {t("page")} {currentPage} {t("of")} {pageCount}
+                </span>
                 <button
                   type="button"
                   aria-label={t("nextPage")}
@@ -1486,8 +2027,14 @@ export default function PremiumRequirementsPage() {
           </>
         ) : (
           <div className="vreq-empty-state">
-            <div><Search size={21} /></div>
-            <h3>{visaTypes.length ? t("noMatchingVisaCodes") : t("noVisaCodesConfigured")}</h3>
+            <div>
+              <Search size={21} />
+            </div>
+            <h3>
+              {visaTypes.length
+                ? t("noMatchingVisaCodes")
+                : t("noVisaCodesConfigured")}
+            </h3>
             <p>
               {visaTypes.length
                 ? t("tryDifferentSearch")
@@ -1530,7 +2077,11 @@ export default function PremiumRequirementsPage() {
                   }[String(item.action).toUpperCase()] || item.action,
                 )}
               </span>
-              <span>{item.current?.name || item.previous?.name || t("requirementName")}</span>
+              <span>
+                {item.current?.name ||
+                  item.previous?.name ||
+                  t("requirementName")}
+              </span>
               <span>{item.adminId || t("adminRole")}</span>
               <time>{formatDate(item.createdAt, i18n.language)}</time>
             </div>
@@ -1556,7 +2107,10 @@ export default function PremiumRequirementsPage() {
                 <h2 id="vreq-detail-title">{selectedVisa.visaTypeCode}</h2>
                 <p>
                   {selectedCountry?.name || selectedVisa.destination} ·{" "}
-                  {t(selectedVisa.category.toLowerCase(), { defaultValue: selectedVisa.category })} {t("visaLabel")}
+                  {t(selectedVisa.category.toLowerCase(), {
+                    defaultValue: selectedVisa.category,
+                  })}{" "}
+                  {t("visaLabel")}
                 </p>
               </div>
               <button
@@ -1571,39 +2125,91 @@ export default function PremiumRequirementsPage() {
             <div className="vreq-detail-content">
               <div className="vreq-detail-facts">
                 {[
-                  [t("travelPurpose"), t(selectedVisa.category.toLowerCase(), { defaultValue: selectedVisa.category })],
-                  [t("visaDuration"), translateDuration(selectedVisa.validity, t)],
-                  [t("allowedStay"), `${selectedVisa.allowedStayDays} ${t("days")}`],
+                  [
+                    t("travelPurpose"),
+                    t(selectedVisa.category.toLowerCase(), {
+                      defaultValue: selectedVisa.category,
+                    }),
+                  ],
+                  [
+                    t("visaDuration"),
+                    translateDuration(selectedVisa.validity, t),
+                  ],
+                  [
+                    t("allowedStay"),
+                    `${selectedVisa.allowedStayDays} ${t("days")}`,
+                  ],
                   [t("entryType"), t(selectedVisa.entryType.toLowerCase())],
                   [t("nationality"), selectedVisa.applicantNationality],
-                  [t("status"), selectedVisa.active ? t("active") : t("archived")],
+                  [
+                    t("status"),
+                    selectedVisa.active ? t("active") : t("archived"),
+                  ],
                 ].map(([label, value]) => (
                   <div key={label}>
-                    <span>{label}</span><strong>{value || "—"}</strong>
+                    <span>{label}</span>
+                    <strong>{value || "—"}</strong>
                   </div>
                 ))}
               </div>
               <div className="vreq-detail-block">
                 <div className="vreq-detail-block-heading">
                   <h3>{t("configuredRequirements")}</h3>
-                  <span>{selectedRequirements.length} {t("items")}</span>
+                  <span>
+                    {selectedRequirements.length} {t("items")}
+                  </span>
                 </div>
                 {selectedRequirements.length ? (
                   <div className="vreq-detail-requirements">
                     {selectedRequirements
-                      .sort((left, right) => (left.displayOrder || 0) - (right.displayOrder || 0))
+                      .sort(
+                        (left, right) =>
+                          (left.displayOrder || 0) - (right.displayOrder || 0),
+                      )
                       .map((item) => (
                         <article key={item._id}>
-                          <span className="vreq-detail-doc-icon"><FileCheck2 size={17} /></span>
+                          <span className="vreq-detail-doc-icon">
+                            <FileCheck2 size={17} />
+                          </span>
                           <div>
                             <strong>{item.name}</strong>
                             <small>
-                              {(item.acceptedFormats || []).join(", ").toUpperCase()} ·{" "}
-                              {item.weight ?? 0} {t("points")}
+                              {DOCUMENT_TYPES.find(
+                                ([value]) => value === inferDocumentType(item),
+                              )?.[1] || "Other Supporting Documents"}
+                              {" · "}
+                              {(item.acceptedFormats || [])
+                                .join(", ")
+                                .toUpperCase()}{" "}
+                              · {item.weight ?? 0} {t("points")}
+                              {inferDocumentType(item) === "BANK_STATEMENT" &&
+                                item.documentConfiguration?.minimumBalanceUsd !=
+                                  null && (
+                                  <>
+                                    {" · "}
+                                    Minimum balance: USD{" "}
+                                    {Number(
+                                      item.documentConfiguration.minimumBalanceUsd,
+                                    ).toLocaleString("en-US")}
+                                  </>
+                                )}
+                              {inferDocumentType(item) === "FIXED_DEPOSIT" &&
+                                item.documentConfiguration
+                                  ?.minimumDepositAmountUsd != null && (
+                                  <>
+                                    {" · Minimum USD "}
+                                    {Number(
+                                      item.documentConfiguration.minimumDepositAmountUsd,
+                                    ).toLocaleString("en-US")}
+                                  </>
+                                )}
                             </small>
                           </div>
-                          <span className={`vreq-status ${item.required ? "is-active" : "is-optional"}`}>
-                            <i /> {item.required ? t("required") : t("optional")}
+                          <span
+                            className={`vreq-status ${item.required ? "is-active" : "is-optional"}`}
+                          >
+                            <i />{" "}
+                            {item.required ? t("required") : t("optional")}
                           </span>
                           <button
                             type="button"
@@ -1617,7 +2223,9 @@ export default function PremiumRequirementsPage() {
                       ))}
                   </div>
                 ) : (
-                  <p className="vreq-detail-empty">{t("noActiveRequirements")}</p>
+                  <p className="vreq-detail-empty">
+                    {t("noActiveRequirements")}
+                  </p>
                 )}
               </div>
               <div className="vreq-detail-block">
@@ -1627,10 +2235,19 @@ export default function PremiumRequirementsPage() {
                 </p>
               </div>
               <div className="vreq-detail-dates">
-                <span>{t("createdDate")} {formatDate(selectedVisa.createdAt, i18n.language)}</span>
-                <span>{t("updatedDate")} {formatDate(selectedVisa.updatedAt, i18n.language)}</span>
+                <span>
+                  {t("createdDate")}{" "}
+                  {formatDate(selectedVisa.createdAt, i18n.language)}
+                </span>
+                <span>
+                  {t("updatedDate")}{" "}
+                  {formatDate(selectedVisa.updatedAt, i18n.language)}
+                </span>
                 {selectedVisa.effectiveDate && (
-                  <span>{t("effective")} {formatDate(selectedVisa.effectiveDate, i18n.language)}</span>
+                  <span>
+                    {t("effective")}{" "}
+                    {formatDate(selectedVisa.effectiveDate, i18n.language)}
+                  </span>
                 )}
               </div>
             </div>
@@ -1668,10 +2285,13 @@ export default function PremiumRequirementsPage() {
             aria-labelledby="vreq-confirm-title"
             aria-describedby="vreq-confirm-description"
           >
-            <span className="vreq-confirm-icon"><CircleAlert size={21} /></span>
+            <span className="vreq-confirm-icon">
+              <CircleAlert size={21} />
+            </span>
             <h2 id="vreq-confirm-title">{t("deleteVisaConfirm")}</h2>
             <p id="vreq-confirm-description">
-              <strong>{deleteTarget.visaTypeCode}</strong> {t("deleteVisaExplanation")}
+              <strong>{deleteTarget.visaTypeCode}</strong>{" "}
+              {t("deleteVisaExplanation")}
             </p>
             <div className="vreq-confirm-actions">
               <button

@@ -7,6 +7,7 @@
     "dev": "vite --host 0.0.0.0 --port 5173",
     "build": "vite build",
     "lint": "oxlint",
+    "test:requirements": "node --test tests/requirementSelection.test.js tests/documentPreview.test.js tests/visaDocumentChecklist.test.js tests/documentRequirementRows.test.js",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -16,6 +17,7 @@
     "i18next": "^26.7.2",
     "jspdf": "^4.2.1",
     "lucide-react": "^1.70.0",
+    "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-hook-form": "^7.91.0",

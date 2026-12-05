@@ -127,6 +127,33 @@ def analysis_from_statement(statement: dict[str, Any], *, source: dict[str, Any]
     result = analyze(statement, config or (previous or {}).get("scoringConfig") or DEFAULT_CONFIG)
     final_score = result["score"].get("value")
     previous = previous or {}
+    issue_codes = {
+        str(issue.get("code") or "")
+        for issue in result.get("issues", [])
+        if isinstance(issue, dict)
+    }
+    if issue_codes.intersection({"reconciliation", "row_balance", "amount_direction"}):
+        reconciliation_status = "UNRECONCILED"
+    elif (
+        result.get("metrics") is None
+        or not result["metrics"].get("complete")
+        or issue_codes.intersection(
+            {"missing_fields", "unreadable_row", "ordering", "row_date", "duplicate_page"}
+        )
+        or not result.get("checks")
+        or any(check.get("passed") is not True for check in result["checks"])
+    ):
+        reconciliation_status = "NEEDS_REVIEW"
+    else:
+        reconciliation_status = "RECONCILED"
+    extraction_status = (
+        "NEEDS_REVIEW"
+        if statement.get("extraction_issues")
+        or issue_codes.intersection(
+            {"missing_fields", "unreadable_row", "ordering", "row_date"}
+        )
+        else "EXTRACTED"
+    )
     # Re-analysis always requires fresh review; neither an old manual override nor
     # a legacy one-dollar tolerance releases exact ABA reconciliation blockers.
     return {
@@ -140,18 +167,12 @@ def analysis_from_statement(statement: dict[str, Any], *, source: dict[str, Any]
         "ocrConfidence": None,
         "statementStrengthScore": final_score,
         "normalizedQuality": normalized_bank_quality(final_score),
-        "extractionStatus": (
-            "NEEDS_REVIEW"
-            if statement.get("extraction_issues")
-            or any(
-                issue.get("code")
-                in {"missing_fields", "unreadable_row", "ordering", "row_date"}
-                for issue in result.get("issues", [])
-            )
-            else "EXTRACTED"
-        ),
+        "extractionStatus": extraction_status,
         "financialEvidenceStatus": (
-            "RECONCILED" if result.get("status") == "Reconciled" else "NEEDS_REVIEW"
+            "RECONCILED"
+            if reconciliation_status == "RECONCILED"
+            and extraction_status == "EXTRACTED"
+            else "NEEDS_REVIEW"
         ),
         "monthlyBalanceVerification": {
             "status": (
@@ -182,7 +203,7 @@ def analysis_from_statement(statement: dict[str, Any], *, source: dict[str, Any]
         "mappingVersion": MAPPING_VERSION,
         "modelVersion": result["score"]["config"]["version"],
         "scoringConfig": result["score"]["config"],
-        "reconciliationStatus": "RECONCILED" if result["status"] == "Reconciled" else "NEEDS_REVIEW",
+        "reconciliationStatus": reconciliation_status,
         "reviewStatus": "PENDING_REVIEW",
         "ownerRelationship": previous.get("ownerRelationship", "UNASSESSED"),
         "ownerRelationshipConfirmed": False,
@@ -285,6 +306,71 @@ def apply_correction(analysis: dict[str, Any], payload: dict[str, Any], actor_id
     if len(reason) < 8:
         raise ValueError("A source-evidence reason of at least 8 characters is required.")
     statement = deepcopy(analysis["statement"])
+    field = str(payload.get("field") or "")
+    if field == "column_mapping":
+        page = payload.get("page")
+        mapping = payload.get("value")
+        if isinstance(page, bool) or not isinstance(page, int) or page < 1:
+            raise ValueError("Choose a valid source page for the column mapping.")
+        if not isinstance(mapping, dict) or set(mapping) != {
+            "money_in",
+            "money_out",
+            "balance",
+        }:
+            raise ValueError("Map money in, money out, and balance columns.")
+        indexes = list(mapping.values())
+        if (
+            any(isinstance(index, bool) or not isinstance(index, int) for index in indexes)
+            or set(indexes) != {0, 1, 2}
+        ):
+            raise ValueError("Each transaction amount column must map to a distinct source column.")
+        matching_issue = any(
+            issue.get("code") == "table_header" and issue.get("page") == page
+            for issue in statement.get("extraction_issues", [])
+            if isinstance(issue, dict)
+        )
+        if not matching_issue:
+            raise ValueError("This page has no unresolved transaction-header issue.")
+        page_transactions = [
+            item
+            for item in statement.get("transactions", [])
+            if item.get("page") == page
+        ]
+        if not page_transactions or any(
+            not isinstance(item.get("raw_amounts"), list)
+            or len(item["raw_amounts"]) != 3
+            for item in page_transactions
+        ):
+            raise ValueError("The page has no complete extracted transaction columns to map.")
+        for transaction in page_transactions:
+            values = transaction["raw_amounts"]
+            for field_name in ("money_in", "money_out", "balance"):
+                transaction[field_name] = values[mapping[field_name]]
+            transaction["uncertain"] = any(
+                transaction[field_name] is None
+                for field_name in ("money_in", "money_out", "balance")
+            )
+        statement.setdefault("column_mappings", {})[str(page)] = deepcopy(mapping)
+        statement["extraction_issues"] = [
+            issue
+            for issue in statement.get("extraction_issues", [])
+            if not (issue.get("code") == "table_header" and issue.get("page") == page)
+        ]
+        event = {
+            "type": "TRANSACTION_COLUMN_MAPPING",
+            "page": page,
+            "mapping": deepcopy(mapping),
+            "reason": reason,
+            "actorId": actor_id,
+            "at": datetime.now(timezone.utc).isoformat(),
+        }
+        statement.setdefault("audit", []).append(event)
+        result = analysis_from_statement(
+            statement, source=analysis["source"], previous=analysis
+        )
+        result["audit"].append(event)
+        return result
+
     row_id, field = payload.get("row"), str(payload.get("field") or "")
     if row_id is None:
         target = statement
@@ -323,11 +409,17 @@ def apply_correction(analysis: dict[str, Any], payload: dict[str, Any], actor_id
     return result
 
 
-def reviewed_analysis(analysis: dict[str, Any], payload: dict[str, Any], actor_id: str) -> dict[str, Any]:
+def reviewed_analysis(
+    analysis: dict[str, Any],
+    payload: dict[str, Any],
+    actor_id: str,
+    *,
+    allow_empty_reason: bool = False,
+) -> dict[str, Any]:
     if payload.get("analysisRevision") != analysis.get("analysisRevision"):
         raise ValueError("Analysis changed. Reload before reviewing.")
     reason = str(payload.get("reason") or "").strip()
-    if len(reason) < 8:
+    if not allow_empty_reason and len(reason) < 8:
         raise ValueError("A review reason of at least 8 characters is required.")
     status = str(payload.get("status") or "").upper()
     if status not in {"VERIFIED", "REJECTED", "NEEDS_REVIEW"}:

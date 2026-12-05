@@ -6,8 +6,18 @@ from backend.app.api.bank_statements import (
     _build_result,
 )
 from backend.app.services.bank_statement_scoring import (
+    DEFAULT_BANK_STATEMENT_SCORING,
     analyze_bank_statement,
     calculate_bank_statement_score,
+)
+from backend.app.services.assessment_context import (
+    BANK_TRANSACTION_THRESHOLD_RESOLVER_VERSION,
+    bank_statement_analysis_thresholds_match_snapshot,
+    bank_statement_scoring_context,
+    bank_statement_scoring_policy,
+)
+from backend.app.services.automated_document_verification import (
+    evaluate_document_configuration,
 )
 from backend.app.services.business_rules import (
     DEFAULT_RULE_POLICY,
@@ -74,6 +84,53 @@ def _statement(
     }
 
 
+def _calendar_statement(
+    start_date,
+    end_date,
+    monthly_closings,
+    *,
+    opening_balance=4000,
+):
+    fields = _statement(
+        closing_balance=monthly_closings[-1][1],
+        transactions=[
+            {
+                "date": f"{month}-15",
+                "description": "Statement activity",
+                "amount": 100,
+                "type": "credit",
+                "balance": balance,
+                "currency": "USD",
+            }
+            for month, balance in monthly_closings
+        ],
+    )
+    fields.update(
+        {
+            "statementStartDate": start_date,
+            "statementEndDate": end_date,
+            "openingBalance": opening_balance,
+            "closingBalance": monthly_closings[-1][1],
+            "deposits": 100 * len(monthly_closings),
+            "withdrawals": 0,
+        }
+    )
+    fields["monthlyClosingBalances"] = [
+        {"month": month, "closingBalance": balance, "currency": "USD"}
+        for month, balance in monthly_closings
+    ]
+    fields["monthlyBalanceHistory"] = [
+        {
+            "month": month,
+            "openingBalance": opening_balance if index == 0 else None,
+            "closingBalance": balance,
+            "currency": "USD",
+        }
+        for index, (month, balance) in enumerate(monthly_closings)
+    ]
+    return fields
+
+
 def test_three_month_threshold_is_inclusive_at_four_thousand_usd():
     result = analyze_bank_statement(_statement())
 
@@ -100,6 +157,420 @@ def test_three_month_threshold_is_inclusive_at_four_thousand_usd():
     assert 0 <= result["bankStatementScore"]["evidenceCoveragePercentage"] <= 100
     assert result["bankStatementScore"]["assessment"] == "COMPUTED"
     assert result["authenticityStatus"] == "AUTHENTICITY_NOT_CONFIRMED"
+
+
+def test_legacy_period_setting_does_not_limit_one_month_statement_scoring():
+    fields = _calendar_statement(
+        "2026-03-01",
+        "2026-03-31",
+        [("2026-03", 15000)],
+    )
+    analysis = analyze_bank_statement(fields, analysis_period_months=120)
+    requirement = {
+        "documentType": "BANK_STATEMENT",
+        "documentConfiguration": {
+            "minimumStatementPeriodMonths": 120,
+            "minimumBalanceUsd": 1000,
+        },
+    }
+
+    assessment = evaluate_document_configuration(requirement, {}, analysis)
+
+    assert assessment["status"] == "PASS"
+    assert analysis["statementPeriod"]["completeThreeMonths"] is False
+    assert analysis["statementPeriod"]["analysisPeriodComplete"] is True
+    assert analysis["statementPeriod"]["monthsEvaluated"] == ["2026-03"]
+    assert analysis["statementPeriod"]["scoringStartDate"] == "2026-03-01"
+    assert [item["month"] for item in analysis["monthlyBalanceChecks"]] == [
+        "2026-03"
+    ]
+    assert analysis["bankStatementScore"]["available"] is True
+    assert (
+        analysis["bankStatementScore"]["components"]["transaction_period"]["points"]
+        == 6.75
+    )
+
+
+def test_transaction_period_is_unavailable_without_statement_date_evidence():
+    fields = _statement()
+    fields.pop("statementStartDate")
+    fields.pop("statementEndDate")
+
+    analysis = analyze_bank_statement(fields, analysis_period_months=3)
+    transaction_period = analysis["bankStatementScore"]["components"][
+        "transaction_period"
+    ]
+
+    assert analysis["statementPeriod"]["status"] == "INSUFFICIENT_DATA"
+    assert transaction_period["available"] is False
+    assert transaction_period["points"] is None
+
+
+def test_legacy_period_argument_does_not_change_statement_scoring_scope():
+    fields = _calendar_statement(
+        "2026-06-01",
+        "2026-08-31",
+        [
+            ("2026-06", 6000),
+            ("2026-07", 15000),
+            ("2026-08", 21125.60),
+        ],
+    )
+
+    one_month = analyze_bank_statement(fields, analysis_period_months=1)
+    three_months = analyze_bank_statement(fields, analysis_period_months=3)
+    switched_back = analyze_bank_statement(fields, analysis_period_months=1)
+
+    expected_months = ["2026-06", "2026-07", "2026-08"]
+    assert one_month["statementPeriod"]["monthsEvaluated"] == expected_months
+    assert one_month["statementPeriod"]["scoringStartDate"] == "2026-06-01"
+    assert [item["month"] for item in one_month["monthlyBalanceChecks"]] == (
+        expected_months
+    )
+    assert one_month["bankStatementScore"]["components"]["transaction_history"][
+        "evidence"
+    ]["transactionCount"] == 3
+    assert [
+        item["month"]
+        for item in three_months["monthlyBalanceChecks"]
+    ] == expected_months
+    assert len(
+        three_months["bankStatementScore"]["components"]["transaction_history"][
+            "evidence"
+        ]["monthlyActivity"]
+    ) == 3
+    assert switched_back["statementPeriod"]["monthsEvaluated"] == expected_months
+    assert one_month["monthlyBalanceChecks"][-1]["closingBalance"] == 21125.60
+    assert one_month["bankStatementScore"]["points"] == three_months[
+        "bankStatementScore"
+    ]["points"]
+    assert one_month["statementPeriod"] == three_months["statementPeriod"]
+
+
+def test_missing_monthly_evidence_within_statement_period_keeps_other_scores():
+    fields = _calendar_statement(
+        "2026-06-01",
+        "2026-08-31",
+        [("2026-08", 21125.60)],
+    )
+    fields["transactionHistory"] = [
+        item
+        for item in fields["transactionHistory"]
+        if item["date"].startswith("2026-08")
+    ]
+
+    result = analyze_bank_statement(fields, analysis_period_months=1)
+
+    assert result["statementPeriod"]["monthsEvaluated"] == [
+        "2026-06",
+        "2026-07",
+        "2026-08",
+    ]
+    assert [item["month"] for item in result["monthlyBalanceChecks"]] == [
+        "2026-06",
+        "2026-07",
+        "2026-08",
+    ]
+    assert [item["status"] for item in result["monthlyBalanceChecks"]] == [
+        "INSUFFICIENT_DATA",
+        "INSUFFICIENT_DATA",
+        "AVAILABLE",
+    ]
+    assert result["bankStatementScore"]["components"]["ending_balance"][
+        "points"
+    ] is not None
+
+
+def test_partial_bank_score_keeps_available_components_without_zeroing_missing_evidence():
+    fields = _calendar_statement(
+        "2026-08-01",
+        "2026-08-27",
+        [("2026-08", 21125.60)],
+        opening_balance=20000,
+    )
+    fields.pop("openingBalance")
+    fields["monthlyBalanceHistory"][0].pop("openingBalance")
+
+    result = analyze_bank_statement(fields, analysis_period_months=1)
+    score = result["bankStatementScore"]
+
+    assert score["available"] is True
+    assert score["complete"] is False
+    assert score["components"]["starting_balance"]["points"] is None
+    assert score["availableMaximumPoints"] == 38.25
+    assert score["unavailableMaximumPoints"] == 6.75
+    assert score["points"] is not None
+    assert score["assessment"] == "PARTIAL"
+
+
+def test_legacy_saved_period_does_not_affect_scoring_or_configuration_fingerprint():
+    statement = _calendar_statement(
+        "2026-06-01",
+        "2026-08-31",
+        [
+            ("2026-06", 6000),
+            ("2026-07", 15000),
+            ("2026-08", 21125.60),
+        ],
+    )
+    bank_document = {"requirementId": "bank-requirement"}
+
+    def saved_context(code, months, balance):
+        application = {
+            "visaTypeId": code,
+            "visaTypeCode": code,
+            "requirementsConfigurationVersion": 7,
+            "requirementSnapshot": [
+                {
+                    "requirementId": "bank-requirement",
+                    "documentType": "BANK_STATEMENT",
+                    "documentConfiguration": {
+                        "minimumStatementPeriodMonths": months,
+                        "minimumBalanceUsd": balance,
+                    },
+                }
+            ],
+        }
+        return bank_statement_scoring_context(application, bank_document)
+
+    hk = saved_context("VISA-HK-TOU-SIN-V90D-15D-VS-KHM", 1, 1000)
+    jp = saved_context("VISA-JP-TOU-SIN-V90D-15D-S-KHM", 3, 4000)
+    new_code = saved_context("VISA-NEW-TOU-SIN-V60D-10D-X-KHM", 2, 2750)
+
+    assert "analysisPeriodMonths" not in hk
+    assert "analysisPeriodMonths" not in jp
+    assert "analysisPeriodMonths" not in new_code
+    assert all(
+        len(
+            analyze_bank_statement(
+                statement,
+                analysis_period_months=legacy_period,
+            )["monthlyBalanceChecks"]
+        )
+        == 3
+        for legacy_period in (hk.get("analysisPeriodMonths", 1), 3, 120)
+    )
+    same_code_different_legacy_value = saved_context(
+        "VISA-HK-TOU-SIN-V90D-15D-VS-KHM",
+        120,
+        1000,
+    )
+    assert (
+        hk["configurationFingerprint"]
+        == same_code_different_legacy_value["configurationFingerprint"]
+    )
+    assert len(
+        {hk["configurationFingerprint"], jp["configurationFingerprint"], new_code["configurationFingerprint"]}
+    ) == 3
+
+
+def test_transaction_review_thresholds_are_resolved_from_each_saved_visa_snapshot():
+    def saved_context(code, requirement_id, configuration):
+        application = {
+            "visaTypeCode": code,
+            "requirementsConfigurationVersion": 4,
+            "requirementSnapshot": [
+                {
+                    "requirementId": requirement_id,
+                    "documentType": "BANK_STATEMENT",
+                    "documentConfiguration": configuration,
+                }
+            ],
+        }
+        return bank_statement_scoring_context(
+            application,
+            {"requirementId": requirement_id},
+        )
+
+    hk = saved_context(
+        "VISA-HK-TOU-SIN-V90D-15D-VS-KHM",
+        "hk-bank",
+        {
+            "minimumStatementPeriodMonths": 1,
+            "minimumBalanceUsd": 1000,
+            "moneyInThresholdUsd": 2000,
+            "moneyOutThresholdUsd": 1000,
+            "lowBalanceThresholdUsd": 1000,
+            "currency": "USD",
+        },
+    )
+    another_visa = saved_context(
+        "VISA-NEW-TOU-SIN-V60D-10D-X-KHM",
+        "new-bank",
+        {"minimumStatementPeriodMonths": 1, "minimumBalanceUsd": 1000},
+    )
+    independently_configured_visa = saved_context(
+        "VISA-CUSTOM-TOU-SIN-V60D-10D-Y-KHM",
+        "custom-bank",
+        {
+            "minimumStatementPeriodMonths": 1,
+            "minimumBalanceUsd": 1500,
+            "moneyInThresholdUsd": 2500,
+            "moneyOutThresholdUsd": 1500,
+            "lowBalanceThresholdUsd": 750,
+            "currency": "USD",
+        },
+    )
+    hk_policy = bank_statement_scoring_policy(
+        DEFAULT_BANK_STATEMENT_SCORING, hk
+    )
+    another_visa_policy = bank_statement_scoring_policy(
+        DEFAULT_BANK_STATEMENT_SCORING, another_visa
+    )
+    custom_policy = bank_statement_scoring_policy(
+        DEFAULT_BANK_STATEMENT_SCORING, independently_configured_visa
+    )
+
+    assert hk_policy["money_in_flag_threshold_usd"] == 2000
+    assert hk_policy["money_out_flag_threshold_usd"] == 1000
+    assert hk_policy["transaction_balance_flag_threshold_usd"] == 1000
+    assert another_visa_policy["money_in_flag_threshold_usd"] == 2000
+    assert another_visa_policy["money_out_flag_threshold_usd"] == 1000
+    assert "transaction_balance_flag_threshold_usd" not in another_visa_policy
+    assert custom_policy["money_in_flag_threshold_usd"] == 2500
+    assert custom_policy["money_out_flag_threshold_usd"] == 1500
+    assert custom_policy["transaction_balance_flag_threshold_usd"] == 750
+    assert hk_policy["_transaction_review_threshold_sources"] == {
+        "moneyIn": "VISA_CONFIGURATION",
+        "moneyOut": "VISA_CONFIGURATION",
+        "lowBalance": "VISA_CONFIGURATION",
+    }
+    assert another_visa_policy["_transaction_review_threshold_sources"] == {
+        "moneyIn": "SYSTEM_DEFAULT",
+        "moneyOut": "SYSTEM_DEFAULT",
+        "lowBalance": "SYSTEM_DEFAULT",
+    }
+    assert hk["configurationFingerprint"] != another_visa["configurationFingerprint"]
+    assert (
+        hk["configurationFingerprint"]
+        != independently_configured_visa["configurationFingerprint"]
+    )
+
+
+def test_target_snapshot_threshold_is_used_for_all_nineteen_transaction_reviews():
+    configuration = {
+        "minimumStatementPeriodMonths": 1,
+        "minimumBalanceUsd": 1000,
+        "moneyInThresholdUsd": 2000,
+        "moneyOutThresholdUsd": 1000,
+        "lowBalanceThresholdUsd": 1000,
+        "currency": "USD",
+    }
+    application = {
+        "visaTypeCode": "VISA-HK-TOU-SIN-V90D-15D-VS-KHM",
+        "requirementSnapshot": [
+            {
+                "requirementId": "bank-requirement",
+                "documentType": "BANK_STATEMENT",
+                "documentConfiguration": configuration,
+            }
+        ],
+    }
+    document = {"requirementId": "bank-requirement"}
+    context = bank_statement_scoring_context(application, document)
+    transactions = [
+        {
+            "date": f"2026-03-{index + 1:02d}",
+            "description": f"Small transaction {index + 1}",
+            "amount": 100,
+            "type": "debit",
+            "balance": 900,
+            "page": 2,
+            "referenceNumber": f"TX-{index + 1}",
+        }
+        for index in range(19)
+    ]
+    analysis = analyze_bank_statement(
+        _statement(transactions=transactions),
+        config=bank_statement_scoring_policy(
+            DEFAULT_BANK_STATEMENT_SCORING, context
+        ),
+        analysis_period_months=1,
+    )
+    score = analysis["bankStatementScore"]
+    low_balance_flags = [
+        flag
+        for flag in score["triggeredFlags"]
+        if flag["flagType"] == "TRANSACTION_BALANCE_BELOW_MINIMUM"
+    ]
+
+    assert score["transactionReviewRequirements"]["thresholdResolverVersion"] == (
+        BANK_TRANSACTION_THRESHOLD_RESOLVER_VERSION
+    )
+    assert len(score["transactionReviews"]) == 19
+    assert len(low_balance_flags) == 19
+    assert all(flag["thresholdUsd"] == 1000 for flag in low_balance_flags)
+    assert all(
+        flag["thresholdUsd"] == 1000
+        for review in score["transactionReviews"]
+        for flag in review["transactionFlags"]
+        if flag["flagType"] == "TRANSACTION_BALANCE_BELOW_MINIMUM"
+    )
+    assert bank_statement_analysis_thresholds_match_snapshot(analysis, context)
+
+    stale_analysis = {
+        **analysis,
+        "bankStatementScore": {
+            **score,
+            "triggeredFlags": [
+                {**flag, "thresholdUsd": 4000} for flag in low_balance_flags
+            ],
+            "transactionReviews": [
+                {
+                    **review,
+                    "transactionFlags": [
+                        {**flag, "thresholdUsd": 4000}
+                        if flag["flagType"] == "TRANSACTION_BALANCE_BELOW_MINIMUM"
+                        else flag
+                        for flag in review["transactionFlags"]
+                    ],
+                }
+                for review in score["transactionReviews"]
+            ],
+        },
+    }
+    assert not bank_statement_analysis_thresholds_match_snapshot(
+        stale_analysis, context
+    )
+
+
+def test_unspecified_transaction_thresholds_report_system_defaults():
+    application = {
+        "visaTypeCode": "VISA-NEW-TOU-SIN-V60D-10D-X-KHM",
+        "requirementsConfigurationVersion": 1,
+        "requirementSnapshot": [
+            {
+                "requirementId": "bank-requirement",
+                "documentType": "BANK_STATEMENT",
+                "documentConfiguration": {
+                    "minimumStatementPeriodMonths": 1,
+                    "minimumBalanceUsd": 1000,
+                },
+            }
+        ],
+    }
+    context = bank_statement_scoring_context(
+        application,
+        {"requirementId": "bank-requirement"},
+    )
+    policy = bank_statement_scoring_policy(
+        DEFAULT_BANK_STATEMENT_SCORING,
+        context,
+    )
+
+    analysis = analyze_bank_statement(_statement(), config=policy)
+    review_requirements = analysis["bankStatementScore"][
+        "transactionReviewRequirements"
+    ]
+
+    assert review_requirements["moneyInFlagThresholdUsd"] == 2000
+    assert review_requirements["moneyOutFlagThresholdUsd"] == 1000
+    assert review_requirements["lowBalanceThresholdUsd"] == 4000
+    assert review_requirements["thresholdSources"] == {
+        "moneyIn": "SYSTEM_DEFAULT",
+        "moneyOut": "SYSTEM_DEFAULT",
+        "lowBalance": "SYSTEM_DEFAULT",
+    }
 
 
 def test_scoring_threshold_is_uniform_across_applicant_contexts():
@@ -250,6 +721,29 @@ def test_below_minimum_warning_does_not_override_reconciliation_blockers():
     assert "Financial reconciliation must be RECONCILED." in blockers
 
 
+def test_bank_statement_verification_uses_configured_score_component_values():
+    fields = _statement()
+    bank_analysis = analyze_bank_statement(fields)
+    bank_analysis["bankStatementScore"] = {
+        "points": 60,
+        "maximum": 70,
+        "available": True,
+        "provisional": False,
+        "components": {
+            "balance": {"points": 20, "maximum": 25, "available": True},
+            "history": {"points": 12, "maximum": 15, "available": True},
+            "period": {"points": 18, "maximum": 20, "available": True},
+            "evidence": {"points": 10, "maximum": 10, "available": True},
+        },
+    }
+
+    assert _bank_statement_verification_blockers(
+        {"extractedFields": fields, "transactionSourceReviews": {}},
+        {"reconciliationStatus": "RECONCILED"},
+        bank_analysis,
+    ) == []
+
+
 def test_missing_intermediate_month_close_does_not_replace_period_boundaries():
     fields = _statement()
     fields["monthlyClosingBalances"].pop(1)
@@ -268,7 +762,7 @@ def test_missing_intermediate_month_close_does_not_replace_period_boundaries():
     assert result["bankStatementScore"]["available"] is True
 
 
-def test_missing_month_and_non_usd_balances_are_not_assumed_to_pass():
+def test_missing_month_and_non_usd_balances_leave_only_supported_components_available():
     missing_month = _statement()
     missing_month["monthlyClosingBalances"].pop()
     missing_month["closingBalance"] = None
@@ -276,9 +770,11 @@ def test_missing_month_and_non_usd_balances_are_not_assumed_to_pass():
     non_usd = analyze_bank_statement(_statement(currency="KHR"))
 
     assert incomplete["financialRequirementStatus"] == "INSUFFICIENT_DATA"
-    assert incomplete["bankStatementScore"]["available"] is False
-    assert incomplete["bankStatementScore"]["points"] is None
-    assert incomplete["bankStatementScore"]["percentage"] is None
+    assert incomplete["bankStatementScore"]["available"] is True
+    assert incomplete["bankStatementScore"]["complete"] is False
+    assert incomplete["bankStatementScore"]["points"] is not None
+    assert incomplete["bankStatementScore"]["availableMaximumPoints"] < 45
+    assert incomplete["bankStatementScore"]["percentage"] is not None
     assert (
         incomplete["bankStatementScore"]["components"]["ending_balance"]["points"]
         is None
@@ -900,14 +1396,16 @@ def test_period_opening_balance_conflicts_are_unavailable_and_flagged():
     assert result["bankStatementScore"]["components"]["starting_balance"][
         "points"
     ] is None
-    assert result["bankStatementScore"]["points"] is None
+    assert result["bankStatementScore"]["available"] is True
+    assert result["bankStatementScore"]["complete"] is False
+    assert result["bankStatementScore"]["points"] is not None
     assert any(
         flag["code"] == "CONFLICTING_PERIOD_OPENING_BALANCES"
         for flag in result["riskFlags"]
     )
 
 
-def test_longer_statement_scores_only_latest_three_months_and_uses_that_opening():
+def test_longer_statement_scores_available_evidence_across_its_actual_period():
     fields = _statement()
     fields["statementStartDate"] = "2025-10-01"
     fields["openingBalance"] = 3000
@@ -940,25 +1438,21 @@ def test_longer_statement_scores_only_latest_three_months_and_uses_that_opening(
     )
     score = result["bankStatementScore"]
 
-    assert result["statementPeriod"]["scoringStartDate"] == "2026-01-01"
-    assert score["components"]["starting_balance"]["evidence"]["openingBalance"] == 4800
+    assert result["statementPeriod"]["scoringStartDate"] == "2025-10-01"
+    assert score["components"]["starting_balance"]["evidence"]["openingBalance"] == 3000
     assert score["components"]["transaction_history"]["evidence"][
         "transactionCount"
-    ] == 2
-    assert score["components"]["transaction_history"]["evidence"]["moneyIn"] == 2000
-    assert score["totalPenaltyPoints"] == 0
-    assert all(
-        flag.get("transactionIndex") != 2 for flag in score["triggeredFlags"]
-    )
-    assert all(
-        item["transactionIndex"] != 2 for item in score["transactionReviews"]
-    )
+    ] == 3
+    assert score["components"]["transaction_history"]["evidence"]["moneyIn"] == 7000
+    assert score["totalPenaltyPoints"] == 0.5
+    assert any(flag.get("transactionIndex") == 2 for flag in score["triggeredFlags"])
+    assert any(item["transactionIndex"] == 2 for item in score["transactionReviews"])
     assert score["components"]["transaction_period"]["evidence"][
         "monthsMissingTransactionActivity"
-    ] == ["2026-01"]
+    ]
 
 
-def test_latest_three_month_start_uses_previous_month_close_when_opening_is_not_extracted():
+def test_scoring_uses_statement_opening_not_an_unrelated_monthly_close():
     fields = _statement()
     fields["statementStartDate"] = "2025-10-01"
     fields["openingBalance"] = 3000
@@ -975,10 +1469,7 @@ def test_latest_three_month_start_uses_previous_month_close_when_opening_is_not_
 
     starting = result["bankStatementScore"]["components"]["starting_balance"]
     assert starting["available"] is True
-    assert starting["evidence"]["openingBalance"] == 4800
-    assert starting["evidence"]["openingBalanceEvidence"][0]["source"] == (
-        "previous_month_closing_balance"
-    )
+    assert starting["evidence"]["openingBalance"] == 3000
 
 
 def test_transaction_source_confirmation_removes_only_the_source_deduction():
@@ -1175,6 +1666,44 @@ def test_money_out_example_deduction_depends_only_on_source_review_status():
     assert unverified["points"] == round(pending["points"] - 0.5, 2)
 
 
+def test_unverified_decision_without_supported_flags_does_not_change_score():
+    fields = _statement(
+        balances=(5000, 5000, 5000),
+        closing_balance=5000,
+        transactions=[
+            {
+                "date": "2026-03-20",
+                "description": "Small transfer",
+                "amount": 500,
+                "type": "credit",
+                "balance": 5500,
+                "referenceNumber": "SMALL-1",
+            }
+        ],
+    )
+    fields["deposits"] = 500
+    fields["withdrawals"] = 0
+    baseline = analyze_bank_statement(fields)["bankStatementScore"]
+    reviewed = analyze_bank_statement(
+        fields,
+        transaction_source_reviews={
+            "0": {
+                "status": "UNVERIFIED",
+                "reviewerId": "staff-1",
+                "reviewedAt": "2026-04-01T10:00:00Z",
+            }
+        },
+    )["bankStatementScore"]
+
+    assert reviewed["transactionReviews"] == []
+    assert reviewed["totalPenaltyPoints"] == 0
+    assert reviewed["points"] == baseline["points"]
+    assert not any(
+        flag["flagType"] == "SOURCE_OF_FUNDS_UNCONFIRMED"
+        for flag in reviewed["triggeredFlags"]
+    )
+
+
 def test_threshold_boundaries_and_all_low_transaction_balances_are_informational():
     fields = _statement(
         balances=(5000, 5000, 5000),
@@ -1368,7 +1897,7 @@ def test_source_review_penalty_reduces_transaction_history_and_total_once():
             {
                 "date": "2026-01-15",
                 "description": "Monthly salary",
-                "amount": 600,
+                "amount": 2500,
                 "type": "credit",
                 "balance": 5600,
                 "sender": "Acme Payroll",
@@ -1384,7 +1913,7 @@ def test_source_review_penalty_reduces_transaction_history_and_total_once():
             },
         ],
     )
-    fields["deposits"] = 600
+    fields["deposits"] = 2500
     fields["withdrawals"] = 500
     baseline = analyze_bank_statement(fields)["bankStatementScore"]
     reviewed = analyze_bank_statement(
@@ -1416,7 +1945,7 @@ def test_13_unverified_transactions_apply_exact_source_review_deduction():
             "transactionId": f"TX-{index}",
             "date": f"2026-0{1 + index // 31}-15",
             "description": f"Unverified transfer {index}",
-            "amount": 1500,
+            "amount": 2500,
             "type": "credit",
             "balance": 5000 + index,
         }
@@ -1427,7 +1956,7 @@ def test_13_unverified_transactions_apply_exact_source_review_deduction():
         closing_balance=5000,
         transactions=transactions,
     )
-    fields["deposits"] = 19500
+    fields["deposits"] = 32500
     fields["withdrawals"] = 0
 
     score = analyze_bank_statement(
@@ -1499,14 +2028,14 @@ def test_flag_scoring_uses_the_full_available_component_baseline_and_deduplicate
         if flag["flagType"] == "SOURCE_OF_FUNDS_UNCONFIRMED"
     ]
 
-    assert len(money_in_flags) == 1
-    assert len(source_flags) == 1
-    assert money_in_flags[0]["documentId"] == "statement-1"
-    assert money_in_flags[0]["transactionReference"] == "PAY-1"
-    assert money_in_flags[0]["deductionPoints"] == 0
-    assert source_flags[0]["transactionReference"] == "PAY-1"
-    assert source_flags[0]["deductionPoints"] == 0.5
-    assert score["totalPenaltyPoints"] == 0.5
+    assert len(money_in_flags) == 2
+    assert len(source_flags) == 2
+    assert all(flag["documentId"] == "statement-1" for flag in money_in_flags)
+    assert all(flag["transactionReference"] == "PAY-1" for flag in money_in_flags)
+    assert all(flag["deductionPoints"] == 0 for flag in money_in_flags)
+    assert {flag["transactionReference"] for flag in source_flags} == {"PAY-1"}
+    assert all(flag["deductionPoints"] == 0.5 for flag in source_flags)
+    assert score["totalPenaltyPoints"] == 1.0
     assert score["points"] < 45
     assert score["points"] == round(
         sum(item["points"] for item in score["components"].values()), 2
@@ -1701,14 +2230,15 @@ def test_source_deductions_never_exceed_the_transaction_history_component():
     )
 
 
-def test_insufficient_period_and_unsupported_currency_do_not_fabricate_points():
+def test_unsupported_currency_keeps_independent_transaction_components_available():
     fields = _statement(currency="KHR")
     result = analyze_bank_statement(fields)
 
     assert result["bankStatementScore"]["components"]["ending_balance"]["points"] is None
     assert result["bankStatementScore"]["components"]["starting_balance"]["points"] is None
-    assert result["bankStatementScore"]["points"] is None
-    assert result["bankStatementScore"]["assessment"] == "INSUFFICIENT_DATA"
+    assert result["bankStatementScore"]["points"] == 15.75
+    assert result["bankStatementScore"]["availableMaximumPoints"] == 15.75
+    assert result["bankStatementScore"]["assessment"] == "PARTIAL"
 
 
 def test_historical_pattern_deviation_is_flagged_only_with_supplied_history():

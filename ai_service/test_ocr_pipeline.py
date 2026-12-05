@@ -78,6 +78,7 @@ def test_searchable_pdf_uses_embedded_text_without_ocr(monkeypatch):
     assert result.pages[0].method == "embedded_text"
     assert result.pages[0].text.startswith("A long searchable")
     assert result.pages[0].confidence is None
+    assert result.confidence is None
     assert result.metrics["ocr_engine"] == "paddleocr"
 
 
@@ -354,6 +355,29 @@ def test_paddle_result_preserves_confidence_and_text_boxes():
     assert confidence == 0.89
     assert boxes[0]["points"][0] == [10.0, 20.0]
     assert boxes[1]["text"] == "Closing Balance"
+
+
+def test_paddle_result_without_recognition_scores_has_unavailable_confidence():
+    text, confidence, boxes = OCRService._parse_paddle_result(
+        {"rec_texts": ["Readable text"], "rec_polys": []}
+    )
+
+    assert text == "Readable text"
+    assert confidence is None
+    assert boxes[0]["confidence"] is None
+
+
+def test_document_confidence_averages_available_page_scores_only():
+    result = OCRDocument(
+        pages=[
+            OCRPage(page=1, text="Page one", confidence=0.8),
+            OCRPage(page=2, text="Embedded PDF page"),
+            OCRPage(page=3, text="Page three", confidence=0.6),
+        ],
+        metrics={},
+    )
+
+    assert result.confidence == 0.7
 
 
 def test_transactions_keep_unknown_direction_and_explicit_running_balance():

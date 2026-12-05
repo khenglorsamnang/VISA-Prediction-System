@@ -108,6 +108,20 @@ def _parse_date(value: Any) -> date | None:
         return None
 
 
+def has_bank_statement_blocking_checks(checks: list[dict[str, Any]]) -> bool:
+    blocking_codes = {
+        "CROSS_REQUIREMENT_MATCH",
+        "CROSS_REQUIREMENT_FORMAT",
+        "CROSS_BANK_STATEMENT_DATES",
+    }
+    return any(
+        str(item.get("code") or "").upper() in blocking_codes
+        and str(item.get("status") or "").upper() != "PASSED"
+        for item in checks
+        if isinstance(item, dict)
+    )
+
+
 def _normalized(canonical: str, value: Any) -> Any:
     if canonical == "fullName":
         return frozenset(name_tokens(str(value)))
@@ -172,7 +186,26 @@ def document_consistency_checks(
         checks: list[dict[str, Any]] = []
         checks_by_document[document_id] = checks
         requirement = context["requirement"]
-        if not requirement:
+        if not requirement and document.get("isAdditionalDocument"):
+            checks.extend(
+                [
+                    _check(
+                        "CROSS_REQUIREMENT_MATCH",
+                        "Selected VISA requirement",
+                        "NOT_APPLICABLE",
+                        "Additional documents are not assigned to a checklist requirement.",
+                        ["requirementId"],
+                    ),
+                    _check(
+                        "CROSS_REQUIREMENT_FORMAT",
+                        "VISA requirement file format",
+                        "NOT_APPLICABLE",
+                        "Additional documents do not have a checklist requirement format rule.",
+                        ["fileName", "mimeType"],
+                    ),
+                ]
+            )
+        elif not requirement:
             checks.append(
                 _check(
                     "CROSS_REQUIREMENT_MATCH",
@@ -357,8 +390,8 @@ def document_consistency_checks(
                 _check(
                     "CROSS_SUPPORTING_EVIDENCE",
                     "Supporting document consistency",
-                    "NEEDS_REVIEW",
-                    "No shared applicant identity or financial evidence was available to compare with the other submitted documents.",
+                    "NOT_APPLICABLE",
+                    "No comparable applicant identity or financial evidence is available for this document.",
                     ["extractedFields"],
                 )
             )

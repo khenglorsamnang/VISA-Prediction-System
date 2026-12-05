@@ -155,6 +155,25 @@ def test_public_document_masks_account_number_in_fields_and_ocr_text():
     assert "ocrText" not in response
 
 
+def test_public_document_preserves_extracted_passport_name_fields():
+    response = public_document(
+        {
+            "_id": "passport-document-1",
+            "extractedFields": {
+                "surname": "KONG",
+                "givenNames": "RATHA",
+                "fullName": "KONG RATHA",
+            },
+        }
+    )
+
+    assert response["extractedFields"] == {
+        "surname": "KONG",
+        "givenNames": "RATHA",
+        "fullName": "KONG RATHA",
+    }
+
+
 def test_bank_statement_public_response_masks_account_number_from_raw_ocr_text():
     response = _public_analysis(
         {

@@ -221,6 +221,107 @@ async def test_different_account_holder_name_does_not_block_bank_verification(
 
 
 @pytest.mark.asyncio
+async def test_verified_bank_statement_keeps_status_when_other_requirements_are_missing() -> None:
+    from backend.app.services.document_metrics import requirement_awarded_points
+
+    database, _ = _case(
+        passport_name="SUY MENGLY",
+        bank_holder_name="KOM DALIN",
+    )
+    database["customers"].rows[0]["fullName"] = "SUY MENGLY"
+    bank = database["documents"].rows[0]
+    bank["status"] = "VERIFIED"
+    bank["ocrStatus"] = "OCR_COMPLETED"
+    bank["ocrTotalPages"] = 1
+    bank["ocrPagesProcessed"] = 1
+    bank["ocrProgressPercent"] = 100
+    bank["ocrPageNumbers"] = [1]
+    bank["staffReviewStatus"] = "CONFIRMED"
+    bank["documentReviewStatus"] = "CONFIRMED"
+    bank["financialEvidenceStatus"] = "VERIFIED"
+    bank["abaStatementAnalysis"] = {
+        "reviewStatus": "VERIFIED",
+        "reconciliationStatus": "RECONCILED",
+        "statementStrengthScore": 5.5,
+        "score": {"provisional": False},
+    }
+    bank["bankStatementAnalysis"] = {
+        "financialRequirementStatus": "PASS",
+        "bankStatementScore": {
+            "available": True,
+            "points": 45,
+            "maximum": 45,
+        },
+    }
+    configured_points = {
+        "bank-req": 45,
+        "passport-req": 10,
+        "photo-req": 8,
+        "id-req": 10,
+        "support-req": 0,
+    }
+    for requirement in database["visaapplications"].rows[0]["requirementSnapshot"]:
+        requirement["maximumEarnedPoints"] = configured_points[requirement["_id"]]
+    database["documents"].rows[:] = [bank]
+
+    await documents_api._refresh_cross_document_consistency(database, "application")
+
+    assert bank["status"] == "VERIFIED"
+    assert bank["automatedVerification"]["status"] == "NEEDS_REVIEW"
+    assert any(
+        check["code"] == "CROSS_PASSPORT_MISSING"
+        for check in bank["automatedVerification"]["crossDocumentChecks"]
+    )
+    assert not any(
+        check["code"] == "CROSS_FULLNAME"
+        for check in bank["automatedVerification"]["crossDocumentChecks"]
+    )
+    assert requirement_awarded_points(
+        {"code": "bank_statement", "points": 45},
+        bank,
+    ) == 45
+    application = database["visaapplications"].rows[0]
+    assert application["earnedPoints"] == 45
+    assert application["maximumPoints"] == 73
+    assert application["completenessScore"] == 61.64
+    assert application["verificationPercentage"] == 20
+
+
+@pytest.mark.asyncio
+async def test_bank_specific_requirement_failure_keeps_statement_in_review(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database, _ = _case()
+    bank = database["documents"].rows[0]
+    bank["fileName"] = "statement.docx"
+    bank["mimeType"] = (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    )
+    bank["abaStatementAnalysis"] = {
+        "reviewStatus": "VERIFIED",
+        "reconciliationStatus": "RECONCILED",
+        "statementStrengthScore": 5.5,
+        "score": {"provisional": False},
+    }
+
+    async def skip_application_score_refresh(_database: Any, _application: Any) -> None:
+        return None
+
+    monkeypatch.setattr(
+        documents_api, "_refresh_application_score", skip_application_score_refresh
+    )
+    await documents_api._refresh_cross_document_consistency(database, "application")
+
+    bank = database["documents"].rows[0]
+    assert bank["status"] == "NEEDS_REVIEW"
+    assert any(
+        check["code"] == "CROSS_REQUIREMENT_FORMAT"
+        and check["status"] == "NEEDS_REVIEW"
+        for check in bank["automatedVerification"]["crossDocumentChecks"]
+    )
+
+
+@pytest.mark.asyncio
 async def test_positive_document_score_alone_does_not_verify_bank_statement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -249,6 +350,9 @@ async def test_verified_aba_requires_review_and_reconciliation_gate(
     bank["status"] = "NEEDS_REVIEW"
     bank["automatedVerification"]["status"] = "NEEDS_REVIEW"
     bank["automatedVerification"]["baseStatus"] = "NEEDS_REVIEW"
+    bank["staffReviewStatus"] = "CONFIRMED"
+    bank["documentReviewStatus"] = "CONFIRMED"
+    bank["financialEvidenceStatus"] = "VERIFIED"
     bank["abaStatementAnalysis"] = {
         "reviewStatus": "VERIFIED",
         "reconciliationStatus": "RECONCILED",
@@ -299,3 +403,97 @@ async def test_aba_cross_check_explains_actual_unresolved_evidence(
     assert aba_check["status"]=="NEEDS_REVIEW"
     assert "Conflicting ending balance values" in aba_check["reason"]
     assert "account relationship" not in aba_check["reason"].lower()
+
+
+def test_supporting_document_without_comparison_evidence_is_not_applicable():
+    from backend.app.services.cross_document_consistency import (
+        document_consistency_checks,
+    )
+
+    checks_by_document = document_consistency_checks(
+        {"_id": "application"},
+        {},
+        [
+            {
+                "_id": "support-req",
+                "code": "supporting_documents",
+                "name": "Supporting Documents",
+                "acceptedFormats": ["pdf"],
+            }
+        ],
+        [
+            {
+                "_id": "support-doc",
+                "requirementId": "support-req",
+                "requirementCode": "supporting_documents",
+                "fileName": "evidence.pdf",
+                "mimeType": "application/pdf",
+                "status": "NEEDS_REVIEW",
+                "extractedFields": {},
+            }
+        ],
+    )
+
+    support_check = next(
+        check
+        for check in checks_by_document["support-doc"]
+        if check["code"] == "CROSS_SUPPORTING_EVIDENCE"
+    )
+    assert support_check["status"] == "NOT_APPLICABLE"
+
+
+def test_additional_supporting_document_without_requirement_is_not_failed():
+    from backend.app.services.cross_document_consistency import (
+        document_consistency_checks,
+    )
+
+    checks_by_document = document_consistency_checks(
+        {"_id": "application"},
+        {},
+        [],
+        [
+            {
+                "_id": "extra-doc",
+                "requirementCode": "other_supporting_document",
+                "isAdditionalDocument": True,
+                "fileName": "evidence.pdf",
+                "mimeType": "application/pdf",
+                "status": "NEEDS_REVIEW",
+                "extractedFields": {},
+            }
+        ],
+    )
+
+    assert all(
+        check["status"] in {"PASSED", "NOT_APPLICABLE"}
+        for check in checks_by_document["extra-doc"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_not_applicable_consistency_does_not_override_pending_manual_review(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database, bank_score = _case()
+    supporting = database["documents"].rows[-1]
+    supporting["extractedFields"] = {}
+    supporting["status"] = "PENDING"
+    supporting["automatedVerification"].update(
+        status="PENDING",
+        baseStatus="PENDING",
+    )
+
+    async def skip_application_score_refresh(_database: Any, _application: Any) -> None:
+        return None
+
+    monkeypatch.setattr(
+        documents_api, "_refresh_application_score", skip_application_score_refresh
+    )
+    await documents_api._refresh_cross_document_consistency(database, "application")
+
+    assert supporting["status"] == "PENDING"
+    assert any(
+        check["status"] == "NOT_APPLICABLE"
+        for check in supporting["automatedVerification"]["crossDocumentChecks"]
+    )
+    assert database["documents"].rows[0]["bankStatementAnalysis"]["bankStatementScore"] == bank_score

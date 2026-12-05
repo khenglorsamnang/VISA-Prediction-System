@@ -3,17 +3,9 @@ import { useNavigate } from "react-router-dom";
 import i18n from "i18next";
 import { useTranslation } from "react-i18next";
 import {
-  Activity,
-  Apple,
   ArrowRight,
   Eye,
   EyeOff,
-  Globe2,
-  LockKeyhole,
-  Mail,
-  Plane,
-  ShieldCheck,
-  Zap,
 } from "lucide-react";
 import { api } from "./pageUtils";
 

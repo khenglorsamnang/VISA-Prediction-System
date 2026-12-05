@@ -1,12 +1,13 @@
 """Case access checks use synthetic records and never connect to MongoDB."""
 from copy import deepcopy
+from types import SimpleNamespace
 
 import pytest
 from fastapi import Depends, FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
-from backend.app.api import visa_types
+from backend.app.api import visa_types, verification as verification_api
 from backend.app.api.dependencies import get_current_principal, get_mongo_database
 from backend.app.core.errors import APIError
 
@@ -42,7 +43,8 @@ class Collection:
         for index, row in enumerate(self.rows):
             if self.matches(row, query):
                 self.rows[index] = deepcopy(replacement)
-                return
+                return SimpleNamespace(matched_count=1)
+        return SimpleNamespace(matched_count=0)
 
 
 @pytest.fixture
@@ -59,7 +61,8 @@ def case_client():
             {"_id": "customer-b", "fullName": "Applicant B"},
         ]),
         "visatypes": Collection([{"_id": "visa-1", "name": "Synthetic visa", "active": True}]),
-        "visarequirements": Collection([{"_id": "requirement-1", "visaTypeId": "visa-1", "status": "ACTIVE", "weight": 100}]),
+        "visarequirements": Collection([{"_id": "requirement-1", "visaTypeId": "visa-1", "status": "ACTIVE", "required": True, "weight": 100}]),
+        "documents": Collection([]),
     }
     principal = {"id": "customer-a", "email": "a@example.test", "role": "CUSTOMER"}
     app = FastAPI()
@@ -137,15 +140,95 @@ def test_customer_cannot_change_case_status_or_dates(case_client, application_id
 
 @pytest.mark.parametrize("role", ["ADMIN", "STAFF"])
 @pytest.mark.parametrize("path", ["/api/applications", "/api/visa-types/applications"])
-def test_internal_roles_can_create_and_update_cases(case_client, role, path):
-    client, _, principal = case_client
+def test_internal_roles_can_create_and_update_cases(
+    case_client, role, path, monkeypatch
+):
+    client, database, principal = case_client
     principal["role"] = role
-    created = client.post(path, json={"customerId": "customer-b", "visaTypeId": "visa-1"})
-    assert created.status_code == 201
+    queued_jobs = []
+
+    async def record_job(application_id, _database, _principal):
+        queued_jobs.append(application_id)
+
+    monkeypatch.setattr(
+        verification_api,
+        "process_submitted_application_verification",
+        record_job,
+        raising=False,
+    )
+    database["visatypes"].rows[0]["applicantFieldConfiguration"] = [
+        {
+            "key": "employment_type",
+            "label": "Employment type",
+            "inputType": "text",
+            "visible": True,
+            "required": False,
+        }
+    ]
+    created = client.post(
+        path,
+        json={
+            "customerId": "customer-b",
+            "visaTypeId": "visa-1",
+            "travelPurpose": "Family visit",
+            "applicantFieldValues": {"employment_type": "Employee"},
+            "applicableRequirementIds": ["requirement-1"],
+        },
+    )
+    assert created.status_code == 201, created.text
     application_id = created.json()["application"]["_id"]
-    updated = client.put(f"/api/applications/{application_id}", json={"status": "UNDER_VERIFICATION"})
+    assert created.json()["application"]["travelPurpose"] == "Family visit"
+    assert created.json()["application"]["applicantFieldValues"] == {
+        "employment_type": "Employee"
+    }
+    assert created.json()["application"]["applicableRequirementIds"] == [
+        "requirement-1"
+    ]
+    submitted_without_documents = client.put(
+        f"/api/applications/{application_id}",
+        json={"status": "SUBMITTED"},
+    )
+    assert submitted_without_documents.status_code == 200
+    assert submitted_without_documents.json()["application"]["status"] == "SUBMITTED"
+    assert (
+        submitted_without_documents.json()["application"]["verificationJobStatus"]
+        == "QUEUED"
+    )
+    assert queued_jobs == [application_id]
+    assert database["visaapplications"].rows[-1]["status"] == "SUBMITTED"
+    database["documents"].rows.append(
+        {
+            "_id": "uploaded-requirement-1",
+            "applicationId": application_id,
+            "requirementId": "requirement-1",
+            "status": "UPLOADED",
+        }
+    )
+    updated = client.put(
+        f"/api/applications/{application_id}",
+        json={
+            "status": "SUBMITTED",
+            "travelPurpose": "Business meeting",
+            "applicantFieldValues": {"employment_type": "Company owner"},
+        },
+    )
     assert updated.status_code == 200
-    assert updated.json()["application"]["status"] == "UNDER_VERIFICATION"
+    assert updated.json()["application"]["_id"] == application_id
+    assert updated.json()["application"]["status"] == "SUBMITTED"
+    assert updated.json()["application"]["travelPurpose"] == "Business meeting"
+    assert updated.json()["application"]["applicantFieldValues"] == {
+        "employment_type": "Company owner"
+    }
+    assert updated.json()["application"]["verificationStatus"] == "OCR_PROCESSING"
+    assert updated.json()["application"]["verificationJobStatus"] == "QUEUED"
+    assert queued_jobs == [application_id]
+
+    duplicate_submit = client.put(
+        f"/api/applications/{application_id}",
+        json={"status": "SUBMITTED"},
+    )
+    assert duplicate_submit.status_code == 200
+    assert queued_jobs == [application_id]
 
 
 @pytest.mark.parametrize("role", ["ADMIN", "STAFF"])

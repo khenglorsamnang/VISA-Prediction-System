@@ -333,3 +333,38 @@ def test_health_reports_selected_provider_without_ollama(monkeypatch):
     assert payload["ocr"]["model"] == "PP-OCRv6_tiny"
     assert payload["ollama"] == "disabled"
     assert payload["status"] == "ok"
+
+
+def test_employment_letter_extraction_handles_multiline_and_table_labels():
+    from app.main import fallback_extract_fields
+
+    fields = fallback_extract_fields(
+        "Employment Verification Letter\nSalary Certificate\n"
+        "Employee Name | Ada Example\n"
+        "Employer:\nExample Holdings Ltd\n"
+        "Position:\nSenior Analyst\n"
+        "Monthly Income:\nUSD 4,250.00\n"
+        "Issue Date:\n12 March 2026",
+        "employment_letter",
+    )
+
+    assert fields["fullName"] == "Ada Example"
+    assert fields["employerName"] == "Example Holdings Ltd"
+    assert fields["jobTitle"] == "Senior Analyst"
+    assert fields["monthlySalary"] == "4250.00"
+    assert fields["currency"] == "USD"
+    assert fields["documentDate"] == "2026-03-12"
+
+
+def test_employment_letter_does_not_treat_company_address_as_employer_name():
+    from app.main import fallback_extract_fields
+
+    fields = fallback_extract_fields(
+        "Employment Letter\nCompany Address: 123 Example Street\n"
+        "Employee Address: 456 Sample Road\nDate: 12 March 2026",
+        "employment_letter",
+    )
+
+    assert "employerName" not in fields
+    assert "fullName" not in fields
+    assert "monthlySalary" not in fields

@@ -1,17 +1,29 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
-import { CheckCircle2, Clock3, FileText, MapPin, Pencil } from "lucide-react";
+import {
+  AlertCircle,
+  CheckCircle2,
+  Clock3,
+  FileText,
+  MapPin,
+} from "lucide-react";
 import ApplicationCreator from "../components/ApplicationCreator";
 import RequirementChecklist from "../components/RequirementChecklist";
+import { getRequirementUploadStatus } from "../components/requirementSelection";
+import {
+  getChecklistRequirementDocuments,
+  getVisaDocumentChecklistSummary,
+} from "../components/visaDocumentChecklist";
 import {
   api,
   getRequirementMaxFileSize,
+  isBankStatementRequirement,
   useSecureData,
   waitForDocumentOcr,
 } from "./pageUtils";
 
-export default function ApplicationsPage({ profile = {} }) {
+export default function ApplicationsPage() {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
@@ -26,7 +38,6 @@ export default function ApplicationsPage({ profile = {} }) {
     return response.data.applications || [];
   }, []);
   const [createdApplications, setCreatedApplications] = useState([]);
-  const [deletedApplicationIds, setDeletedApplicationIds] = useState([]);
   const applications = useMemo(() => {
     const byId = new Map(
       initialApplications.map((application) => [application._id, application]),
@@ -34,16 +45,15 @@ export default function ApplicationsPage({ profile = {} }) {
     createdApplications.forEach((application) =>
       byId.set(application._id, application),
     );
-    return [...byId.values()].filter(
-      (application) => !deletedApplicationIds.includes(application._id),
-    );
-  }, [createdApplications, deletedApplicationIds, initialApplications]);
+    return [...byId.values()];
+  }, [createdApplications, initialApplications]);
   const [customers, setCustomers] = useState([]);
   const [visaTypes, setVisaTypes] = useState([]);
   const [error, setError] = useState("");
   const [selectedApplication, setSelectedApplication] = useState(null);
   const [requirements, setRequirements] = useState([]);
   const [documents, setDocuments] = useState([]);
+  const [removingDocumentId, setRemovingDocumentId] = useState("");
   const [retryingOcrDocumentId, setRetryingOcrDocumentId] = useState("");
   const [verificationResult, setVerificationResult] = useState(null);
   const [verifying, setVerifying] = useState(false);
@@ -51,6 +61,7 @@ export default function ApplicationsPage({ profile = {} }) {
   const [checklistLoadError, setChecklistLoadError] = useState("");
   const loadedChecklistId = useRef("");
   const verificationInFlight = useRef(new Set());
+  const verificationGeneration = useRef(0);
 
   const selectedVisaType = visaTypes.find(
     (item) =>
@@ -60,44 +71,50 @@ export default function ApplicationsPage({ profile = {} }) {
   const activeRequirements = requirements.length
     ? requirements
     : selectedApplication?.requirementSnapshot || [];
-  const isCurrentDocument = (document) =>
-    !["REJECTED", "DELETED", "REPLACED"].includes(
-      String(document.status || "").toUpperCase(),
-    );
-  const requirementDocuments = (requirementId) =>
-    documents.filter(
-      (document) =>
-        document.requirementId === requirementId ||
-        document.requirement === requirementId,
-    );
-  const isPhotoDocument = (document) => {
+  const isBankStatementDocument = (document) => {
     const requirement = activeRequirements.find(
       (item) =>
         String(item.requirementId || item._id) ===
         String(document.requirementId || document.requirement),
     );
-    return String(
-      document.requirementCode || requirement?.code || requirement?.name || "",
-    )
-      .toLowerCase()
-      .includes("photo");
+    return isBankStatementRequirement({
+      ...(requirement || {}),
+      requirementCode: document.requirementCode || requirement?.requirementCode,
+    });
   };
+  const checklistSummary = getVisaDocumentChecklistSummary(
+    activeRequirements,
+    documents,
+  );
   const missingRequired = activeRequirements.filter(
     (requirement) =>
       requirement.required &&
-      !requirementDocuments(requirement.requirementId || requirement._id).some(
-        isCurrentDocument,
-      ),
+      getRequirementUploadStatus({
+        documents: getChecklistRequirementDocuments(
+          documents,
+          requirement.requirementId || requirement._id,
+        ),
+      }) !== "UPLOADED",
   );
-  const completedCount = activeRequirements.filter((requirement) =>
-    requirementDocuments(requirement.requirementId || requirement._id).some(
-      isCurrentDocument,
-    ),
-  ).length;
-  const completion = activeRequirements.length
-    ? Math.round((completedCount / activeRequirements.length) * 100)
-    : 0;
-  const uploadedDocumentCount = documents.filter(isCurrentDocument).length;
+  const completedCount = checklistSummary.uploadedRequiredCount;
+  const completion = checklistSummary.completeness;
+  const uploadedDocumentCount = checklistSummary.uploadedDocumentCount;
+  const documentCompletenessScore =
+    verificationResult?.completenessScore ??
+    selectedApplication?.completenessScore;
+  const verificationProgress = selectedApplication?.verificationProgress || {};
+  const verificationJobActive = ["QUEUED", "PROCESSING"].includes(
+    String(selectedApplication?.verificationJobStatus || "").toUpperCase(),
+  );
+  const verificationProgressPercent = Math.min(
+    100,
+    Math.max(0, Number(verificationProgress.percent) || 0),
+  );
+  const automatedCheckResult =
+    verificationResult?.automatedVerificationStatus ||
+    verificationResult?.status ||
+    selectedApplication?.automatedVerificationStatus ||
+    t("notRun");
   const latestUpdatedAt = documents
     .map(
       (document) =>
@@ -117,16 +134,23 @@ export default function ApplicationsPage({ profile = {} }) {
       !["DELETED", "REPLACED"].includes(
         String(document.status || "").toUpperCase(),
       ) &&
-      !isPhotoDocument(document) &&
+      isBankStatementDocument(document) &&
       String(document.ocrStatus || "").toUpperCase() !== "OCR_COMPLETED",
   );
   const pendingOcrDocumentIds = documents
     .filter((document) => {
+      if (!isBankStatementDocument(document)) return false;
       const ocrStatus = String(document.ocrStatus || "").toUpperCase();
+      const documentStatus = String(document.status || "").toUpperCase();
+      const submitted = selectedApplication?.status === "SUBMITTED";
       return (
         ["OCR_PENDING", "OCR_PROCESSING"].includes(ocrStatus) ||
         (ocrStatus === "OCR_COMPLETED" &&
-          String(document.status || "").toUpperCase() === "PROCESSING" &&
+          documentStatus === "PROCESSING" &&
+          !document.automatedVerification) ||
+        (submitted &&
+          ["NOT_STARTED", ""].includes(ocrStatus) &&
+          ["UPLOADED", "PROCESSING"].includes(documentStatus) &&
           !document.automatedVerification)
       );
     })
@@ -221,7 +245,12 @@ export default function ApplicationsPage({ profile = {} }) {
       setDocuments([]);
       setVerificationResult(null);
       try {
-        const [requirementsResponse, documentsResponse] = await Promise.all([
+        const [
+          applicationResponse,
+          requirementsResponse,
+          documentsResponse,
+        ] = await Promise.all([
+          api.get(`/applications/${encodeURIComponent(application._id)}`),
           api.get("/requirements", {
             params: {
               visaTypeId: application.visaType || application.visaTypeId,
@@ -230,8 +259,19 @@ export default function ApplicationsPage({ profile = {} }) {
           }),
           api.get("/documents", { params: { applicationId: application._id } }),
         ]);
-        const pinned = application.evidencePolicySnapshot?.requirements;
-        setRequirements(pinned ? pinned.map(r=>({...r,_id:r.requirementId||r._id})) : requirementsResponse.data.requirements || []);
+        const currentApplication =
+          applicationResponse.data.application || application;
+        const pinned =
+          currentApplication.evidencePolicySnapshot?.requirements ||
+          currentApplication.requirementSnapshot;
+        setRequirements(
+          pinned?.length
+            ? pinned.map((requirement) => ({
+                ...requirement,
+                _id: requirement.requirementId || requirement._id,
+              }))
+            : requirementsResponse.data.requirements || [],
+        );
         setDocuments(documentsResponse.data.documents || []);
         const historyResponse = await api.get("/verification", {
           params: { applicationId: application._id },
@@ -244,7 +284,11 @@ export default function ApplicationsPage({ profile = {} }) {
             new Date(left.createdAt).getTime(),
         )[0];
         setError("");
-        setSelectedApplication(application);
+        setSelectedApplication(currentApplication);
+        setCreatedApplications((current) => [
+          currentApplication,
+          ...current.filter((item) => item._id !== currentApplication._id),
+        ]);
         setVerificationResult(latestVerification || null);
         return true;
       } catch (requestError) {
@@ -264,6 +308,7 @@ export default function ApplicationsPage({ profile = {} }) {
     async (application) => {
       if (!application) return null;
       if (verificationInFlight.current.has(application._id)) return null;
+      const generation = verificationGeneration.current;
       verificationInFlight.current.add(application._id);
       setVerifying(true);
       setError("");
@@ -272,14 +317,39 @@ export default function ApplicationsPage({ profile = {} }) {
           applicationId: application._id,
         });
         const verification = response.data.verification;
+        if (generation !== verificationGeneration.current) return null;
         setVerificationResult(verification);
+        const submissionVerificationStatus = [
+          "VERIFIED",
+          "NEEDS_REVIEW",
+          "REJECTED",
+        ].includes(String(verification?.status || "").toUpperCase())
+          ? String(verification.status).toUpperCase()
+          : "NEEDS_REVIEW";
         const updated = {
           ...application,
           hasVerificationResult: true,
           documentReadiness: verification?.documentReadiness,
           verificationPercentage: verification?.verificationPercentage,
           status:
-            verification?.status === "MISSING" ? "DRAFT" : "UNDER_VERIFICATION",
+            application.status === "SUBMITTED"
+              ? "SUBMITTED"
+              : verification?.status === "MISSING"
+                ? "DRAFT"
+                : "UNDER_VERIFICATION",
+          ...(application.status === "SUBMITTED"
+            ? {
+                verificationStatus: submissionVerificationStatus,
+                verificationJobStatus: "COMPLETED",
+                verificationProgress: {
+                  stage: submissionVerificationStatus,
+                  completedDocuments: documents.length,
+                  totalDocuments: documents.length,
+                  percent: 100,
+                },
+                verificationError: null,
+              }
+            : {}),
           completenessScore:
             verification?.completenessScore ?? application.completenessScore,
           earnedPoints: verification?.earnedPoints,
@@ -293,6 +363,7 @@ export default function ApplicationsPage({ profile = {} }) {
         ]);
         return verification;
       } catch (requestError) {
+        if (generation !== verificationGeneration.current) return null;
         setError(
           requestError?.response?.data?.message ||
             t("unableSubmitVerification"),
@@ -300,10 +371,12 @@ export default function ApplicationsPage({ profile = {} }) {
         return null;
       } finally {
         verificationInFlight.current.delete(application._id);
-        setVerifying(false);
+        if (generation === verificationGeneration.current) {
+          setVerifying(false);
+        }
       }
     },
-    [t],
+    [documents.length, t],
   );
 
   useEffect(() => {
@@ -323,62 +396,91 @@ export default function ApplicationsPage({ profile = {} }) {
       return;
     }
     loadedChecklistId.current = applicationId;
-    void Promise.resolve()
-      .then(() => loadChecklist(application))
-      .then(async (loaded) => {
-        if (loaded && location.state?.verifyOnOpen) {
-          await runVerificationForApplication(application);
-          navigate(location.pathname, {
-            replace: true,
-            state: { application },
-          });
-        }
-      });
+    void loadChecklist(application);
   }, [
     applicationId,
     applications,
     applicationsLoading,
-    location.pathname,
-    location.state,
+    location.state?.application?._id,
+    location.state?.application,
     loadChecklist,
-    navigate,
-    runVerificationForApplication,
-    t,
   ]);
 
-  const removeApplication = async (application) => {
+  useEffect(() => {
     if (
-      profile.role !== "ADMIN" ||
-      !window.confirm(
-        t("confirmDeleteApplication", {
-          applicationNumber: application.applicationNumber,
-        }),
+      !selectedApplication?._id ||
+      !["QUEUED", "PROCESSING"].includes(
+        String(selectedApplication.verificationJobStatus || "").toUpperCase(),
       )
     ) {
-      return;
+      return undefined;
     }
-    try {
-      await api.delete(`/visa-types/applications/${application._id}`);
-      setDeletedApplicationIds((current) =>
-        current.includes(application._id)
-          ? current
-          : [...current, application._id],
-      );
-      setCreatedApplications((current) =>
-        current.filter((item) => item._id !== application._id),
-      );
-      if (selectedApplication?._id === application._id) {
-        setSelectedApplication(null);
-        setRequirements([]);
-        setDocuments([]);
-        setVerificationResult(null);
+
+    let active = true;
+    const timer = { current: undefined };
+    const refreshSubmissionStatus = async () => {
+      try {
+        const response = await api.get(
+          `/applications/${encodeURIComponent(selectedApplication._id)}`,
+        );
+        if (!active) return;
+        const application = response.data.application;
+        if (
+          !["QUEUED", "PROCESSING"].includes(
+            String(application.verificationJobStatus || "").toUpperCase(),
+          )
+        ) {
+          const [historyResponse, documentsResponse] = await Promise.all([
+            api.get("/verification", {
+              params: { applicationId: application._id },
+            }),
+            api.get("/documents", {
+              params: { applicationId: application._id },
+            }),
+          ]);
+          if (!active) return;
+          const latestVerification = (
+            historyResponse.data.verifications || []
+          ).sort(
+            (left, right) =>
+              new Date(right.createdAt).getTime() -
+              new Date(left.createdAt).getTime(),
+          )[0];
+          setVerificationResult(latestVerification || null);
+          setDocuments(documentsResponse.data.documents || []);
+          setSelectedApplication(application);
+          setCreatedApplications((current) => [
+            application,
+            ...current.filter((item) => item._id !== application._id),
+          ]);
+          return;
+        }
+        setSelectedApplication(application);
+        setCreatedApplications((current) => [
+          application,
+          ...current.filter((item) => item._id !== application._id),
+        ]);
+        timer.current = window.setTimeout(refreshSubmissionStatus, 1000);
+      } catch (requestError) {
+        if (!active) return;
+        setError(
+          requestError?.response?.data?.message ||
+            t("unableLoadChecklist"),
+        );
+        timer.current = window.setTimeout(refreshSubmissionStatus, 3000);
       }
-    } catch (requestError) {
-      setError(
-        requestError?.response?.data?.message || t("unableDeleteApplication"),
-      );
-    }
-  };
+    };
+
+    timer.current = window.setTimeout(refreshSubmissionStatus, 500);
+    return () => {
+      active = false;
+      window.clearTimeout(timer.current);
+    };
+  }, [
+    selectedApplication?._id,
+    selectedApplication?.verificationJobStatus,
+    t,
+  ]);
 
   const uploadFile = async (
     requirement,
@@ -434,42 +536,47 @@ export default function ApplicationsPage({ profile = {} }) {
         ),
         uploadedDocument,
       ]);
-      void waitForDocumentOcr(api, uploadedDocument._id, (progress) => {
-        setDocuments((current) =>
-          current.map((document) =>
-            document._id === uploadedDocument._id
-              ? {
-                  ...document,
-                  workflowStatus: progress.workflowStatus,
-                  ocrStatus: progress.ocrStatus,
-                  ocrPagesProcessed: progress.pagesProcessed,
-                  ocrTotalPages: progress.totalPages,
-                  ocrProgressPercent: progress.progressPercent,
-                  ocrMessage: progress.message,
-                  ocrError: progress.error,
-                  bankStatementCheckPercent: progress.bankStatementCheckPercent,
-                  bankStatementMissingFields:
-                    progress.bankStatementMissingFields,
-                  bankStatementAnalysis:
-                    progress.bankStatementAnalysis ||
-                    document.bankStatementAnalysis,
-                  status: progress.status || document.status,
-                  automatedVerification:
-                    progress.automatedVerification ||
-                    document.automatedVerification,
-                }
-              : document,
-          ),
-        );
-      })
-        .then(() => runVerificationForApplication(selectedApplication))
-        .catch((requestError) =>
-          setError(
-            requestError?.response?.data?.message ||
-              requestError?.message ||
-              t("documentReadingFailed"),
-          ),
-        );
+      if (isBankStatementRequirement(requirement)) {
+        void waitForDocumentOcr(api, uploadedDocument._id, (progress) => {
+          setDocuments((current) =>
+            current.map((document) =>
+              document._id === uploadedDocument._id
+                ? {
+                    ...document,
+                    workflowStatus: progress.workflowStatus,
+                    ocrStatus: progress.ocrStatus,
+                    ocrPagesProcessed: progress.pagesProcessed,
+                    ocrTotalPages: progress.totalPages,
+                    ocrProgressPercent: progress.progressPercent,
+                    ocrMessage: progress.message,
+                    ocrError: progress.error,
+                    bankStatementCheckPercent:
+                      progress.bankStatementCheckPercent,
+                    bankStatementMissingFields:
+                      progress.bankStatementMissingFields,
+                    bankStatementAnalysis:
+                      progress.bankStatementAnalysis ||
+                      document.bankStatementAnalysis,
+                    status: progress.status || document.status,
+                    automatedVerification:
+                      progress.automatedVerification ||
+                      document.automatedVerification,
+                  }
+                : document,
+            ),
+          );
+        })
+          .then(() => setUploadProgress?.(100))
+          .catch((requestError) =>
+            setError(
+              requestError?.response?.data?.message ||
+                requestError?.message ||
+                t("documentReadingFailed"),
+            ),
+          );
+      } else {
+        setUploadProgress?.(100);
+      }
     } catch (requestError) {
       setError(
         requestError?.response?.data?.message ||
@@ -519,7 +626,6 @@ export default function ApplicationsPage({ profile = {} }) {
           ),
         );
       });
-      await runVerificationForApplication(selectedApplication);
     } catch (requestError) {
       setError(
         requestError?.response?.data?.message ||
@@ -528,6 +634,30 @@ export default function ApplicationsPage({ profile = {} }) {
       );
     } finally {
       setRetryingOcrDocumentId("");
+    }
+  };
+
+  const removeDocument = async (document) => {
+    if (!document?._id || removingDocumentId) return false;
+    setRemovingDocumentId(document._id);
+    try {
+      await api.delete(`/documents/${encodeURIComponent(document._id)}`);
+      setDocuments((current) =>
+        current.map((item) =>
+          item._id === document._id ? { ...item, status: "DELETED" } : item,
+        ),
+      );
+      setError("");
+      return true;
+    } catch (requestError) {
+      setError(
+        requestError?.response?.data?.message ||
+          requestError?.message ||
+          t("uploadFailed"),
+      );
+      return false;
+    } finally {
+      setRemovingDocumentId("");
     }
   };
   const verificationExplanation = (result) => {
@@ -604,6 +734,18 @@ export default function ApplicationsPage({ profile = {} }) {
           verificationResult={verificationResult}
           verifying={verifying}
           verificationExplanation={verificationExplanation}
+          onViewReport={(id) =>
+            navigate(`/applications/${encodeURIComponent(id)}/results`)
+          }
+          onViewDocument={(applicationId, documentId) => {
+            const target = `/applications/${encodeURIComponent(applicationId)}/results`;
+            navigate(documentId ? `${target}?documentId=${encodeURIComponent(documentId)}` : target);
+          }}
+          onVisaTypeChange={() => {
+            verificationGeneration.current += 1;
+            setVerificationResult(null);
+            setVerifying(false);
+          }}
           onApplicationCreated={async (application, customer) => {
             setCustomers((current) => [
               customer,
@@ -614,10 +756,11 @@ export default function ApplicationsPage({ profile = {} }) {
               ...current.filter((item) => item._id !== application._id),
             ]);
           }}
-          onApplicationReady={async (application) => {
-            setVerificationResult(null);
-            const loaded = await loadChecklist(application);
-            if (loaded) await runVerificationForApplication(application);
+          onApplicationSubmitted={async (application) => {
+            setCreatedApplications((current) => [
+              application,
+              ...current.filter((item) => item._id !== application._id),
+            ]);
           }}
           onDocumentUploaded={(document) =>
             setDocuments((current) => [
@@ -633,23 +776,57 @@ export default function ApplicationsPage({ profile = {} }) {
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             {[
               {
-                label: t("totalDocuments"),
-                value: activeRequirements.length,
-                detail: t("checklistItems"),
+                label: t("uploadedDocuments"),
+                value: uploadedDocumentCount,
+                detail: t("uploadedFileCount", {
+                  count: uploadedDocumentCount,
+                }),
                 Icon: FileText,
                 color: "text-blue-700 bg-blue-50",
               },
               {
+                label: t("totalRequiredDocuments"),
+                value: checklistSummary.totalRequiredCount,
+                detail: t("checklistItems"),
+                Icon: FileText,
+                color: "text-indigo-700 bg-indigo-50",
+              },
+              {
+                label: t("missingDocuments"),
+                value: missingRequired.length,
+                detail: t("requiredMissing"),
+                Icon: AlertCircle,
+                color: "text-red-700 bg-red-50",
+              },
+              {
                 label: t("documentCompletion"),
                 value: `${completion}%`,
-                detail: `${completedCount} ${t("of")} ${activeRequirements.length} ${t("completed")}`,
+                detail: `${completedCount} ${t("of")} ${checklistSummary.totalRequiredCount} ${t("completed")}`,
                 Icon: CheckCircle2,
                 color: "text-emerald-700 bg-emerald-50",
               },
               {
+                label: t("documentCompletenessScore"),
+                value:
+                  documentCompletenessScore != null &&
+                  Number.isFinite(Number(documentCompletenessScore))
+                    ? `${Number(documentCompletenessScore).toFixed(1)}%`
+                    : "—",
+                detail: t("latestVerificationScore"),
+                Icon: CheckCircle2,
+                color: "text-cyan-700 bg-cyan-50",
+              },
+              {
+                label: t("automatedDocumentCheck"),
+                value: automatedCheckResult,
+                detail: t("documentCheck"),
+                Icon: AlertCircle,
+                color: "text-amber-700 bg-amber-50",
+              },
+              {
                 label: t("lastUpdated"),
                 value: lastUpdated,
-                detail: `${uploadedDocumentCount} ${t("uploadedDocuments").toLowerCase()}`,
+                detail: t("checklistItems"),
                 Icon: Clock3,
                 color: "text-violet-700 bg-violet-50",
               },
@@ -710,6 +887,54 @@ export default function ApplicationsPage({ profile = {} }) {
             </button>
           </div>
 
+          {selectedApplication.status === "SUBMITTED" && (
+            <section
+              aria-live="polite"
+              className="space-y-3 rounded-xl border border-blue-200 bg-blue-50 p-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm font-semibold text-slate-900">
+                  Application: SUBMITTED
+                </p>
+                <p className="text-sm font-semibold text-blue-800">
+                  Document verification:{" "}
+                  {selectedApplication.verificationStatus || "OCR_PROCESSING"}
+                </p>
+              </div>
+              {verificationJobActive && (
+                <>
+                  <div className="flex justify-between gap-3 text-xs text-slate-600">
+                    <span>
+                      {verificationProgress.stage || "OCR_PROCESSING"}
+                    </span>
+                    <span>
+                      {verificationProgress.completedDocuments || 0} /{" "}
+                      {verificationProgress.totalDocuments || 0} documents
+                    </span>
+                  </div>
+                  <div
+                    aria-label="Document verification progress"
+                    aria-valuemax={100}
+                    aria-valuemin={0}
+                    aria-valuenow={verificationProgressPercent}
+                    className="h-2 overflow-hidden rounded-full bg-blue-100"
+                    role="progressbar"
+                  >
+                    <div
+                      className="h-full rounded-full bg-blue-700 transition-all"
+                      style={{ width: `${verificationProgressPercent}%` }}
+                    />
+                  </div>
+                </>
+              )}
+              {selectedApplication.verificationError && (
+                <p className="text-sm text-amber-800">
+                  {selectedApplication.verificationError}
+                </p>
+              )}
+            </section>
+          )}
+
           <div className="space-y-5">
             <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 p-5">
@@ -719,12 +944,13 @@ export default function ApplicationsPage({ profile = {} }) {
                   </h3>
                   <p className="mt-1 text-sm text-slate-500">
                     {t("checklistItemsCount", {
-                      count: activeRequirements.length,
+                      count: checklistSummary.totalRequiredCount,
                     })}
                   </p>
                 </div>
                 <span className="rounded-full bg-blue-50 px-3 py-1 text-sm font-semibold text-blue-700">
-                  {completedCount} / {activeRequirements.length} {t("uploaded")}
+                  {completedCount} / {checklistSummary.totalRequiredCount}{" "}
+                  {t("uploaded")}
                 </span>
               </div>
               {missingRequired.length > 0 && (
@@ -740,6 +966,8 @@ export default function ApplicationsPage({ profile = {} }) {
                   onUpload={uploadFile}
                   onRetryOcr={retryDocumentOcr}
                   retryingOcrDocumentId={retryingOcrDocumentId}
+                  onRemoveDocument={removeDocument}
+                  removingDocumentId={removingDocumentId}
                 />
               ) : (
                 <p className="p-5 text-sm text-slate-500">
@@ -756,6 +984,7 @@ export default function ApplicationsPage({ profile = {} }) {
                   type="button"
                   disabled={
                     verifying ||
+                    verificationJobActive ||
                     activeRequirements.length === 0 ||
                     documentsNeedingOcr.length > 0
                   }
@@ -809,125 +1038,6 @@ export default function ApplicationsPage({ profile = {} }) {
           </p>
         )}
 
-      {!isChecklistPage && (
-        <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-          {applications.length === 0 ? (
-            <p className="p-6 text-sm text-slate-500">{t("noApplications")}</p>
-          ) : (
-            applications.map((application, index) => (
-              <article
-                key={application._id}
-                className={`flex flex-col gap-4 p-5 md:flex-row md:items-center md:justify-between ${
-                  index < applications.length - 1
-                    ? "border-b border-slate-200"
-                    : ""
-                }`}
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <div className="font-semibold text-slate-900">
-                      {customers.find(
-                        (customer) => customer._id === application.customer,
-                      )?.fullName ||
-                        application.applicationNumber ||
-                        "VD-1000"}
-                    </div>
-                    <span className="rounded-full bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-700">
-                      {t(
-                        {
-                          DRAFT: "draft",
-                          UNDER_VERIFICATION: "underVerification",
-                          PENDING: "pending",
-                          VERIFIED: "verified",
-                          REJECTED: "rejected",
-                        }[application.status] ||
-                          application.status ||
-                          "underVerification",
-                      )}
-                    </span>
-                  </div>
-                  <p className="mt-1 text-xs text-slate-500">
-                    {application.applicationNumber || "VD-1000"}
-                  </p>
-                  <div className="mt-2 flex flex-wrap gap-x-6 gap-y-1 text-sm text-slate-600">
-                    <span>
-                      {application.visaTypeName ||
-                        application.visaCategory ||
-                        application.destination}
-                    </span>
-                    {application.hasVerificationResult && (
-                      <>
-                        <span>
-                          {t("documentReadiness")}{" "}
-                          {application.documentReadiness}%
-                        </span>
-                        <span>
-                          {t("documentCheck")}{" "}
-                          {application.verificationPercentage}%
-                        </span>
-                      </>
-                    )}
-                    {application.approvalProbability != null && (
-                      <span>
-                        Approval estimate {application.approvalProbability}%
-                      </span>
-                    )}
-                    <span>
-                      Updated{" "}
-                      {application.updatedAt
-                        ? new Date(application.updatedAt).toLocaleDateString()
-                        : "—"}
-                    </span>
-                  </div>
-                </div>
-                <div className="flex shrink-0 items-center justify-between gap-5 md:justify-end">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      navigate(`/applications/${application._id}/results`)
-                    }
-                    className="text-sm font-medium text-indigo-700 hover:text-indigo-900"
-                  >
-                    Verification report
-                  </button>
-                  {application.receiptNumber && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        navigate(`/applications/${application._id}/results`)
-                      }
-                      className="text-sm font-medium text-emerald-700 hover:text-emerald-900"
-                    >
-                      Receipt
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      navigate(`/applications/${application._id}/checklist`, {
-                        state: { application },
-                      })
-                    }
-                    className="inline-flex items-center gap-1.5 text-sm font-medium text-blue-700 hover:text-blue-900"
-                  >
-                    <Pencil className="h-4 w-4" aria-hidden="true" />
-                    {t("edit")}
-                  </button>
-                  {profile.role === "ADMIN" && (
-                    <button
-                      type="button"
-                      onClick={() => removeApplication(application)}
-                      className="text-sm font-medium text-red-600 hover:text-red-800"
-                    >
-                      {t("deleteApplication")}
-                    </button>
-                  )}
-                </div>
-              </article>
-            ))
-          )}
-        </section>
-      )}
     </div>
   );
 }

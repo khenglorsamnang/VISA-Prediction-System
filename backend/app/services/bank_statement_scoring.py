@@ -8,6 +8,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from .assessment_context import BANK_TRANSACTION_THRESHOLD_RESOLVER_VERSION
 from .financial_analysis import calculate_financial_analysis
 from .transaction_normalization import normalize_transactions, parse_amount
 
@@ -74,6 +75,7 @@ def calculate_bank_statement_score(
         raise ValueError("Bank statement score weights must define all four components.")
     normalized_components: dict[str, dict[str, Any]] = {}
     all_components_available = True
+    component_scale_valid = True
     available_maximum = 0.0
     for key, configured_maximum in score_weights.items():
         maximum = float(configured_maximum)
@@ -95,6 +97,7 @@ def calculate_bank_statement_score(
         except (TypeError, ValueError):
             points = None
             stored_maximum = None
+        component_scale_valid = component_scale_valid and stored_maximum == maximum
         category_available = (
             ocr_complete
             and bool(item.get("available", points is not None))
@@ -118,7 +121,13 @@ def calculate_bank_statement_score(
             available_maximum += maximum
 
     maximum = sum(float(value) for value in score_weights.values())
-    available = ocr_complete and score_available and all_components_available
+    available = (
+        ocr_complete
+        and score_available
+        and component_scale_valid
+        and available_maximum > 0
+    )
+    complete = available and all_components_available
     points = (
         round(
             min(
@@ -128,6 +137,7 @@ def calculate_bank_statement_score(
                     sum(
                         float(item["points"])
                         for item in normalized_components.values()
+                        if item["available"]
                     ),
                 ),
             ),
@@ -141,7 +151,9 @@ def calculate_bank_statement_score(
         "maximum": maximum,
         "percentage": round(points / maximum * 100, 2) if points is not None else None,
         "available": available,
+        "complete": complete,
         "availableMaximumPoints": round(available_maximum, 2),
+        "unavailableMaximumPoints": round(maximum - available_maximum, 2),
         "components": normalized_components,
     }
 
@@ -251,8 +263,9 @@ def analyze_bank_statement(
     ocr_complete: bool = True,
     transaction_source_reviews: dict[str, dict[str, Any]] | None = None,
     document_id: str | None = None,
+    analysis_period_months: int | None = None,
 ) -> dict[str, Any]:
-    """Score the four bank-evidence components from available points and flags."""
+    """Score bank evidence; the legacy analysis-period argument is ignored."""
     policy = {**DEFAULT_BANK_STATEMENT_SCORING, **(config or {})}
     weights = policy.get("weights", DEFAULT_BANK_STATEMENT_SCORING["weights"])
     if weights != DEFAULT_BANK_STATEMENT_SCORING["weights"]:
@@ -315,7 +328,7 @@ def analyze_bank_statement(
     )
     current_month_count = (
         len(evaluated_months)
-        if statement_period.get("completeThreeMonths") and evaluated_months
+        if statement_period.get("analysisPeriodComplete") and evaluated_months
         else None
     )
     historical_month_count = (
@@ -374,7 +387,6 @@ def analyze_bank_statement(
         "thresholdRatio": float(policy["historical_pattern_deviation_ratio"]),
     }
     required_balance = float(policy["minimum_monthly_closing_balance_usd"])
-    period_days = int(policy["minimum_statement_period_days"])
     scoring_currency = result.get("accountInformation", {}).get("currency")
     valid_transactions = [
         (index, item)
@@ -396,7 +408,7 @@ def analyze_bank_statement(
         None,
     )
     latest_closing_verified = bool(
-        statement_period.get("completeThreeMonths")
+        statement_period.get("analysisPeriodComplete")
         and latest_monthly_check
         and not latest_monthly_check.get("ambiguous")
         and latest_monthly_check.get("closingBalance") is not None
@@ -455,7 +467,7 @@ def analyze_bank_statement(
         for item in transactions
     )
     if (
-        not statement_period.get("completeThreeMonths")
+        not statement_period.get("analysisPeriodComplete")
         or result.get("periodOpeningBalanceAmbiguous")
         or period_closing is None
         or has_undated_transactions
@@ -522,7 +534,7 @@ def analyze_bank_statement(
         result["riskFlags"].append(
             {
                 "code": "RECONCILIATION_INSUFFICIENT_DATA",
-                "reason": "The complete three-month period cannot be reconciled from its boundary balances and dated transactions.",
+                "reason": "The configured statement period cannot be reconciled from its boundary balances and dated transactions.",
                 "severity": "low",
                 "manualReviewRequired": True,
             }
@@ -560,7 +572,7 @@ def analyze_bank_statement(
     ending_evidence: dict[str, Any] = {
         "requiredMinimum": required_balance,
         "currency": scoring_currency,
-        "basis": "closing balance at the end of the latest complete three-month period",
+        "basis": "closing balance at the end of the configured statement period",
         "scoringStartDate": start.isoformat() if start else None,
         "scoringEndDate": end.isoformat() if end else None,
     }
@@ -618,7 +630,7 @@ def analyze_bank_statement(
         ending_component = component(
             "ending_balance",
             ratio,
-            "Uses the actual closing balance at the end of the latest complete three-month period, with in-period withdrawal and reconciliation evidence. Earlier monthly balances are used only to detect conflicts.",
+            "Uses the actual closing balance at the end of the configured statement period, with in-period withdrawal and reconciliation evidence. Earlier monthly balances are used only to detect conflicts.",
             ending_evidence,
         )
     else:
@@ -667,7 +679,7 @@ def analyze_bank_statement(
         "starting_balance",
         starting_ratio,
         (
-            "Based on the actual opening balance at the beginning of the latest complete three-month period and the documented initial-funding evidence. "
+            "Based on the actual opening balance at the beginning of the configured statement period and the documented initial-funding evidence. "
             "Monthly balances are not averaged into this category."
             if starting_ratio is not None
             else "INSUFFICIENT_DATA: statement opening balance or start date is unavailable."
@@ -763,6 +775,14 @@ def analyze_bank_statement(
     minimum_balance_threshold = float(
         policy["minimum_monthly_closing_balance_usd"]
     )
+    transaction_balance_threshold = float(
+        policy.get(
+            "transaction_balance_flag_threshold_usd",
+            minimum_balance_threshold,
+        )
+    )
+    money_in_threshold = float(policy["money_in_flag_threshold_usd"])
+    money_out_threshold = float(policy["money_out_flag_threshold_usd"])
 
     def transaction_balance_evidence(
         transaction: dict[str, Any],
@@ -801,6 +821,35 @@ def analyze_bank_statement(
             "amountUsd": round(amount * rate, 2),
         }
 
+    duplicate_aliases = {
+        int(item["transactionIndex"]): int(item["duplicateOfIndex"])
+        for item in result.get("duplicateTransactions") or []
+        if isinstance(item, dict)
+        and isinstance(item.get("transactionIndex"), int)
+        and isinstance(item.get("duplicateOfIndex"), int)
+    }
+
+    def transaction_identifier(index: int, transaction: dict[str, Any]) -> str:
+        canonical_index = index
+        visited: set[int] = set()
+        while canonical_index in duplicate_aliases and canonical_index not in visited:
+            visited.add(canonical_index)
+            canonical_index = duplicate_aliases[canonical_index]
+        canonical_transaction = (
+            transactions[canonical_index]
+            if 0 <= canonical_index < len(transactions)
+            and isinstance(transactions[canonical_index], dict)
+            else transaction
+        )
+        explicit_id = (
+            canonical_transaction.get("transactionId")
+            or canonical_transaction.get("transaction_id")
+            or canonical_transaction.get("id")
+        )
+        if explicit_id is not None and str(explicit_id).strip():
+            return f"transaction:{str(explicit_id).strip()}"
+        return f"transaction-index:{canonical_index}"
+
     review_candidates: dict[int, dict[str, Any]] = {}
     for index, transaction in enumerate(transactions):
         if not isinstance(transaction, dict):
@@ -815,14 +864,24 @@ def analyze_bank_statement(
             continue
         amount_usd = round(abs(amount) * rate, 2)
         balance_evidence = transaction_balance_evidence(transaction)
+        direction = transaction.get("direction")
+        meets_transaction_threshold = (
+            direction == "credit" and amount_usd >= money_in_threshold
+        ) or (direction == "debit" and amount_usd >= money_out_threshold)
+        has_low_balance_flag = (
+            "transaction_balance_flag_threshold_usd" in policy
+            and balance_evidence is not None
+            and balance_evidence["amountUsd"] < transaction_balance_threshold
+        )
         if (
             amount_usd < threshold_usd
-            and not risk_indicators.get(index)
-            and str(index) not in source_reviews
+            and not meets_transaction_threshold
+            and not has_low_balance_flag
         ):
             continue
         review_candidates[index] = {
             "transactionIndex": index,
+            "transactionId": transaction_identifier(index, transaction),
             "date": transaction.get("date"),
             "amount": abs(amount),
             "currency": currency,
@@ -854,7 +913,28 @@ def analyze_bank_statement(
     for index, candidate in review_candidates.items():
         review = source_reviews.get(str(index), {})
         current_identity = _transaction_identity(transactions[index])
-        if review.get("transactionIdentity") and review["transactionIdentity"] != current_identity:
+        saved_transaction_id = str(review.get("transactionId") or "").strip()
+        current_transaction_id = str(candidate.get("transactionId") or "").strip()
+        saved_identity = review.get("transactionIdentity")
+        identity_fields = ("date", "amount", "currency", "direction", "reference")
+        legacy_identity_matches = (
+            isinstance(saved_identity, dict)
+            and all(
+                saved_identity.get(field) == current_identity.get(field)
+                for field in identity_fields
+            )
+        )
+        transaction_id_mismatch = (
+            bool(saved_transaction_id)
+            and saved_transaction_id != current_transaction_id
+            and not legacy_identity_matches
+        )
+        legacy_identity_mismatch = (
+            not saved_transaction_id
+            and isinstance(saved_identity, dict)
+            and not legacy_identity_matches
+        )
+        if transaction_id_mismatch or legacy_identity_mismatch:
             review = {}
         candidate.update(
             {
@@ -881,32 +961,6 @@ def analyze_bank_statement(
         or ""
     )
     dedup_document_id = scoring_document_id or "UNSPECIFIED_DOCUMENT"
-    duplicate_aliases = {
-        int(item["transactionIndex"]): int(item["duplicateOfIndex"])
-        for item in result.get("duplicateTransactions") or []
-        if isinstance(item, dict)
-        and isinstance(item.get("transactionIndex"), int)
-        and isinstance(item.get("duplicateOfIndex"), int)
-    }
-
-    def transaction_identifier(index: int, transaction: dict[str, Any]) -> str:
-        reference = _transaction_reference(transaction)
-        if reference:
-            return f"reference:{reference}"
-        explicit_id = (
-            transaction.get("transactionId")
-            or transaction.get("transaction_id")
-            or transaction.get("id")
-        )
-        if explicit_id is not None and str(explicit_id).strip():
-            return f"transaction:{str(explicit_id).strip()}"
-        canonical_index = index
-        visited: set[int] = set()
-        while canonical_index in duplicate_aliases and canonical_index not in visited:
-            visited.add(canonical_index)
-            canonical_index = duplicate_aliases[canonical_index]
-        return f"transaction-index:{canonical_index}"
-
     scoring_flags_by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
 
     def add_scoring_flag(
@@ -939,8 +993,6 @@ def analyze_bank_statement(
             **details,
         }
 
-    money_in_threshold = float(policy["money_in_flag_threshold_usd"])
-    money_out_threshold = float(policy["money_out_flag_threshold_usd"])
     valid_history_ids = {id(item) for item in valid_history_transactions}
     for index, transaction in enumerate(transactions):
         if not isinstance(transaction, dict) or id(transaction) not in valid_history_ids:
@@ -971,7 +1023,7 @@ def analyze_bank_statement(
                 referenceNumber=_transaction_reference(transaction),
                 transactionReference=_transaction_reference(transaction),
             )
-        elif direction == "debit" and amount_usd >= money_out_threshold:
+        if direction == "debit" and amount_usd >= money_out_threshold:
             add_scoring_flag(
                 "MONEY_OUT_THRESHOLD",
                 "transaction_history",
@@ -999,7 +1051,7 @@ def analyze_bank_statement(
         balance_evidence = transaction_balance_evidence(transaction)
         if (
             balance_evidence is None
-            or balance_evidence["amountUsd"] >= minimum_balance_threshold
+            or balance_evidence["amountUsd"] >= transaction_balance_threshold
         ):
             continue
         transaction_id = transaction_identifier(index, transaction)
@@ -1014,7 +1066,7 @@ def analyze_bank_statement(
             "TRANSACTION_BALANCE_BELOW_MINIMUM",
             "ending_balance",
             transaction_id,
-            f"The transaction balance is below USD {minimum_balance_threshold:,.2f}.",
+            f"The transaction balance is below USD {transaction_balance_threshold:,.2f}.",
             "POINTS",
             0,
             transactionIndex=index,
@@ -1033,7 +1085,12 @@ def analyze_bank_statement(
             direction=transaction.get("direction"),
             description=transaction.get("description"),
             page=transaction.get("page"),
-            thresholdUsd=minimum_balance_threshold,
+            thresholdUsd=transaction_balance_threshold,
+            minimumRequired=transaction_balance_threshold,
+            shortfall=round(
+                max(0.0, transaction_balance_threshold - balance_evidence["amountUsd"]),
+                2,
+            ),
             referenceNumber=_transaction_reference(transaction),
             transactionReference=_transaction_reference(transaction),
             balanceUsd=balance_evidence["amountUsd"],
@@ -1074,9 +1131,36 @@ def analyze_bank_statement(
         if candidate.get("status") != "UNVERIFIED":
             continue
         transaction = transactions[index]
+        category_flags = [
+            flag
+            for flag in scoring_flags_by_key.values()
+            if flag.get("transactionIndex") == index
+            and flag["flagType"]
+            in {
+                "MONEY_IN_THRESHOLD",
+                "MONEY_OUT_THRESHOLD",
+                "TRANSACTION_BALANCE_BELOW_MINIMUM",
+            }
+        ]
+        if not category_flags:
+            continue
+        balance_flag = next(
+            (
+                flag
+                for flag in category_flags
+                if flag["flagType"] == "TRANSACTION_BALANCE_BELOW_MINIMUM"
+            ),
+            None,
+        )
+        category_flag = balance_flag or next(
+            iter(category_flags), None
+        )
+        component_key = (
+            "ending_balance" if balance_flag else "transaction_history"
+        )
         add_scoring_flag(
             "SOURCE_OF_FUNDS_UNCONFIRMED",
-            "transaction_history",
+            component_key,
             transaction_identifier(index, transaction),
             "The transaction source has not been confirmed.",
             "POINTS",
@@ -1093,6 +1177,9 @@ def analyze_bank_statement(
             reviewerId=candidate.get("reviewerId"),
             reviewedAt=candidate.get("reviewedAt"),
             reviewNotes=candidate.get("reviewNotes"),
+            reviewCategoryFlag=(
+                category_flag["flagType"] if category_flag else None
+            ),
         )
 
     scoring_flags = list(scoring_flags_by_key.values())
@@ -1278,9 +1365,7 @@ def analyze_bank_statement(
     }.intersection(evaluated_months)
     missing_activity_months = sorted(evaluated_months - covered_months)
     coverage_ratio = (
-        min(1.0, coverage_days / period_days)
-        if coverage_days is not None and period_days > 0
-        else None
+        len(covered_months) / len(evaluated_months) if evaluated_months else None
     )
     continuity_ratio = (
         len(covered_months) / len(evaluated_months)
@@ -1289,20 +1374,22 @@ def analyze_bank_statement(
     )
     period_ratio = (
         1.0
-        if dated_in_period and statement_period.get("completeThreeMonths")
+        if dated_in_period and statement_period.get("analysisPeriodComplete")
         else None
     )
     period_component = component(
         "transaction_period",
         period_ratio,
-        "Based on complete three-month statement coverage, supported by dated transactions within the same period.",
+        "Based on extracted statement dates and dated transaction evidence within that period.",
         {
             "monthsEvaluated": sorted(evaluated_months),
             "coverageRatio": coverage_ratio,
+            "analysisPeriodComplete": bool(
+                statement_period.get("analysisPeriodComplete")
+            ),
             "statementStartDate": start.isoformat() if start else None,
             "statementEndDate": end.isoformat() if end else None,
             "coverageDays": coverage_days,
-            "minimumRequiredDays": period_days,
             "transactionDateCount": len(dated_in_period),
             "monthsCovered": sorted(covered_months),
             "monthsMissingTransactionActivity": missing_activity_months,
@@ -1406,6 +1493,8 @@ def analyze_bank_statement(
             {
                 "points": source_deduction["deductionPoints"],
                 "status": source_deduction["deductionStatus"],
+                "componentKey": source_deduction["componentKey"],
+                "reviewCategoryFlag": source_deduction.get("reviewCategoryFlag"),
             }
             if source_deduction
             else {
@@ -1443,20 +1532,35 @@ def analyze_bank_statement(
         if flag["componentKey"] == "transaction_history"
         and flag["deductionPoints"] > 0
     ]
+    ending_deduction_total = round(
+        sum(
+            flag["deductionPoints"]
+            for flag in scoring_flags
+            if flag["flagType"] == "SOURCE_OF_FUNDS_UNCONFIRMED"
+            and flag["componentKey"] == "ending_balance"
+        ),
+        2,
+    )
+    ending_component["evidence"]["penaltyPoints"] = ending_deduction_total
+    ending_component["evidence"]["flags"] = [
+        flag
+        for flag in scoring_flags
+        if flag["componentKey"] == "ending_balance"
+    ]
+    ending_component["evidence"]["deductions"] = [
+        flag
+        for flag in scoring_flags
+        if flag["componentKey"] == "ending_balance"
+        and flag["deductionPoints"] > 0
+    ]
     score_result = calculate_bank_statement_score(
         components,
         weights=weights,
         ocr_complete=ocr_complete,
     )
     components = score_result["components"]
-    def unique_review_key(item: dict[str, Any]) -> str:
-        return str(
-            item.get("transactionIdentity")
-            or item.get("transactionReference")
-            or f"transaction-index:{item.get('transactionIndex')}"
-        )
     pending_count = len({
-        unique_review_key(item)
+        item.get("transactionIndex")
         for item in review_candidates.values()
         if item["status"] == "PENDING_REVIEW"
     })
@@ -1467,18 +1571,32 @@ def analyze_bank_statement(
         and flag.get("sourceStatus") == "UNVERIFIED"
     )
     confirmed_transaction_count = len({
-        unique_review_key(item)
+        item.get("transactionIndex")
         for item in review_candidates.values()
         if item["status"] == "CONFIRMED"
     })
-    total_penalty_points = round(
+    requested_total_penalty_points = round(
         unverified_transaction_count * SOURCE_UNVERIFIED_PENALTY_POINTS,
+        2,
+    )
+    total_penalty_points = round(
+        sum(
+            flag["deductionPoints"]
+            for flag in scoring_flags
+            if flag["flagType"] == "SOURCE_OF_FUNDS_UNCONFIRMED"
+        ),
         2,
     )
     result["bankStatementScore"] = {
         **score_result,
         "statementPeriod": statement_period,
-        "assessment": "COMPUTED" if score_result["available"] else "INSUFFICIENT_DATA",
+        "assessment": (
+            "COMPUTED"
+            if score_result["complete"]
+            else "PARTIAL"
+            if score_result["available"]
+            else "INSUFFICIENT_DATA"
+        ),
         "components": components,
         "confirmedPoints": None,
         "confirmedStatus": "NOT_YET_CONFIRMED",
@@ -1491,9 +1609,13 @@ def analyze_bank_statement(
             "confirmedTransactionCount": confirmed_transaction_count,
             "pendingTransactionCount": pending_count,
             "deductionPerTransaction": SOURCE_UNVERIFIED_PENALTY_POINTS,
+            "requestedTotalDeductionPoints": requested_total_penalty_points,
             "totalDeductionPoints": total_penalty_points,
+            "endingBalanceBasePoints": components["ending_balance"].get("basePoints"),
+            "endingBalanceDeductedPoints": ending_deduction_total,
+            "endingBalanceCurrentPoints": components["ending_balance"].get("points"),
             "transactionHistoryBasePoints": components["transaction_history"].get("basePoints"),
-            "transactionHistoryDeductedPoints": total_penalty_points,
+            "transactionHistoryDeductedPoints": history_deduction_total,
             "transactionHistoryCurrentPoints": components["transaction_history"].get("points"),
         },
         "deductions": [
@@ -1502,6 +1624,7 @@ def analyze_bank_statement(
         "triggeredFlags": scoring_flags,
         "transactionReviews": list(review_candidates.values()),
         "transactionReviewRequirements": {
+            "thresholdResolverVersion": BANK_TRANSACTION_THRESHOLD_RESOLVER_VERSION,
             "sourceEvidenceRequiredForConfirmation": bool(
                 policy["require_source_evidence_for_confirmation"]
             ),
@@ -1509,6 +1632,15 @@ def analyze_bank_statement(
             "staffReviewThresholdUsd": threshold_usd,
             "moneyInFlagThresholdUsd": money_in_threshold,
             "moneyOutFlagThresholdUsd": money_out_threshold,
+            "lowBalanceThresholdUsd": transaction_balance_threshold,
+            "thresholdSources": policy.get(
+                "_transaction_review_threshold_sources",
+                {
+                    "moneyIn": "SYSTEM_DEFAULT",
+                    "moneyOut": "SYSTEM_DEFAULT",
+                    "lowBalance": "SYSTEM_DEFAULT",
+                },
+            ),
             "minimumMonthlyClosingBalanceUsd": minimum_balance_threshold,
             "exchangeRatesToUsd": exchange_rates,
             "unverifiedSourcePenaltyPoints": default_penalty,
@@ -1694,21 +1826,33 @@ def _analyze_bank_statement_base(
 
     month_keys: list[str] = []
     period_complete = False
+    complete_three_months = False
+    scoring_start: date | None = None
+    calendar_months_covered = 0
     if period_start and period_end and period_end >= period_start:
         first_target_year, first_target_month = _shift_month(
             period_end.year, period_end.month, -2
         )
-        first_target = date(first_target_year, first_target_month, 1)
+        first_three_month_date = date(first_target_year, first_target_month, 1)
         last_day = calendar.monthrange(period_end.year, period_end.month)[1]
+        calendar_months_covered = (
+            (period_end.year - period_start.year) * 12
+            + period_end.month
+            - period_start.month
+            + 1
+        )
         month_keys = [
-            f"{_shift_month(period_end.year, period_end.month, offset)[0]:04d}-"
-            f"{_shift_month(period_end.year, period_end.month, offset)[1]:02d}"
-            for offset in (-2, -1, 0)
+            f"{_shift_month(period_start.year, period_start.month, offset)[0]:04d}-"
+            f"{_shift_month(period_start.year, period_start.month, offset)[1]:02d}"
+            for offset in range(calendar_months_covered)
         ]
-        period_complete = (
-            period_start <= first_target
+        scoring_start = period_start
+        complete_three_months = (
+            calendar_months_covered == 3
+            and period_start <= first_three_month_date
             and period_end.day == last_day
         )
+        period_complete = True
 
     evidence_by_month: dict[str, list[dict[str, Any]]] = defaultdict(list)
     opening_evidence_by_month: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -1953,48 +2097,17 @@ def _analyze_bank_statement_base(
         for key in sorted(serialized_history_by_month)
     ]
 
-    period_opening_candidates = (
-        list(opening_evidence_by_month.get(month_keys[0], []))
-        if month_keys
-        else []
-    )
-    if month_keys:
-        first_month_year, first_month_number = (
-            int(part) for part in month_keys[0].split("-")
+    period_opening_candidates = []
+    if (
+        month_keys
+        and period_start
+        and scoring_start
+        and period_start <= date.fromisoformat(f"{month_keys[0]}-01")
+    ):
+        period_opening_candidates = list(
+            opening_evidence_by_month.get(month_keys[0], [])
         )
-        previous_year, previous_month = _shift_month(
-            first_month_year, first_month_number, -1
-        )
-        previous_month_key = f"{previous_year:04d}-{previous_month:02d}"
-        previous_closings = evidence_by_month.get(previous_month_key, [])
-        previous_amounts = {
-            round(item["amount"], 2) for item in previous_closings
-        }
-        previous_currencies = {
-            item["currency"]
-            for item in previous_closings
-            if item.get("currency")
-        }
-        if (
-            len(previous_amounts) == 1
-            and len(previous_currencies) <= 1
-            and not any(
-                item.get("ambiguous") for item in previous_closings
-            )
-        ):
-            previous_close = next(iter(previous_closings))
-            period_opening_candidates.append(
-                {
-                    "amount": previous_close["amount"],
-                    "currency": previous_close["currency"],
-                    "page": previous_close.get("page"),
-                    "sourceText": previous_close.get("sourceText") or "",
-                    "source": "previous_month_closing_balance",
-                    "date": previous_close.get("date"),
-                }
-            )
-    if period_start and month_keys:
-        scoring_start = date.fromisoformat(f"{month_keys[0]}-01")
+    if period_start and scoring_start:
         statement_opening = _number(fields.get("openingBalance"))
         if period_start == scoring_start and statement_opening is not None:
             period_opening_candidates.append(
@@ -2024,7 +2137,16 @@ def _analyze_bank_statement_base(
     monthly_checks = []
     if month_keys:
         for key in month_keys:
-            candidates = evidence_by_month.get(key, [])
+            candidates = [
+                candidate
+                for candidate in evidence_by_month.get(key, [])
+                if not (
+                    (evidence_date := _date(candidate.get("date")))
+                    and scoring_start
+                    and period_end
+                    and not scoring_start <= evidence_date <= period_end
+                )
+            ]
             unique_amounts = {
                 round(item["amount"], 2)
                 for item in candidates
@@ -2178,7 +2300,7 @@ def _analyze_bank_statement_base(
     if not period_complete:
         add_flag(
             "INCOMPLETE_STATEMENT_PERIOD",
-            "The statement does not establish three complete calendar months.",
+            "The statement does not provide a valid start and end date.",
         )
     if statement_currency != "USD":
         add_flag(
@@ -2206,7 +2328,7 @@ def _analyze_bank_statement_base(
     if period_opening_ambiguous:
         add_flag(
             "CONFLICTING_PERIOD_OPENING_BALANCES",
-            "Conflicting opening balances were extracted for the beginning of the complete three-month period.",
+            "Conflicting opening balances were extracted for the beginning of the configured scoring period.",
             month=month_keys[0] if month_keys else None,
         )
     monthly_history_by_month = {
@@ -2241,7 +2363,7 @@ def _analyze_bank_statement_base(
     if financial_requirement_status == "BELOW_MINIMUM" and latest_month_check:
         add_flag(
             "PERIOD_END_BALANCE_BELOW_REQUIRED",
-            "The closing balance at the end of the complete three-month period is below the configured USD minimum.",
+            "The closing balance at the end of the configured scoring period is below the configured USD minimum.",
             severity="low",
             closingBalance=latest_month_check["closingBalance"],
             minimumRequired=threshold,
@@ -2636,15 +2758,15 @@ def _analyze_bank_statement_base(
         missing_evidence.append("closing_balance")
     in_period_transaction_records = []
     if month_keys and period_end:
-        scoring_start = date.fromisoformat(f"{month_keys[0]}-01")
         in_period_transaction_records = [
             item
             for item in transaction_records
             if (tx_date := _date(item.get("date") or item.get("transactionDate")))
+            and scoring_start
             and scoring_start <= tx_date <= period_end
         ]
     if not in_period_transaction_records:
-        missing_evidence.append("latest_three_month_transaction_history")
+        missing_evidence.append("configured_period_transaction_history")
     if not applicant_name:
         missing_evidence.append("applicant_name_for_account_holder_comparison")
     if not statement_currency:
@@ -2699,11 +2821,11 @@ def _analyze_bank_statement_base(
         "statementPeriod": {
             "startDate": period_start.isoformat() if period_start else None,
             "endDate": period_end.isoformat() if period_end else None,
-            "scoringStartDate": (
-                f"{month_keys[0]}-01" if len(month_keys) == 3 else None
-            ),
+            "scoringStartDate": scoring_start.isoformat() if scoring_start else None,
             "scoringEndDate": period_end.isoformat() if period_end else None,
-            "completeThreeMonths": period_complete,
+            "completeThreeMonths": complete_three_months,
+            "analysisPeriodComplete": period_complete,
+            "calendarMonthsCovered": calendar_months_covered,
             "monthsEvaluated": month_keys,
             "status": "COMPLETE" if period_complete else "INSUFFICIENT_DATA",
             "evidenceSource": "explicit extracted statement-period fields",

@@ -22,15 +22,22 @@ from ..core.config import PROJECT_ROOT
 from ..core.errors import APIError
 from ..services.document_metrics import (
     bank_requirement_points,
+    ordinary_requirement_assessment_statuses,
     requirement_awarded_points,
+    requirement_matches_applicant,
     summarize_documents,
 )
 from ..services.assessment_context import (
-    ABA_FEATURE_SCHEMA, LEGACY_FEATURE_SCHEMA, application_requirements, bank_verified_for_prediction,
+    ABA_FEATURE_SCHEMA, LEGACY_FEATURE_SCHEMA, applicable_requirement_ids,
+    application_requirements, bank_verified_for_prediction,
+    bank_statement_scoring_context, bank_statement_scoring_policy,
     canonical_summary, policy_snapshot, prediction_fingerprint, selected_bank_document, digest,
 )
+from ..services.bank_statement_groups import calculate_bank_statement_group
+from ..services.business_rules import DEFAULT_RULE_POLICY, validate_rule_policy
 from ..services.financial_analysis import calculate_financial_analysis
-from ..services.photo_validation import is_photo_document
+from ..services.document_processing_policy import is_bank_statement_requirement
+from ..services.cross_document_consistency import has_bank_statement_blocking_checks
 from ..services.readiness_scoring import (
     calculate_bank_score_assessment,
 )
@@ -53,6 +60,47 @@ _RISK_LOW_REJECTION_MAXIMUM = 0.30
 def _mask_passport(value: Any) -> str:
     normalized = "".join(character for character in str(value or "") if character.isalnum())
     return f"{'*' * max(0, len(normalized) - 4)}{normalized[-4:]}" if normalized else "—"
+
+
+def _is_bank_statement_document(
+    document: dict[str, Any],
+    requirement: dict[str, Any] | None = None,
+) -> bool:
+    return is_bank_statement_requirement(requirement, document)
+
+
+def _needs_finalized_bank_status_reconciliation(
+    document: dict[str, Any],
+) -> bool:
+    synchronization = document.get("verificationSynchronization")
+    if (
+        str(document.get("status") or "").upper() == "VERIFIED"
+        and isinstance(synchronization, dict)
+        and synchronization.get("status") == "PENDING"
+    ):
+        return True
+    if str(document.get("status") or "").upper() == "VERIFIED":
+        return False
+    analysis = document.get("abaStatementAnalysis")
+    if not isinstance(analysis, dict):
+        return False
+    finalized_review = (
+        str(document.get("staffReviewStatus") or "").upper() == "CONFIRMED"
+        and str(document.get("documentReviewStatus") or "").upper() == "CONFIRMED"
+        and str(document.get("financialEvidenceStatus") or "").upper() == "VERIFIED"
+        and str(analysis.get("reviewStatus") or "").upper() == "VERIFIED"
+        and str(analysis.get("reconciliationStatus") or "").upper()
+        == "RECONCILED"
+    )
+    if not finalized_review:
+        return False
+    automated_verification = document.get("automatedVerification")
+    checks = (
+        automated_verification.get("crossDocumentChecks") or []
+        if isinstance(automated_verification, dict)
+        else []
+    )
+    return not has_bank_statement_blocking_checks(checks)
 
 
 def _numeric(value: Any) -> float | None:
@@ -154,6 +202,7 @@ def _public_document_result(
     document: dict[str, Any],
     requirements: list[dict[str, Any]],
     bank_statement_analysis: dict[str, Any] | None = None,
+    assessment_status: str | None = None,
 ) -> dict[str, Any]:
     public = public_document(document)
     scoring_document = {
@@ -176,6 +225,15 @@ def _public_document_result(
         str(document.get("ocrText") or ""),
         {str(account_number)} if account_number else set(),
     )
+    if str(document.get("requirementCode") or "").casefold() == "passport":
+        mapped_fields = fields if isinstance(fields, dict) else {}
+        logger.info(
+            "Passport OCR diagnostic stage=report_mapping "
+            "full_name_present=%s surname_present=%s given_names_present=%s",
+            bool(mapped_fields.get("fullName")),
+            bool(mapped_fields.get("surname")),
+            bool(mapped_fields.get("givenNames")),
+        )
     return {
         "documentId": document_id,
         "documentReference": document.get("documentReference")
@@ -183,14 +241,23 @@ def _public_document_result(
         "fileName": document.get("fileName") or "Uploaded document",
         "mimeType": document.get("mimeType") or "application/octet-stream",
         "requirementId": str(document.get("requirementId") or ""),
+        "applicantId": str(document.get("applicantId") or ""),
         "requirementCode": document.get("requirementCode") or "unknown",
+        "isAdditionalDocument": document.get("isAdditionalDocument") is True,
+        "additionalDocumentName": str(
+            document.get("additionalDocumentName") or ""
+        ),
+        "employmentType": str(document.get("employmentType") or ""),
         "ocrStatus": "OCR_COMPLETED" if has_completed_ocr(document) else str(
             document.get("ocrStatus") or document.get("workflowStatus") or "UPLOADED"
         ).upper(),
+        "ocrCompleted": has_completed_ocr(document),
         "workflowStatus": str(document.get("workflowStatus") or "").upper(),
         "pagesProcessed": document.get("ocrPagesProcessed") or 0,
         "totalPages": document.get("ocrTotalPages") or 0,
         "progressPercent": document.get("ocrProgressPercent") or 0,
+        "ocrMessage": str(document.get("ocrMessage") or ""),
+        "ocrFailedPages": document.get("ocrFailedPages") or [],
         "confidence": document.get("ocrConfidence"),
         "ocrConfidence": document.get("ocrConfidence"),
         "ocrAnalysis": redact_sensitive_data(
@@ -220,7 +287,14 @@ def _public_document_result(
         if bank_statement_analysis is not None
         or isinstance(document.get("bankStatementAnalysis"), dict)
         else None,
-        "status": str(document.get("status") or "PENDING").upper(),
+        "bankStatementRequirementValidation": document.get(
+            "bankStatementRequirementValidation"
+        ),
+        "uploadStatus": str(document.get("status") or "PENDING").upper(),
+        "verificationStatus": assessment_status
+        or str(document.get("status") or "PENDING").upper(),
+        "status": assessment_status
+        or str(document.get("status") or "PENDING").upper(),
         "automatedVerification": redact_sensitive_data(
             document.get("automatedVerification") or {},
             {str(account_number)} if account_number else set(),
@@ -315,16 +389,22 @@ def _build_visa_features(
     summary: dict[str, Any],
     financial_policy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    verified_documents = [
+    uploaded_documents = [
         item
         for item in documents
-        if str(item.get("status") or "").upper() == "VERIFIED"
-        and (is_photo_document(item) or has_completed_ocr(item))
+        if str(item.get("status") or "").upper() not in {"DELETED", "REPLACED"}
     ]
     document_types = {
         str(item.get("requirementCode") or "").strip().lower()
-        for item in verified_documents
+        for item in uploaded_documents
     }
+    verified_documents = [
+        item
+        for item in uploaded_documents
+        if is_bank_statement_requirement({}, item)
+        and str(item.get("status") or "").upper() == "VERIFIED"
+        and has_completed_ocr(item)
+    ]
     features: dict[str, Any] = {}
     destination = application.get("destination")
     nationality = customer.get("nationality")
@@ -361,17 +441,7 @@ def _build_visa_features(
         bool(document_types.intersection({"sponsorship_letter", "invitation_letter"}))
     )
 
-    fixed_deposit = next(
-        (
-            _numeric((item.get("extractedFields") or {}).get("depositAmount"))
-            for item in verified_documents
-            if str(item.get("requirementCode") or "").lower() == "fixed_deposit"
-            and _numeric((item.get("extractedFields") or {}).get("depositAmount"))
-            is not None
-        ),
-        None,
-    )
-    features["fixed_deposit"] = fixed_deposit if fixed_deposit is not None else 0
+    features["fixed_deposit"] = 0
 
     bank_document = selected_bank_document(application, verified_documents)
     if bank_document is not None and not bank_verified_for_prediction(bank_document):
@@ -409,15 +479,6 @@ def _build_visa_features(
         # independently verified financial evidence.
         features.pop("monthly_income_usd", None)
         features.pop("monthly_expenses_usd", None)
-        salary_candidates = {
-            value
-            for document in verified_documents
-            if str(document.get("requirementCode") or "").casefold() in {"employment_letter", "salary_slip", "salary_certificate"}
-            and _is_usd((document.get("extractedFields") or {}).get("currency"))
-            if (value := _numeric((document.get("extractedFields") or {}).get("monthlySalary"))) is not None and value >= 0
-        }
-        if len(salary_candidates) == 1:
-            features["monthly_income_usd"] = next(iter(salary_candidates))
         reviewed_inputs = application.get("verifiedPredictionInputs")
         verified_ids = {str(d.get("_id") or "") for d in verified_documents}
         references = reviewed_inputs.get("sourceReferences") if isinstance(reviewed_inputs, dict) else None
@@ -650,6 +711,76 @@ async def get_verification_results(
     application, customer, visa_type, requirements, documents = await _load_context(
         application_id, database, principal
     )
+    requirements_by_id = {
+        str(item.get("requirementId") or item.get("_id") or ""): item
+        for item in requirements
+        if isinstance(item, dict)
+    }
+    try:
+        from .documents import (
+            _is_bank_requirement,
+            _persist_bank_statement_requirement_validation,
+            _persist_initial_bank_statement_analysis,
+            _refresh_cross_document_consistency,
+        )
+
+        for document in documents:
+            requirement = requirements_by_id.get(
+                str(document.get("requirementId") or ""), {}
+            )
+            if _is_bank_requirement(requirement, document) and has_completed_ocr(document):
+                await _persist_initial_bank_statement_analysis(document, database)
+        documents = await database["documents"].find(
+            {"applicationId": str(application.get("_id") or application_id)}
+        ).to_list(length=None)
+        documents = [
+            item
+            for item in documents
+            if str(item.get("status") or "").upper() not in {"DELETED", "REPLACED"}
+        ]
+        if any(
+            _needs_finalized_bank_status_reconciliation(document)
+            for document in documents
+        ):
+            await _refresh_cross_document_consistency(
+                database,
+                str(application.get("_id") or application_id),
+                raise_application_score_errors=True,
+            )
+            application, customer, visa_type, requirements, documents = (
+                await _load_context(application_id, database, principal)
+            )
+            requirements_by_id = {
+                str(item.get("requirementId") or item.get("_id") or ""): item
+                for item in requirements
+                if isinstance(item, dict)
+            }
+        for document in documents:
+            requirement = requirements_by_id.get(
+                str(document.get("requirementId") or ""), {}
+            )
+            requirement_type = str(requirement.get("documentType") or "").upper()
+            requirement_code = str(
+                requirement.get("code") or requirement.get("requirementCode") or ""
+            ).casefold().replace("-", "_").replace(" ", "_")
+            requirement_name = str(requirement.get("name") or "").casefold()
+            if not (
+                requirement_type == "BANK_STATEMENT"
+                or requirement_code == "bank_statement"
+                or "bank statement" in requirement_name
+            ):
+                continue
+            await _persist_bank_statement_requirement_validation(
+                application,
+                document,
+                requirement,
+                database,
+            )
+    except APIError:
+        raise
+    except PyMongoError as error:
+        logger.exception("Could not refresh bank statement results")
+        raise APIError(503, "Bank statement results are unavailable") from error
     try:
         latest = await _latest_verification(database, str(application["_id"]))
     except PyMongoError as error:
@@ -660,7 +791,67 @@ async def get_verification_results(
         for item in (latest or {}).get("results") or []
         if item.get("conditional") and item.get("status") == "NOT_APPLICABLE"
     }
+    selected_requirement_ids = applicable_requirement_ids(
+        application,
+        requirements,
+    )
+    applicable_documents = (
+        [
+            document
+            for document in documents
+            if str(
+                document.get("requirementId")
+                or document.get("requirement")
+                or ""
+            )
+            in selected_requirement_ids
+        ]
+        if isinstance(application.get("applicableRequirementIds"), list)
+        else documents
+    )
     summary = canonical_summary(application, requirements, documents, not_applicable)
+    assessment_is_current = (
+        str(application.get("status") or "").upper() == "SUBMITTED"
+        and application.get("ordinaryRequirementAssessmentCurrent") is not False
+    )
+    ordinary_statuses = ordinary_requirement_assessment_statuses(
+        [
+            requirement
+            for requirement in requirements
+            if str(requirement.get("requirementId") or requirement.get("_id") or "")
+            in selected_requirement_ids
+            and str(requirement.get("requirementId") or requirement.get("_id") or "")
+            not in not_applicable
+        ],
+        applicable_documents,
+        submitted=assessment_is_current,
+        application_id=str(application.get("_id") or ""),
+    )
+    assessment_requirements_by_id = {
+        str(item.get("requirementId") or item.get("_id") or ""): item
+        for item in requirements
+        if isinstance(item, dict)
+    }
+    for score in summary.get("requirementScores", []):
+        requirement_id = str(score.get("requirementId") or "")
+        if requirement_id in ordinary_statuses:
+            score["status"] = ordinary_statuses[requirement_id]
+    summary["verifiedOrdinaryDocuments"] = sum(
+        1
+        for document in applicable_documents
+        if ordinary_statuses.get(
+            str(document.get("requirementId") or document.get("requirement") or "")
+        )
+        == "VERIFIED"
+        and requirement_matches_applicant(
+            assessment_requirements_by_id.get(
+                str(document.get("requirementId") or document.get("requirement") or ""),
+                {},
+            ),
+            document,
+        )
+    )
+    summary["totalOrdinaryRequirements"] = len(ordinary_statuses)
     if policy_snapshot(application):
         summary["readinessScore"] = {"score":summary.get("confirmedReadinessPoints"), "normalized":summary.get("confirmedReadinessNormalized"), "maximum":100, "status":summary.get("status"), "components":summary.get("requirementScores",[]), "gates":summary.get("gates",[]), "scoringVersion":"evidence-v3", "disclaimer":"Evidence points, not visa approval probability."}
     required_ids = {
@@ -669,60 +860,41 @@ async def get_verification_results(
         if item.get("required", True)
         and str(item.get("requirementId") or item.get("_id") or "")
         not in not_applicable
+        and str(item.get("requirementId") or item.get("_id") or "")
+        in selected_requirement_ids
     }
     requirement_by_id = {
         str(item.get("requirementId") or item.get("_id") or ""): item
         for item in requirements
         if isinstance(item, dict)
     }
-    verified_requirement_ids = {
-        str(document.get("requirementId") or "")
-        for document in documents
-        if str(document.get("status") or "").upper() == "VERIFIED"
-        and (
-            is_photo_document(
-                document,
-                requirement_by_id.get(str(document.get("requirementId") or "")),
-            )
-            or has_completed_ocr(document)
-        )
-    }
-    document_statuses = {
-        str(document.get("status") or "").upper()
-        for document in documents
-    }
-    if not documents or not required_ids:
+    if not applicable_documents or not required_ids:
         automated_status = "INSUFFICIENT_DATA"
-    elif document_statuses.intersection({"PROCESSING", "UPLOADED"}) or any(
-        str(document.get("ocrStatus") or "").upper()
-        in {"OCR_PENDING", "OCR_PROCESSING"}
-        and not is_photo_document(
-            document,
-            requirement_by_id.get(str(document.get("requirementId") or "")),
-        )
-        for document in documents
-    ):
-        automated_status = "PROCESSING"
-    elif "REJECTED" in document_statuses:
-        automated_status = "REJECTED"
-    elif "FAILED" in document_statuses:
-        automated_status = "FAILED"
-    elif document_statuses.intersection({"NEEDS_REVIEW", "SUSPICIOUS"}):
-        automated_status = "NEEDS_REVIEW"
-    elif (
-        "INSUFFICIENT_DATA" in document_statuses
-        or not required_ids.issubset(verified_requirement_ids)
-    ):
+    elif summary.get("complete"):
+        automated_status = "READY_FOR_STAFF_REVIEW"
+    elif summary.get("documentProcessingStatus") in {
+        "PROCESSING",
+        "FAILED",
+        "REJECTED",
+        "NEEDS_REVIEW",
+        "INSUFFICIENT_DATA",
+    }:
+        automated_status = str(summary["documentProcessingStatus"])
+    elif summary.get("missingRequiredDocuments"):
         automated_status = "INSUFFICIENT_DATA"
     else:
-        automated_status = "VERIFIED"
+        automated_status = "NEEDS_REVIEW"
     if policy_snapshot(application):
-        automated_status="VERIFIED" if summary.get("complete") and not summary.get("gates") else str(summary.get("status") or "NEEDS_REVIEW")
+        automated_status = (
+            "READY_FOR_STAFF_REVIEW"
+            if summary.get("complete") and not summary.get("gates")
+            else str(summary.get("status") or "NEEDS_REVIEW")
+        )
     summary["automatedVerificationStatus"] = automated_status
     summary["automatedVerificationTimestamp"] = max(
         (
             document.get("automatedVerificationAt")
-            for document in documents
+            for document in applicable_documents
             if document.get("automatedVerificationAt")
         ),
         default=None,
@@ -759,10 +931,6 @@ async def get_verification_results(
         if latest
         else "NOT_AVAILABLE"
     )
-    requirements_by_id = {
-        str(item.get("requirementId") or item.get("_id") or ""): item
-        for item in requirements
-    }
     documents_by_id = {str(item.get("_id") or ""): item for item in documents}
     for document in documents:
         document_id = str(document.get("_id") or "")
@@ -770,21 +938,7 @@ async def get_verification_results(
             str(document.get("requirementId") or ""),
             {},
         )
-        requirement_code = str(
-            document.get("requirementCode")
-            or requirement.get("code")
-            or requirement.get("requirementCode")
-            or ""
-        ).casefold()
-        requirement_name = str(
-            requirement.get("name") or document.get("requirementName") or ""
-        ).casefold()
-        is_bank_document = (
-            "bank_statement" in requirement_code
-            or "fixed_deposit" in requirement_code
-            or ("bank" in requirement_code and "statement" in requirement_code)
-            or ("bank" in requirement_name and "statement" in requirement_name)
-        )
+        is_bank_document = is_bank_statement_requirement(requirement, document)
         analysis = bank_analyses_by_document.get(document_id)
         if analysis is None and not is_bank_document:
             continue
@@ -894,6 +1048,70 @@ async def get_verification_results(
         }
         for document_id, analysis in bank_analyses_by_document.items()
     ]
+    bank_documents_by_requirement: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    current_application_id = str(application.get("_id") or "")
+    for document in documents:
+        requirement_id = str(document.get("requirementId") or "")
+        requirement = requirements_by_id.get(requirement_id, {})
+        requirement_descriptor = " ".join(
+            str(value or "")
+            for value in (
+                requirement.get("documentType"),
+                requirement.get("code"),
+                requirement.get("requirementCode"),
+                requirement.get("name"),
+                document.get("requirementCode"),
+            )
+        ).casefold()
+        if (
+            not requirement_id
+            or str(document.get("applicationId") or "") != current_application_id
+            or "fixed deposit" in requirement_descriptor
+            or "fixed_deposit" in requirement_descriptor
+            or "fixeddeposit" in requirement_descriptor.replace(" ", "")
+            or not _is_bank_requirement(requirement, document)
+        ):
+            continue
+        bank_documents_by_requirement.setdefault(
+            (requirement_id, "BANK_STATEMENT"), []
+        ).append(document)
+
+    bank_statement_groups = []
+    if bank_documents_by_requirement:
+        try:
+            policy_record = await database["business_rules"].find_one(
+                {"_id": "visa_financial_rules"}
+            )
+        except PyMongoError as error:
+            logger.exception("Could not load bank statement group scoring policy")
+            raise APIError(503, "Bank statement scoring policy is unavailable") from error
+        policy = validate_rule_policy(
+            policy_record.get("policy") if policy_record else DEFAULT_RULE_POLICY
+        )
+        for group_key, group_documents in bank_documents_by_requirement.items():
+            requirement_id = group_key[0]
+            requirement = requirements_by_id.get(requirement_id, {})
+            scoring_context = bank_statement_scoring_context(
+                application,
+                group_documents[0],
+            )
+            group = calculate_bank_statement_group(
+                group_documents,
+                applicant_name=str(customer.get("fullName") or ""),
+                config=bank_statement_scoring_policy(
+                    policy["bank_statement_scoring"],
+                    scoring_context,
+                ),
+                financial_config=policy["financial_scoring"],
+                requirement_maximum=_requirement_points(
+                    requirement,
+                    requirements,
+                ),
+            )
+            group["requirementName"] = requirement.get("name") or "Bank Statement"
+            group.pop("analysis", None)
+            bank_statement_groups.append(group)
+    summary["bankStatementGroups"] = bank_statement_groups
     if policy_snapshot(application):
         for diagnostic in summary.get("bankStatementScore",[]):
             diagnostic["bankRequirementPointsEarned"]=None
@@ -951,10 +1169,11 @@ async def get_verification_results(
                 },
                 "requirements": [
                     {
-                        **{key:item.get(key) for key in ("scoringMode","minimumEarnedPoints","maximumEarnedPoints","qualityScorer","qualityScorerVersion","mappingVersion","alternativeGroupId","requiredForFinalAssessment","qualityRubric")},
+                        **{key:item.get(key) for key in ("scoringMode","minimumEarnedPoints","maximumEarnedPoints","qualityScorer","qualityScorerVersion","mappingVersion","alternativeGroupId","requiredForFinalAssessment","qualityRubric","documentType","documentConfiguration","configurationVersion")},
                         "requirementId": str(
                             item.get("requirementId") or item.get("_id") or ""
                         ),
+                        "applicantId": str(item.get("applicantId") or ""),
                         "name": item.get("name") or "Requirement",
                         "required": item.get("required", True),
                         "conditional": item.get("conditional", False),
@@ -974,6 +1193,17 @@ async def get_verification_results(
                         latest_document_bank_analyses.get(
                             str(document.get("_id") or "")
                         ),
+                        ordinary_statuses.get(
+                            str(document.get("requirementId") or document.get("requirement") or "")
+                        )
+                        if requirement_matches_applicant(
+                            assessment_requirements_by_id.get(
+                                str(document.get("requirementId") or document.get("requirement") or ""),
+                                {},
+                            ),
+                            document,
+                        )
+                        else None,
                     )
                     for document in documents
                 ],
@@ -1012,7 +1242,10 @@ async def predict_application(
     pending_ocr = [
         item
         for item in documents
-        if not is_photo_document(
+        if not isinstance(application.get("applicableRequirementIds"), list)
+        or str(item.get("requirementId") or item.get("requirement") or "")
+        in applicable_requirement_ids(application, requirements)
+        if _is_bank_statement_document(
             item,
             requirement_by_id.get(str(item.get("requirementId") or "")),
         )
@@ -1021,11 +1254,18 @@ async def predict_application(
     if pending_ocr:
         return JSONResponse(
             status_code=409,
-            content={"message": "All uploaded documents must finish OCR before prediction."},
+            content={"message": "Bank Statements must finish OCR before prediction."},
         )
     unevaluated = [
         item
         for item in documents
+        if not isinstance(application.get("applicableRequirementIds"), list)
+        or str(item.get("requirementId") or item.get("requirement") or "")
+        in applicable_requirement_ids(application, requirements)
+        if _is_bank_statement_document(
+            item,
+            requirement_by_id.get(str(item.get("requirementId") or "")),
+        )
         if str(item.get("status") or "").upper()
         not in {
             "VERIFIED",
@@ -1040,10 +1280,7 @@ async def predict_application(
         return JSONResponse(
             status_code=409,
             content={
-                "message": (
-                    "Automated verification must finish for every uploaded document "
-                    "before running a prediction."
-                )
+                "message": "Bank Statement review must finish before running a prediction."
             },
         )
     if summary["missingRequiredDocuments"]:
@@ -1054,8 +1291,8 @@ async def predict_application(
 
     if policy_snapshot(application) and (not summary.get("complete") or summary.get("gates")):
         return JSONResponse(status_code=409, content={"prediction":{"status":"INSUFFICIENT_DATA","approvalProbability":None,"message":"Resolve all required evidence gates before prediction."},"gates":summary.get("gates",[])})
-    if summary.get("verificationPercentage",0) < 100:
-        return JSONResponse(status_code=409, content={"prediction":{"status":"INSUFFICIENT_DATA","approvalProbability":None,"message":"Required evidence must be verified before prediction."}})
+    if not summary.get("complete"):
+        return JSONResponse(status_code=409, content={"prediction":{"status":"INSUFFICIENT_DATA","approvalProbability":None,"message":"Upload all required evidence and complete Bank Statement review before prediction."}})
     fingerprint,active_model_version,financial_policy=await _prediction_context(application,customer,requirements,documents,database)
 
     lock_result = await database["visaapplications"].update_one(
@@ -1332,7 +1569,7 @@ async def finalize_verification(
         active_incomplete = [
             item
             for item in documents
-            if not is_photo_document(
+            if _is_bank_statement_document(
                 item,
                 requirement_by_id.get(str(item.get("requirementId") or "")),
             )
@@ -1341,11 +1578,15 @@ async def finalize_verification(
         if active_incomplete:
             return JSONResponse(
                 status_code=409,
-                content={"message": "Every uploaded document must finish OCR before final verification."},
+                content={"message": "Every Bank Statement must finish OCR before final verification."},
             )
         unevaluated = [
             item
             for item in documents
+            if _is_bank_statement_document(
+                item,
+                requirement_by_id.get(str(item.get("requirementId") or "")),
+            )
             if str(item.get("status") or "").upper()
             not in {
                 "VERIFIED",
@@ -1361,8 +1602,7 @@ async def finalize_verification(
                 status_code=409,
                 content={
                     "message": (
-                        "Automated verification must finish for every uploaded "
-                        "document before finalization."
+                        "Bank Statement review must finish before finalization."
                     )
                 },
             )
@@ -1455,22 +1695,11 @@ async def finalize_verification(
             for document_id, analysis in bank_analyses_by_document.items()
         ]
         if final_status == "VERIFIED" and not policy_snapshot(application) and (
-            summary["missingRequiredDocuments"]
-            or summary["verificationPercentage"] < 100
-            or any(
-                str(document.get("status") or "").upper() == "REJECTED"
-                and str(document.get("requirementId") or "")
-                not in {
-                    str(item.get("requirementId") or "")
-                    for item in requirements
-                    if not item.get("required", True)
-                }
-                for document in documents
-            )
+            summary["missingRequiredDocuments"] or not summary["complete"]
         ):
             return JSONResponse(
                 status_code=409,
-                content={"message": "All required documents must be verified before an application can be finalized as verified."},
+                content={"message": "All required documents must be uploaded and Bank Statements reviewed before an application can be finalized as verified."},
             )
 
         now = datetime.now(timezone.utc)

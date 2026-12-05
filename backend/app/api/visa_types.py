@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 from uuid import uuid4
 
 from bson import ObjectId
 from bson.errors import InvalidId
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, Query
 from fastapi.responses import JSONResponse
 from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.errors import DuplicateKeyError, PyMongoError
@@ -41,8 +42,28 @@ VISA_FIELDS = (
     "officialSourceUrl",
     "effectiveDate",
     "additionalNotes",
+    "applicantFieldConfiguration",
     "active",
 )
+
+APPLICANT_INPUT_TYPES = {
+    "text",
+    "email",
+    "tel",
+    "number",
+    "date",
+    "textarea",
+    "select",
+}
+SHARED_APPLICANT_FIELDS = {
+    "fullName",
+    "email",
+    "phone",
+    "nationality",
+    "passportNumber",
+    "dateOfBirth",
+    "address",
+}
 
 
 def _as_object_id(value: str) -> Any:
@@ -58,6 +79,147 @@ def _visa_code(data: dict[str, Any]) -> str:
     return f"VISA-{country}-{category[:8]}-{uuid4().hex[:8].upper()}"
 
 
+def _validate_applicant_field_configuration(configuration: Any) -> str | None:
+    if not isinstance(configuration, list):
+        return "applicantFieldConfiguration must be a list"
+
+    keys: set[str] = set()
+    for index, field in enumerate(configuration):
+        prefix = f"applicantFieldConfiguration[{index}]"
+        if not isinstance(field, dict):
+            return f"{prefix} must be an object"
+        key = str(field.get("key") or "").strip()
+        if not re.fullmatch(r"[a-z][a-z0-9_]{0,49}", key):
+            return f"{prefix}.key must be a lowercase field key"
+        if key in keys or key in SHARED_APPLICANT_FIELDS:
+            return f"{prefix}.key must be unique and cannot replace a shared applicant field"
+        keys.add(key)
+
+        label = str(field.get("label") or "").strip()
+        if not label or len(label) > 100:
+            return f"{prefix}.label must contain 1 to 100 characters"
+        input_type = str(field.get("inputType") or "").strip().lower()
+        if input_type not in APPLICANT_INPUT_TYPES:
+            return f"{prefix}.inputType is not supported"
+        if not isinstance(field.get("required"), bool) or not isinstance(
+            field.get("visible"), bool
+        ):
+            return f"{prefix}.required and visible must be true or false"
+        if field["required"] and not field["visible"]:
+            return f"{prefix} cannot be required while hidden"
+
+        options = field.get("options", [])
+        if input_type == "select":
+            if (
+                not isinstance(options, list)
+                or not options
+                or any(not isinstance(option, str) or not option.strip() for option in options)
+            ):
+                return f"{prefix}.options must contain select choices"
+            if len({option.strip() for option in options}) != len(options):
+                return f"{prefix}.options must be unique"
+        elif options:
+            return f"{prefix}.options are only supported for select fields"
+
+        validation = field.get("validation", {})
+        if not isinstance(validation, dict) or set(validation) - {
+            "minLength",
+            "maxLength",
+            "min",
+            "max",
+        }:
+            return f"{prefix}.validation contains unsupported rules"
+        string_rules = {"minLength", "maxLength"}
+        number_rules = {"min", "max"}
+        if input_type in {"number", "date", "select"} and string_rules.intersection(validation):
+            return f"{prefix} does not support string length rules"
+        if input_type != "number" and number_rules.intersection(validation):
+            return f"{prefix} only supports numeric bounds for number fields"
+        for rule in string_rules.intersection(validation):
+            value = validation[rule]
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int)
+                or value < 0
+                or value > 10000
+            ):
+                return f"{prefix}.validation.{rule} must be an integer from 0 to 10000"
+        if (
+            validation.get("minLength") is not None
+            and validation.get("maxLength") is not None
+            and validation["minLength"] > validation["maxLength"]
+        ):
+            return f"{prefix}.validation.minLength cannot exceed maxLength"
+        numeric_bounds: dict[str, float] = {}
+        for rule in number_rules.intersection(validation):
+            value = validation[rule]
+            if isinstance(value, bool):
+                return f"{prefix}.validation.{rule} must be numeric"
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                return f"{prefix}.validation.{rule} must be numeric"
+            if not math.isfinite(number):
+                return f"{prefix}.validation.{rule} must be finite"
+            numeric_bounds[rule] = number
+        if numeric_bounds.get("min", -math.inf) > numeric_bounds.get("max", math.inf):
+            return f"{prefix}.validation.min cannot exceed max"
+    return None
+
+
+def _validate_applicant_field_values(
+    configuration: list[dict[str, Any]], values: Any
+) -> str | None:
+    if not isinstance(values, dict):
+        return "applicantFieldValues must be an object"
+    visible_fields = {
+        field["key"]: field
+        for field in configuration
+        if field.get("visible", True)
+    }
+    if set(values) - set(visible_fields):
+        return "Applicant values include fields not configured for the selected VISA code"
+
+    for key, field in visible_fields.items():
+        value = values.get(key)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            if field.get("required"):
+                return f"{field['label']} is required"
+            continue
+        if isinstance(value, (dict, list, bool)):
+            return f"{field['label']} has an invalid value"
+        normalized = str(value).strip()
+        validation = field.get("validation") or {}
+        input_type = field.get("inputType")
+        if input_type == "email" and not re.fullmatch(
+            r"[^\s@]+@[^\s@]+\.[^\s@]+", normalized
+        ):
+            return f"{field['label']} must be a valid email address"
+        if input_type == "date":
+            try:
+                date.fromisoformat(normalized)
+            except ValueError:
+                return f"{field['label']} must be a valid date"
+        if input_type == "select" and normalized not in field.get("options", []):
+            return f"{field['label']} must be one of the configured options"
+        if input_type == "number":
+            try:
+                number = float(normalized)
+            except ValueError:
+                return f"{field['label']} must be numeric"
+            if not math.isfinite(number):
+                return f"{field['label']} must be finite"
+            if "min" in validation and number < float(validation["min"]):
+                return f"{field['label']} must be at least {validation['min']}"
+            if "max" in validation and number > float(validation["max"]):
+                return f"{field['label']} must be at most {validation['max']}"
+        if "minLength" in validation and len(normalized) < validation["minLength"]:
+            return f"{field['label']} must contain at least {validation['minLength']} characters"
+        if "maxLength" in validation and len(normalized) > validation["maxLength"]:
+            return f"{field['label']} must contain at most {validation['maxLength']} characters"
+    return None
+
+
 def _validate_visa_payload(payload: dict[str, Any], creating: bool = False) -> str | None:
     if creating and not str(payload.get("name") or "").strip():
         return "Visa type name is required"
@@ -65,6 +227,12 @@ def _validate_visa_payload(payload: dict[str, Any], creating: bool = False) -> s
         return "Country is required"
     if "active" in payload and not isinstance(payload["active"], bool):
         return "Active status must be true or false"
+    if "applicantFieldConfiguration" in payload:
+        field_error = _validate_applicant_field_configuration(
+            payload["applicantFieldConfiguration"]
+        )
+        if field_error:
+            return field_error
     if "visaTypeCode" in payload:
         visa_code = str(payload.get("visaTypeCode") or "").strip()
         if not visa_code or len(visa_code) > 100 or not re.fullmatch(r"[A-Za-z0-9-]+", visa_code):
@@ -89,7 +257,12 @@ def _requirement_formats_error(requirement: dict[str, Any]) -> str | None:
         return "Only PDF, JPG, JPEG, and PNG file formats are supported"
     name = str(requirement.get("name") or "")
     code = str(requirement.get("code") or "")
-    is_photo = "photo" in name.casefold() or "photo" in code.casefold() or "photograph" in name.casefold()
+    is_photo = (
+        str(requirement.get("documentType") or "").upper() == "PHOTO"
+        or "photo" in name.casefold()
+        or "photo" in code.casefold()
+        or "photograph" in name.casefold()
+    )
     if is_photo and "pdf" in formats:
         return "Applicant photos support JPG, JPEG, and PNG only"
     return None
@@ -223,6 +396,7 @@ async def _save_visa_and_requirements(
             await visa_collection.insert_one(visa_type)
             created_visa = True
 
+        visa_type.setdefault("applicantFieldConfiguration", [])
         previous_by_id = {str(item["_id"]): item for item in original_requirements}
         previous_by_name = {
             str(item.get("name", "")).strip().casefold(): item for item in original_requirements
@@ -245,12 +419,45 @@ async def _save_visa_and_requirements(
                     "name": name,
                     "code": str(requirement_payload.get("code") or name.lower().replace(" ", "_")),
                     "description": requirement_payload.get("description"),
+                    **(
+                        {"documentType": requirement_payload["documentType"]}
+                        if "documentType" in requirement_payload
+                        else {}
+                    ),
+                    **(
+                        {"category": requirement_payload["category"]}
+                        if "category" in requirement_payload
+                        else {}
+                    ),
+                    **(
+                        {
+                            "employmentSubcategory": requirement_payload[
+                                "employmentSubcategory"
+                            ]
+                        }
+                        if "employmentSubcategory" in requirement_payload
+                        else {}
+                    ),
+                    **(
+                        {
+                            "documentConfiguration": requirement_payload[
+                                "documentConfiguration"
+                            ]
+                        }
+                        if "documentConfiguration" in requirement_payload
+                        else {}
+                    ),
                     "required": requirement_payload["required"],
                     "conditional": requirement_payload.get("conditional", False),
                     "weight": float(requirement_payload.get("maximumEarnedPoints", requirement_payload.get("weight", 0))),
                     "maximumEarnedPoints": float(requirement_payload.get("maximumEarnedPoints", requirement_payload.get("weight", 0))),
                     "displayOrder": int(requirement_payload.get("displayOrder") or 0),
                     "maxFileSize": int(requirement_payload["maxFileSize"]),
+                    **(
+                        {"maxFiles": int(requirement_payload["maxFiles"])}
+                        if "maxFiles" in requirement_payload
+                        else {}
+                    ),
                     "source": str(requirement_payload.get("source") or ""),
                     "sourceStatus": str(requirement_payload.get("sourceStatus") or "UNVERIFIED"),
                     "effectiveFrom": requirement_payload.get("effectiveFrom"),
@@ -263,9 +470,28 @@ async def _save_visa_and_requirements(
                     "updatedAt": now,
                 }
             )
+            if str(requirement.get("documentType") or "").upper() != "BANK_STATEMENT":
+                requirement.pop("maxFiles", None)
+            if (
+                str(requirement.get("documentType") or "").upper()
+                == "BANK_STATEMENT"
+                and isinstance(requirement.get("documentConfiguration"), dict)
+            ):
+                requirement["documentConfiguration"] = (
+                    requirements_api._normalized_document_configuration(
+                        requirement["documentType"],
+                        requirement["documentConfiguration"],
+                    )
+                )
             if not existing:
                 requirement["createdAt"] = now
-            if "photo" in requirement["code"].casefold() or "photo" in name.casefold() or "photograph" in name.casefold():
+            if (
+                str(requirement_payload.get("documentType") or "").upper()
+                == "PHOTO"
+                or "photo" in requirement["code"].casefold()
+                or "photo" in name.casefold()
+                or "photograph" in name.casefold()
+            ):
                 requirement["photoRules"] = requirement_payload.get("photoRules", {})
             for field in SCORING_FIELDS:
                 if field in requirement_payload:
@@ -344,13 +570,29 @@ async def _save_visa_and_requirements(
             restored = actual.get(name)
             if not restored or any(
                 restored.get(field) != saved.get(field)
-                for field in ("required", "acceptedFormats", "maxFileSize", "status", "displayOrder")
+                for field in (
+                    "required",
+                    "acceptedFormats",
+                    "maxFileSize",
+                    "maxFiles",
+                    "status",
+                    "displayOrder",
+                    "documentType",
+                    "category",
+                    "employmentSubcategory",
+                    "documentConfiguration",
+                )
             ):
                 raise _RequirementSaveFailure(
                     saved["name"],
                     RuntimeError("Persisted values did not match after reload"),
                 )
-        if not reloaded_visa or reloaded_visa.get("visaTypeCode") != visa_type.get("visaTypeCode"):
+        if (
+            not reloaded_visa
+            or reloaded_visa.get("visaTypeCode") != visa_type.get("visaTypeCode")
+            or reloaded_visa.get("applicantFieldConfiguration", [])
+            != visa_type.get("applicantFieldConfiguration", [])
+        ):
             raise RuntimeError("Persisted VISA Type could not be verified")
     except Exception as error:
         logger.exception("Could not save VISA Type requirements consistently")
@@ -484,6 +726,10 @@ async def create_visa_type(
                 "destination": payload.get("destination") or country.get("name", ""),
                 "visaTypeCode": str(payload.get("visaTypeCode") or _visa_code(payload)),
                 "active": payload.get("active", True),
+                "applicantFieldConfiguration": payload.get(
+                    "applicantFieldConfiguration", []
+                ),
+                "requirementsConfigurationVersion": 1,
                 "createdAt": now,
                 "updatedAt": now,
             }
@@ -541,6 +787,15 @@ async def update_visa_type(
             updated["countryCode"] = payload.get("countryCode") or country.get("isoCode", "")
             updated["destination"] = payload.get("destination") or country.get("name", "")
         updated["updatedAt"] = datetime.now(timezone.utc)
+        if (
+            "applicantFieldConfiguration" in payload
+            and payload["applicantFieldConfiguration"]
+            != current.get("applicantFieldConfiguration", [])
+        ):
+            updated["requirementsConfigurationVersion"] = (
+                int(current.get("requirementsConfigurationVersion") or 0) + 1
+            )
+            updated["requirementsConfigurationUpdatedAt"] = updated["updatedAt"]
         result = await collection.replace_one({"_id": current["_id"]}, updated)
         if not result.matched_count:
             return JSONResponse(status_code=404, content={"message": "Visa type not found"})
@@ -573,31 +828,128 @@ async def archive_visa_type(
 async def duplicate_visa_type(
     visa_type_id: str,
     database: AsyncDatabase = Depends(get_mongo_database),
-    _principal: dict[str, str] = Depends(require_roles("ADMIN")),
+    principal: dict[str, str] = Depends(require_roles("ADMIN")),
 ) -> JSONResponse:
+    visa_collection = database["visatypes"]
+    requirement_collection = database["visarequirements"]
+    version_collection = database["requirementversions"]
+    duplicate_id = ObjectId()
+    written_requirement_ids: list[ObjectId] = []
+    written_version_ids: list[ObjectId] = []
+    duplicate_inserted = False
     try:
-        source = await database["visatypes"].find_one(id_query(visa_type_id))
+        source = await visa_collection.find_one(id_query(visa_type_id))
         if not source:
             return JSONResponse(status_code=404, content={"message": "Visa type not found"})
+        source_requirements = await requirement_collection.find(
+            reference_query("visaTypeId", str(source["_id"]))
+        ).to_list(length=None)
+        source_requirements = [
+            item
+            for item in source_requirements
+            if str(item.get("visaTypeId")) == str(source["_id"])
+            and str(item.get("status", "ACTIVE")).upper() != "ARCHIVED"
+        ]
         now = datetime.now(timezone.utc)
         duplicate = {
             key: value
             for key, value in source.items()
-            if key not in {"_id", "__v", "createdAt", "updatedAt", "visaTypeCode"}
+            if key
+            not in {
+                "_id",
+                "__v",
+                "createdAt",
+                "updatedAt",
+                "visaTypeCode",
+                "requirementsConfigurationUpdatedAt",
+            }
         }
         duplicate.update(
             {
-                "_id": ObjectId(),
+                "_id": duplicate_id,
                 "name": f"{source.get('name', 'Visa type')} (Copy)",
                 "visaTypeCode": _visa_code(source),
                 "active": False,
+                "requirementsConfigurationVersion": 1,
+                "requirementsConfigurationUpdatedAt": now,
                 "createdAt": now,
                 "updatedAt": now,
             }
         )
-        await database["visatypes"].insert_one(duplicate)
-    except PyMongoError as error:
-        logger.exception("Could not duplicate visa type: %s", error.__class__.__name__)
+        existing_code = await visa_collection.find_one(
+            {"visaTypeCode": duplicate["visaTypeCode"]}
+        )
+        if existing_code:
+            return JSONResponse(
+                status_code=409,
+                content={"message": "Generated VISA code already exists"},
+            )
+        await visa_collection.insert_one(duplicate)
+        duplicate_inserted = True
+        for source_requirement in source_requirements:
+            requirement_id = ObjectId()
+            cloned_requirement = {
+                key: value
+                for key, value in source_requirement.items()
+                if key not in {"_id", "__v", "createdAt", "updatedAt"}
+            }
+            cloned_requirement.update(
+                {
+                    "_id": requirement_id,
+                    "visaTypeId": duplicate_id,
+                    "countryId": duplicate["countryId"],
+                    "configurationVersion": 1,
+                    "createdAt": now,
+                    "updatedAt": now,
+                }
+            )
+            if (
+                str(cloned_requirement.get("documentType") or "").upper()
+                == "BANK_STATEMENT"
+                and isinstance(cloned_requirement.get("documentConfiguration"), dict)
+            ):
+                cloned_requirement["documentConfiguration"] = (
+                    requirements_api._normalized_document_configuration(
+                        cloned_requirement["documentType"],
+                        cloned_requirement["documentConfiguration"],
+                    )
+                )
+            await requirement_collection.insert_one(cloned_requirement)
+            written_requirement_ids.append(requirement_id)
+
+            version_id = ObjectId()
+            await version_collection.insert_one(
+                {
+                    "_id": version_id,
+                    "requirementId": requirement_id,
+                    "visaTypeId": duplicate_id,
+                    "action": "CREATE",
+                    "adminId": principal["id"],
+                    "configurationVersion": 1,
+                    "previous": None,
+                    "current": requirements_api._public_requirement(
+                        cloned_requirement
+                    ),
+                    "createdAt": now,
+                    "updatedAt": now,
+                }
+            )
+            written_version_ids.append(version_id)
+    except Exception as error:
+        logger.exception("Could not duplicate visa type")
+        try:
+            for version_id in written_version_ids:
+                await version_collection.delete_one({"_id": version_id})
+            for requirement_id in written_requirement_ids:
+                await requirement_collection.delete_one({"_id": requirement_id})
+            if duplicate_inserted:
+                await visa_collection.delete_one({"_id": duplicate_id})
+        except Exception as rollback_error:
+            logger.exception("VISA Type duplicate rollback failed")
+            raise APIError(
+                500,
+                f"VISA Type duplication failed and rollback was unsuccessful: {rollback_error}",
+            ) from error
         raise APIError(503, "Visa type could not be duplicated") from error
     return JSONResponse(status_code=201, content={"visaType": public_document(duplicate)})
 
@@ -637,6 +989,24 @@ async def delete_visa_type(
 async def _enrich_application(
     database: AsyncDatabase, application: dict[str, Any]
 ) -> dict[str, Any]:
+    application_id = str(application.get("_id") or "")
+    if application_id:
+        documents = await database["documents"].find(
+            {"applicationId": application_id}
+        ).to_list(length=None)
+        if any(
+            isinstance(document.get("verificationSynchronization"), dict)
+            and document["verificationSynchronization"].get("status") == "PENDING"
+            for document in documents
+        ):
+            from .documents import _refresh_cross_document_consistency
+
+            await _refresh_cross_document_consistency(
+                database, application_id, raise_application_score_errors=True
+            )
+            application = await database["visaapplications"].find_one(
+                {"_id": application["_id"]}
+            ) or application
     result = public_document(application)
     customer_id = application.get("customer") or application.get("customerId")
     visa_type_id = application.get("visaTypeId") or application.get("visaType")
@@ -727,6 +1097,11 @@ async def create_application(
         return JSONResponse(status_code=400, content={"message": "Customer and visa type are required"})
     if payload.get("travelStartDate") and payload.get("returnDate") and str(payload["returnDate"]) <= str(payload["travelStartDate"]):
         return JSONResponse(status_code=400, content={"message": "Return date must be after travel start date"})
+    travel_purpose = payload.get("travelPurpose")
+    if travel_purpose is not None and (
+        not isinstance(travel_purpose, str) or len(travel_purpose) > 500
+    ):
+        return JSONResponse(status_code=400, content={"message": "Travel purpose must be at most 500 characters"})
     try:
         customer = await database["customers"].find_one(id_query(customer_id))
         visa_type = await database["visatypes"].find_one(id_query(visa_type_id))
@@ -734,6 +1109,33 @@ async def create_application(
             return JSONResponse(status_code=404, content={"message": "Customer not found"})
         if not visa_type or not visa_type.get("active", True):
             return JSONResponse(status_code=404, content={"message": "Active visa type not found"})
+        configuration_version = int(
+            visa_type.get("requirementsConfigurationVersion", 0) or 0
+        )
+        requested_version = payload.get("requirementsConfigurationVersion")
+        if requested_version is not None and requested_version != configuration_version:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "message": "VISA requirements changed. Refresh the selected code and try again.",
+                    "requirementsChanged": True,
+                },
+            )
+        applicant_fields = visa_type.get("applicantFieldConfiguration", [])
+        configuration_error = _validate_applicant_field_configuration(
+            applicant_fields
+        )
+        if configuration_error:
+            return JSONResponse(
+                status_code=409,
+                content={"message": configuration_error},
+            )
+        applicant_field_values = payload.get("applicantFieldValues", {})
+        field_error = _validate_applicant_field_values(
+            applicant_fields, applicant_field_values
+        )
+        if field_error:
+            return JSONResponse(status_code=400, content={"message": field_error})
         # Snapshot the current active requirements so later edits do not
         # silently change this application's scoring configuration.
         requirements = await database["visarequirements"].find(
@@ -744,6 +1146,33 @@ async def create_application(
         ).to_list(length=None)
         if not requirements:
             return JSONResponse(status_code=409, content={"message": "Visa type has no active requirements"})
+        requirement_snapshots = [
+            requirement_snapshot(item) for item in requirements
+        ]
+        applicable_requirement_ids = payload.get("applicableRequirementIds")
+        if applicable_requirement_ids is None:
+            applicable_requirement_ids = [
+                str(item.get("requirementId") or item.get("_id") or "")
+                for item in requirement_snapshots
+            ]
+        if not isinstance(applicable_requirement_ids, list):
+            return JSONResponse(
+                status_code=400,
+                content={"message": "applicableRequirementIds must be a list"},
+            )
+        known_requirement_ids = {
+            str(item.get("requirementId") or item.get("_id") or "")
+            for item in requirement_snapshots
+        }
+        applicable_requirement_ids = [
+            str(requirement_id)
+            for requirement_id in applicable_requirement_ids
+        ]
+        if set(applicable_requirement_ids) - known_requirement_ids:
+            return JSONResponse(
+                status_code=400,
+                content={"message": "Applicable requirement IDs must belong to this VISA type"},
+            )
         now = datetime.now(timezone.utc)
         application_id = str(uuid4())
         application = {
@@ -755,7 +1184,12 @@ async def create_application(
             "visaTypeCode": visa_type.get("visaTypeCode"),
             "destination": visa_type.get("destination"),
             "visaCategory": visa_type.get("category"),
-            "requirementSnapshot": [requirement_snapshot(item) for item in requirements],
+            "requirementSnapshot": requirement_snapshots,
+            "applicableRequirementIds": applicable_requirement_ids,
+            "applicantFieldSnapshot": [
+                dict(field) for field in applicant_fields
+            ],
+            "applicantFieldValues": dict(applicant_field_values),
             "requirementsConfigurationVersion": visa_type.get(
                 "requirementsConfigurationVersion", 0
             ),
@@ -767,6 +1201,8 @@ async def create_application(
             "createdAt": now,
             "updatedAt": now,
         }
+        if travel_purpose is not None:
+            application["travelPurpose"] = travel_purpose.strip()
         if isinstance(payload.get("applicantContext"), dict):
             application["applicantContext"] = payload["applicantContext"]
         await database["visaapplications"].insert_one(application)
@@ -800,10 +1236,18 @@ async def get_application(
 async def update_application(
     application_id: str,
     payload: dict[str, Any],
+    background_tasks: BackgroundTasks,
     database: AsyncDatabase = Depends(get_mongo_database),
     _principal: dict[str, str] = Depends(require_roles("ADMIN", "STAFF")),
 ) -> JSONResponse:
-    allowed = {"travelStartDate", "returnDate", "status"}
+    allowed = {
+        "applicableRequirementIds",
+        "applicantFieldValues",
+        "returnDate",
+        "status",
+        "travelPurpose",
+        "travelStartDate",
+    }
     try:
         collection = database["visaapplications"]
         current = await collection.find_one(id_query(application_id))
@@ -812,10 +1256,100 @@ async def update_application(
         updated = dict(current)
         for field in allowed.intersection(payload):
             updated[field] = payload[field]
+        if "travelPurpose" in payload:
+            travel_purpose = payload["travelPurpose"]
+            if not isinstance(travel_purpose, str) or len(travel_purpose) > 500:
+                return JSONResponse(
+                    status_code=400,
+                    content={"message": "Travel purpose must be at most 500 characters"},
+                )
+            updated["travelPurpose"] = travel_purpose.strip()
+        if "applicantFieldValues" in payload:
+            applicant_field_values = payload["applicantFieldValues"]
+            field_error = _validate_applicant_field_values(
+                updated.get("applicantFieldSnapshot", []),
+                applicant_field_values,
+            )
+            if field_error:
+                return JSONResponse(status_code=400, content={"message": field_error})
+            updated["applicantFieldValues"] = dict(applicant_field_values)
+        if "applicableRequirementIds" in payload:
+            applicable_requirement_ids = payload["applicableRequirementIds"]
+            if not isinstance(applicable_requirement_ids, list):
+                return JSONResponse(
+                    status_code=400,
+                    content={"message": "applicableRequirementIds must be a list"},
+                )
+            known_requirement_ids = {
+                str(item.get("requirementId") or item.get("_id") or "")
+                for item in updated.get("requirementSnapshot", [])
+            }
+            applicable_requirement_ids = [
+                str(requirement_id)
+                for requirement_id in applicable_requirement_ids
+            ]
+            if set(applicable_requirement_ids) - known_requirement_ids:
+                return JSONResponse(
+                    status_code=400,
+                    content={"message": "Applicable requirement IDs must belong to this application"},
+                )
+            updated["applicableRequirementIds"] = applicable_requirement_ids
         if updated.get("travelStartDate") and updated.get("returnDate") and str(updated["returnDate"]) <= str(updated["travelStartDate"]):
             return JSONResponse(status_code=400, content={"message": "Return date must be after travel start date"})
+        queue_verification = (
+            str(payload.get("status") or "").upper() == "SUBMITTED"
+            and str(current.get("status") or "").upper() != "SUBMITTED"
+            and str(current.get("verificationJobStatus") or "").upper()
+            not in {"COMPLETED", "FAILED"}
+        )
+        if queue_verification:
+            documents = await database["documents"].find(
+                {"applicationId": application_id}
+            ).to_list(length=None)
+            active_documents = [
+                document
+                for document in documents
+                if str(document.get("status") or "").upper()
+                not in {"DELETED", "REPLACED"}
+            ]
+            updated.update(
+                {
+                    "verificationStatus": "OCR_PROCESSING",
+                    "verificationJobStatus": "QUEUED",
+                    "verificationProgress": {
+                        "stage": "OCR_PROCESSING",
+                        "completedDocuments": 0,
+                        "totalDocuments": len(active_documents),
+                        "percent": 0,
+                    },
+                    "verificationError": None,
+                }
+            )
         updated["updatedAt"] = datetime.now(timezone.utc)
-        await collection.replace_one({"_id": current["_id"]}, updated)
+        result = await collection.replace_one(
+            {
+                "_id": current["_id"],
+                "status": current.get("status"),
+                "verificationJobStatus": current.get("verificationJobStatus"),
+            },
+            updated,
+        )
+        if not result.matched_count:
+            latest = await collection.find_one({"_id": current["_id"]})
+            if not latest:
+                return JSONResponse(
+                    status_code=404, content={"message": "Application not found"}
+                )
+            updated = latest
+        elif queue_verification:
+            from .verification import process_submitted_application_verification
+
+            background_tasks.add_task(
+                process_submitted_application_verification,
+                application_id,
+                database,
+                dict(_principal),
+            )
     except PyMongoError as error:
         logger.exception("Could not update application: %s", error.__class__.__name__)
         raise APIError(503, "Application changes could not be saved") from error
@@ -831,13 +1365,24 @@ async def delete_application(
 ) -> JSONResponse:
     try:
         collection = database["visaapplications"]
-        current = await collection.find_one(id_query(application_id))
-        if not current:
-            return JSONResponse(status_code=404, content={"message": "Application not found"})
-        current.update(
-            {"status": "CANCELLED", "deletedAt": datetime.now(timezone.utc), "updatedAt": datetime.now(timezone.utc)}
+        query = id_query(application_id)
+        query["$or"] = [
+            {"deletedAt": {"$exists": False}},
+            {"deletedAt": None},
+        ]
+        now = datetime.now(timezone.utc)
+        result = await collection.update_one(
+            query,
+            {
+                "$set": {
+                    "status": "CANCELLED",
+                    "deletedAt": now,
+                    "updatedAt": now,
+                }
+            },
         )
-        await collection.replace_one({"_id": current["_id"]}, current)
+        if not result.matched_count:
+            return JSONResponse(status_code=404, content={"message": "Application not found"})
     except PyMongoError as error:
         logger.exception("Could not cancel application: %s", error.__class__.__name__)
         raise APIError(503, "Application could not be cancelled") from error
