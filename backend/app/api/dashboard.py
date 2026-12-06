@@ -10,6 +10,11 @@ from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.errors import PyMongoError
 
 from ..core.errors import APIError
+from ..services.application_verification_status import (
+    application_verification_status,
+    latest_verifications_by_application,
+)
+from ..services.assessment_context import application_requirements
 from ..services.document_metrics import requirement_awarded_points
 from .dependencies import get_mongo_database
 from .mongo_helpers import id_query, public_document
@@ -112,6 +117,31 @@ async def dashboard(
                 )
             ]
         visa_types = await database["visatypes"].find({}).to_list(length=None)
+        configured_requirements = await database["visarequirements"].find(
+            {"status": "ACTIVE"}
+        ).to_list(length=None)
+        verifications = await database["verifications"].find({}).to_list(length=None)
+        latest_verifications = latest_verifications_by_application(verifications)
+        requirements_by_visa_type: dict[str, list[dict[str, Any]]] = {}
+        for requirement in configured_requirements:
+            requirement_visa_type_id = str(requirement.get("visaTypeId") or "")
+            if requirement_visa_type_id:
+                requirements_by_visa_type.setdefault(
+                    requirement_visa_type_id, []
+                ).append(requirement)
+
+        def requirements_for(
+            application: dict[str, Any],
+        ) -> list[dict[str, Any]]:
+            visa_type_id = application.get("visaTypeId") or application.get(
+                "visaType"
+            )
+            if isinstance(visa_type_id, dict):
+                visa_type_id = visa_type_id.get("_id") or visa_type_id.get("id")
+            return application_requirements(
+                application,
+                requirements_by_visa_type.get(str(visa_type_id or ""), []),
+            )
 
         recent_applications: list[dict[str, Any]] = []
         for application in sorted(
@@ -167,22 +197,21 @@ async def dashboard(
                 else embedded_visa_type.get("visaTypeCode")
                 or application.get("visaTypeCode", "")
             ) or application.get("visaTypeCode", "")
-            requirement_snapshot = application.get("requirementSnapshot") or []
-            if not requirement_snapshot:
-                requirement_snapshot = await database["visarequirements"].find(
-                    {
-                        "visaTypeId": application.get("visaTypeId"),
-                        "status": "ACTIVE",
-                    }
-                ).to_list(length=None)
-                requirement_snapshot = [
-                    {
-                        **item,
-                        "requirementId": str(item.get("_id") or ""),
-                    }
-                    for item in requirement_snapshot
-                ]
+            requirement_snapshot = requirements_for(application)
             application_id = str(application.get("_id") or "")
+            application_documents = [
+                document
+                for document in documents
+                if str(document.get("applicationId") or "") == application_id
+            ]
+            verification_status = application_verification_status(
+                application,
+                application_documents,
+                latest_verifications.get(application_id),
+                requirement_snapshot,
+            )
+            enriched["verificationStatus"] = verification_status
+            enriched["reportStatus"] = verification_status.lower()
             enriched["documentVerification"] = []
             for document in documents:
                 if str(document.get("applicationId") or "") != application_id:
@@ -222,7 +251,22 @@ async def dashboard(
         logger.exception("Could not build dashboard: %s", error.__class__.__name__)
         raise APIError(503, "Dashboard data is unavailable") from error
 
-    statuses = [str(item.get("status") or "").upper() for item in applications]
+    statuses = []
+    for application in applications:
+        application_id = str(application.get("_id") or "")
+        application_documents = [
+            document
+            for document in documents
+            if str(document.get("applicationId") or "") == application_id
+        ]
+        statuses.append(
+            application_verification_status(
+                application,
+                application_documents,
+                latest_verifications.get(application_id),
+                requirements_for(application),
+            )
+        )
     scores = [
         float(item["completenessScore"])
         for item in applications
@@ -274,22 +318,25 @@ async def dashboard(
     trend_by_day = {
         first_day + timedelta(days=offset): {
             "approved": 0,
+            "verified": 0,
             "pending": 0,
             "rejected": 0,
         }
         for offset in range(30)
     }
-    approved_statuses = {"VERIFIED", "APPROVED", "FINAL_PASS"}
-    rejected_statuses = {"REJECTED", "FINAL_FAIL"}
-    finalized_statuses = approved_statuses | rejected_statuses
-    for application in applications:
+    approved_statuses = {"APPROVED"}
+    verified_statuses = {"VERIFIED"}
+    rejected_statuses = {"REJECTED"}
+    finalized_statuses = approved_statuses | verified_statuses | rejected_statuses
+    for application, status in zip(applications, statuses):
         application_date = _as_utc_date(application.get("createdAt"))
         if application_date not in trend_by_day:
             continue
-        status = str(application.get("status") or "").upper()
         bucket = (
             "approved"
             if status in approved_statuses
+            else "verified"
+            if status in verified_statuses
             else "rejected"
             if status in rejected_statuses
             else "pending"
@@ -305,6 +352,9 @@ async def dashboard(
                 "approvedApplications": sum(
                     status in approved_statuses for status in statuses
                 ),
+                "verifiedApplications": sum(
+                    status in verified_statuses for status in statuses
+                ),
                 "rejectedApplications": sum(
                     status in rejected_statuses for status in statuses
                 ),
@@ -312,7 +362,7 @@ async def dashboard(
                     status not in finalized_statuses for status in statuses
                 ),
                 "pendingVerification": sum(
-                    status in {"UNDER_VERIFICATION", "FINAL_REVIEW"}
+                    status in {"PENDING", "NEEDS_REVIEW"}
                     for status in statuses
                 ),
                 "pendingDocuments": pending_documents,

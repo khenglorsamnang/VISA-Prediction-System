@@ -64,9 +64,6 @@ const transactionReceiptDetails = (transaction) => {
       dateMatch?.[1]?.trim() || transaction.date || "Unavailable",
   };
 };
-const shouldDisplaySourceReviewStatus = (status, hasFlags) =>
-  status !== "NOT_IN_REVIEW_QUEUE" && (hasFlags || status !== "PENDING_REVIEW");
-
 function panelDataFromResponse(response) {
   return {
     ...response.analysis,
@@ -108,7 +105,6 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
     {},
   );
   const [verificationBusy, setVerificationBusy] = useState(false);
-  const [savedSourceReviewResults, setSavedSourceReviewResults] = useState({});
   const [expandedReviewRows, setExpandedReviewRows] = useState({});
   const [highlightedReviewTransaction, setHighlightedReviewTransaction] =
     useState(null);
@@ -117,7 +113,6 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
   const sourceReviewTableRef = useRef(null);
   const sourceReviewQueueRef = useRef(null);
   const sourceReviewResultSaving = useRef(new Set());
-  const sourceReviewSavedTimers = useRef(new Map());
   const base = `/bank-statements/documents/${documentId}/aba`;
   function applyResponse(response) {
     setData(panelDataFromResponse(response));
@@ -146,11 +141,8 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
     setSourceReviewPage(0);
     setSourceReviewFilter("all");
     setPendingSourceReviewResults({});
-    setSavedSourceReviewResults({});
     setVerificationBusy(false);
     sourceReviewResultSaving.current.clear();
-    sourceReviewSavedTimers.current.forEach(clearTimeout);
-    sourceReviewSavedTimers.current.clear();
     setExpandedReviewRows({});
     setHighlightedReviewTransaction(null);
   }, [documentId]);
@@ -235,10 +227,6 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
   const reviewProgress = sourceReviewProgressFromResponse(
     data?.sourceReviewProgress,
   );
-  const scoreFinalized =
-    data?.reviewStatus === "VERIFIED" ||
-    (data?.transactionSourceReviewRevision || 0) <=
-      (data?.bankStatementScoreRevision || 0);
   const verificationBlockers = data?.verificationBlockers || [];
   const otherVerificationBlockers = [
     ...new Set(
@@ -447,23 +435,6 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
         delete next[index];
         return next;
       });
-      setSavedSourceReviewResults((current) => ({
-        ...current,
-        [index]: result,
-      }));
-      clearTimeout(sourceReviewSavedTimers.current.get(index));
-      sourceReviewSavedTimers.current.set(
-        index,
-        setTimeout(() => {
-          setSavedSourceReviewResults((current) => {
-            if (current[index] !== result) return current;
-            const next = { ...current };
-            delete next[index];
-            return next;
-          });
-          sourceReviewSavedTimers.current.delete(index);
-        }, 2000),
-      );
     } catch (requestError) {
       setPendingSourceReviewResults((current) => {
         const next = { ...current };
@@ -897,13 +868,6 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                         (transaction.requiresStaffReview
                           ? "PENDING_REVIEW"
                           : "NOT_IN_REVIEW_QUEUE");
-                      const appliedDeductionTotal = Math.max(
-                        0,
-                        Number(transaction.sourceDeduction?.points) || 0,
-                      );
-                      const reviewStatusClass = reviewStatus
-                        .toLowerCase()
-                        .replaceAll("_", "-");
                       return (
                         <tr
                           key={index}
@@ -1002,33 +966,6 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                                         ? ` · Page ${transaction.page}`
                                         : ""}
                                     </small>
-                                    <small
-                                      className={`integration-source-review-deduction ${
-                                        appliedDeductionTotal > 0
-                                          ? "is-applied"
-                                          : "is-none"
-                                      }`}
-                                    >
-                                      {reviewStatus === "UNVERIFIED" &&
-                                      !scoreFinalized
-                                        ? "UNVERIFIED — pending final verification"
-                                        : appliedDeductionTotal > 0
-                                        ? `−${appliedDeductionTotal.toFixed(2)} points applied`
-                                        : "0.00 deduction points"}
-                                    </small>
-                                    {transaction.sourceReviewSaving && (
-                                      <span
-                                        role="status"
-                                        className="integration-tag integration-status-pending-review"
-                                      >
-                                        Saving…
-                                      </span>
-                                    )}
-                                    {!transaction.sourceReviewSaving &&
-                                      savedSourceReviewResults[index] ===
-                                        reviewStatus && (
-                                        <span role="status">Saved</span>
-                                      )}
                                   </div>
                                   <div
                                     className="integration-source-result-control"
@@ -1106,16 +1043,7 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                                     ? ` · Page ${transaction.page}`
                                     : ""}
                                 </small>
-                                {shouldDisplaySourceReviewStatus(
-                                  reviewStatus,
-                                  transactionFlags.length > 0,
-                                ) && (
-                                  <span
-                                    className={`integration-tag integration-status-${reviewStatusClass}`}
-                                  >
-                                    {reviewStatus}
-                                  </span>
-                                )}
+
                               </>
                             )}
                           </td>
@@ -1150,10 +1078,6 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                     const hasMoneyOutFlag = transactionFlags.some(
                       (flag) => flag.type === "MONEY_OUT_THRESHOLD",
                     );
-                    const sourceDeduction = transaction.sourceDeduction || {
-                      points: 0,
-                      status: "NO_DEDUCTION",
-                    };
                     const reference =
                       transaction.reference ?? transaction.referenceNumber;
                     const reviewStatus =
@@ -1161,13 +1085,6 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                       (transaction.requiresStaffReview
                         ? "PENDING_REVIEW"
                         : "NOT_IN_REVIEW_QUEUE");
-                    const appliedDeductionTotal = Math.max(
-                      0,
-                      Number(sourceDeduction.points) || 0,
-                    );
-                    const reviewStatusClass = reviewStatus
-                      .toLowerCase()
-                      .replaceAll("_", "-");
                     const hasLowBalanceFlag = transactionFlags.some(
                       (flag) =>
                         flag.type === "TRANSACTION_BALANCE_BELOW_MINIMUM",
@@ -1283,41 +1200,6 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                               )}
                             </span>
                             <span className="integration-review-status-cell">
-                              {transaction.sourceReviewSaving ? (
-                                <span
-                                  role="status"
-                                  className="integration-tag integration-status-pending-review"
-                                >
-                                  Saving…
-                                </span>
-                              ) : (
-                                shouldDisplaySourceReviewStatus(
-                                  reviewStatus,
-                                  transactionFlags.length > 0,
-                                ) && (
-                                  <span
-                                    className={`integration-tag integration-status-${reviewStatusClass}`}
-                                  >
-                                    {reviewStatus}
-                                  </span>
-                                )
-                              )}
-                              {!transaction.sourceReviewSaving &&
-                                savedSourceReviewResults[index] ===
-                                  reviewStatus && (
-                                  <span role="status">Saved</span>
-                                )}
-                              {transaction.requiresStaffReview &&
-                                transactionFlags.length > 0 && (
-                                  <small>
-                                    {reviewStatus === "UNVERIFIED" &&
-                                    !scoreFinalized
-                                      ? "UNVERIFIED — pending final verification"
-                                      : appliedDeductionTotal > 0
-                                      ? `−${appliedDeductionTotal.toFixed(2)} points applied`
-                                      : "0.00 deduction points"}
-                                  </small>
-                                )}
                               {!transaction.requiresStaffReview && (
                                 <small>Not queued for staff review</small>
                               )}
@@ -1735,14 +1617,6 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
           </div>
         </div>
       </details> */}
-      {data.audit?.length > 0 && (
-        <details className="mt-5">
-          <summary>Bank correction and review audit</summary>
-          <pre className="overflow-auto max-h-72 text-xs">
-            {JSON.stringify(data.audit, null, 2)}
-          </pre>
-        </details>
-      )}
     </section>
   );
 }

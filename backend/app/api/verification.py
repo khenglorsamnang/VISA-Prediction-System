@@ -14,6 +14,9 @@ from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.errors import PyMongoError
 
 from ..core.errors import APIError
+from ..services.application_verification_status import (
+    application_verification_status,
+)
 from ..services.automated_document_verification import (
     evaluate_document_configuration,
 )
@@ -136,6 +139,7 @@ def _submission_verification_fields(
         return {}
     normalized_status = str(status or "").upper()
     if normalized_status not in {
+        "PENDING",
         "VERIFIED",
         "READY_FOR_STAFF_REVIEW",
         "NEEDS_REVIEW",
@@ -333,8 +337,13 @@ async def process_submitted_application_verification(
             return
 
         verification = result.get("verification") or {}
-        status = str(verification.get("status") or "").upper()
+        status = str(
+            verification.get("applicationVerificationStatus")
+            or verification.get("status")
+            or ""
+        ).upper()
         if status not in {
+            "PENDING",
             "VERIFIED",
             "READY_FOR_STAFF_REVIEW",
             "NEEDS_REVIEW",
@@ -676,6 +685,13 @@ async def _run_profile_verification(application, applicant, requirements, docume
     verification={"_id":str(uuid4()),"applicationId":str(application["_id"]),"verificationMethod":"EVIDENCE_PROFILE",
                   **summary,"status":status,"scoringVersion":"evidence-v3","policyVersionId":application.get("policyVersionId"),
                   "results":checks,"createdAt":now,"updatedAt":now,"bankStatementAnalysisStatus":"SEE_ABA_REVIEW"}
+    application_status = application_verification_status(
+        application,
+        documents,
+        verification,
+        requirements,
+    )
+    verification["applicationVerificationStatus"] = application_status
     fingerprint=prediction_fingerprint(application,applicant,requirements,documents)
     verification["assessmentContextFingerprint"] = fingerprint
     # Compare-and-set the evidence revision after the calculation so another
@@ -693,7 +709,7 @@ async def _run_profile_verification(application, applicant, requirements, docume
             "predictionStatus":"STALE" if changed and application.get("predictionStatus")=="COMPLETED" else application.get("predictionStatus","UNAVAILABLE"),
             "updatedAt":now}
     update.update(
-        _submission_verification_fields(application, status, len(documents))
+        _submission_verification_fields(application, application_status, len(documents))
     )
     if changed and application.get("predictionStatus")=="COMPLETED":update.update(approvalProbability=None,rejectionProbability=None,approvalProbabilityNormalized=None,rejectionProbabilityNormalized=None,predictionMessage="Evidence verification changed. Recalculate prediction.")
     try:
@@ -1256,6 +1272,12 @@ async def run_verification(
     else:
         overall_status = "READY_FOR_STAFF_REVIEW"
     now = datetime.now(timezone.utc)
+    application_status = application_verification_status(
+        application,
+        documents,
+        {"results": checks},
+        snapshots,
+    )
     verification = {
         "_id": str(uuid4()),
         "applicationId": str(application["_id"]),
@@ -1289,6 +1311,7 @@ async def run_verification(
         ),
         **document_summary,
         "status": overall_status,
+        "applicationVerificationStatus": application_status,
         "maximumPoints": scoring["maximumPoints"],
         "earnedPoints": scoring["earnedPoints"],
         "requirementScores": scoring["requirementScores"],
@@ -1351,7 +1374,7 @@ async def run_verification(
                         "bankStatementAnalysisStatus"
                     ],
                     **_submission_verification_fields(
-                        application, overall_status, len(documents)
+                        application, application_status, len(documents)
                     ),
                     "updatedAt": now,
                 }

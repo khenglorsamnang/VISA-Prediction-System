@@ -416,10 +416,16 @@ export default function RequirementChecklist({
             {currentFiles.length > 0 && (
               <div className="grid gap-3 md:grid-cols-2">
                 {currentFiles.map((document) => {
-                  const storedStatus = isBankStatement
+                  const rawStoredStatus = isBankStatement
                     ? String(document.status || "PROCESSING").toUpperCase()
                     : "UPLOADED";
-                  const verificationStatus = String(
+                  const storedStatus =
+                    ["NEEDS_REVIEW", "INSUFFICIENT_DATA", "MANUAL_REVIEW"].includes(
+                      rawStoredStatus,
+                    )
+                      ? "PENDING_REVIEW"
+                      : rawStoredStatus;
+                  const rawVerificationStatus = String(
                     document.automatedVerificationStatus ||
                       document.automatedVerification?.status ||
                       document.verificationStatus ||
@@ -429,6 +435,12 @@ export default function RequirementChecklist({
                         ? storedStatus
                         : "PENDING"),
                   ).toUpperCase();
+                  const verificationStatus =
+                    ["NEEDS_REVIEW", "INSUFFICIENT_DATA", "MANUAL_REVIEW"].includes(
+                      rawVerificationStatus,
+                    )
+                      ? "PENDING"
+                      : rawVerificationStatus;
                   const documentOcrStatus = String(
                     document.ocrStatus || "OCR_PENDING",
                   ).toUpperCase();

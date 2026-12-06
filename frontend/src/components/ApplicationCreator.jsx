@@ -274,26 +274,7 @@ function VerificationResultPanel({
           <h4 className="font-semibold text-slate-900">
             {t("verificationOutcome")}
           </h4>
-          <p className="mt-1 text-sm text-slate-600">
-            {t("noApprovalPrediction")}
-          </p>
-          <p className="mt-1 text-xs text-slate-600">
-            {t("uploadStatusExplanation")}
-          </p>
         </div>
-        {verificationResult && (
-          <span
-            className={`rounded-full px-3 py-1 text-sm font-semibold ${
-              verificationResult.status === "VERIFIED"
-                ? "bg-emerald-100 text-emerald-800"
-                : verificationResult.status === "REJECTED"
-                  ? "bg-red-100 text-red-800"
-                  : "bg-amber-100 text-amber-800"
-            }`}
-          >
-            {verificationResult.status}
-          </span>
-        )}
       </div>
       {verifying ? (
         <p role="status" className="text-sm font-medium text-blue-700">
@@ -3200,12 +3181,6 @@ export default function ApplicationCreator({
                         {t("requiredDocumentsReady")}
                       </span>
                     </div>
-                    <p className="text-sm text-slate-700">
-                      {t("visaDecisionStatus")}:{" "}
-                      {application?.status === "SUBMITTED"
-                        ? t("pending")
-                        : t("notDecided")}
-                    </p>
                     {!reviewSummary.canSubmit && (
                       <div role="alert" className="space-y-2 text-sm text-red-800">
                         <p className="font-semibold">
@@ -3225,30 +3200,6 @@ export default function ApplicationCreator({
                         </button>
                       </div>
                     )}
-                    <div>
-                      <p className="text-sm font-semibold text-slate-800">
-                        {t("manualReviewRequired")}
-                      </p>
-                      {reviewSummary.manualReviewItems.length ? (
-                        <ul className="mt-1 list-inside list-disc text-sm text-amber-800">
-                          {reviewSummary.manualReviewItems.map((item) => (
-                            <li key={item.key}>
-                              {item.documentName} ·{" "}
-                              {item.document.ocrStatus ||
-                                item.document.automatedVerificationStatus ||
-                                item.document.verificationStatus}
-                            </li>
-                          ))}
-                        </ul>
-                      ) : (
-                        <p className="mt-1 text-sm text-slate-600">
-                          {t("noManualReviewItems")}
-                        </p>
-                      )}
-                    </div>
-                    <p className="text-xs text-slate-600">
-                      {t("documentSubmissionNote")}
-                    </p>
                   </section>
                 </div>
               </div>

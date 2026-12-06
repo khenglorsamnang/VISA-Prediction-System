@@ -1674,12 +1674,8 @@ def test_application_list_shows_metrics_only_after_verification(
     assert updated_application["documentReadiness"] == 62.5
     assert updated_application["verificationPercentage"] == 0
     if application_status == "SUBMITTED":
-        result_status = verification.json()["verification"]["status"]
-        assert updated_application["verificationStatus"] == (
-            result_status
-            if result_status in {"VERIFIED", "NEEDS_REVIEW", "REJECTED"}
-            else "NEEDS_REVIEW"
-        )
+        assert verification.json()["verification"]["applicationVerificationStatus"] == "PENDING"
+        assert updated_application["verificationStatus"] == "PENDING"
         assert updated_application["verificationJobStatus"] == "COMPLETED"
     else:
         assert "verificationStatus" not in updated_application
@@ -1692,6 +1688,80 @@ def test_application_list_shows_metrics_only_after_verification(
     trend = dashboard.json()["analytics"]["applicationTrend"]
     assert len(trend) == 30
     assert sum(day["total"] for day in trend) == 1
+
+
+def test_missing_required_document_deducts_points_without_blocking_verified_status(
+    entity_client: tuple[TestClient, FakeDatabase],
+) -> None:
+    client, database = entity_client
+    application_id = "verified-with-missing-required"
+    database["visaapplications"].documents.append(
+        {
+            "_id": application_id,
+            "customer": "test-user",
+            "status": "SUBMITTED",
+            "requirementSnapshot": [
+                {
+                    "requirementId": "passport",
+                    "name": "Passport",
+                    "required": True,
+                    "weight": 70,
+                },
+                {
+                    "requirementId": "national-id",
+                    "name": "National ID",
+                    "required": True,
+                    "weight": 30,
+                },
+                {
+                    "requirementId": "optional-photo",
+                    "name": "Optional photo",
+                    "required": False,
+                    "weight": 10,
+                },
+            ],
+        }
+    )
+    database["documents"].documents.append(
+        {
+            "_id": "verified-passport",
+            "applicationId": application_id,
+            "requirementId": "passport",
+            "status": "VERIFIED",
+            "awardedPoints": 70,
+            "ocrStatus": "NOT_REQUIRED",
+        }
+    )
+
+    response = client.post(
+        "/api/verification/run",
+        json={"applicationId": application_id},
+        headers=_headers("STAFF"),
+    )
+
+    assert response.status_code == 200
+    verification = response.json()["verification"]
+    saved_application = database["visaapplications"].documents[0]
+    assert verification["applicationVerificationStatus"] == "VERIFIED"
+    assert saved_application["verificationStatus"] == "VERIFIED"
+    assert verification["earnedPoints"] < verification["maximumPoints"]
+    assert verification["status"] == "INSUFFICIENT_DATA"
+    assert any(
+        item["requirementId"] == "national-id" and item["status"] == "MISSING"
+        for item in verification["requirementScores"]
+    )
+    assessment = client.get(
+        f"/api/verification/results/{application_id}",
+        headers=_headers("STAFF"),
+    )
+    assert assessment.status_code == 200, assessment.text
+    assert (
+        assessment.json()["summary"]["applicationVerificationStatus"]
+        == "VERIFIED"
+    )
+    assert assessment.json()["summary"]["documentReadiness"] == (
+        verification["documentReadiness"]
+    )
 
 
 def test_deleted_applications_are_hidden_from_list_without_deleting_records(

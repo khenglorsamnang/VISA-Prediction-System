@@ -20,6 +20,9 @@ from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from ..core.config import PROJECT_ROOT
 from ..core.errors import APIError
+from ..services.application_verification_status import (
+    application_verification_status,
+)
 from ..services.document_metrics import (
     bank_requirement_points,
     ordinary_requirement_assessment_statuses,
@@ -810,6 +813,13 @@ async def get_verification_results(
         else documents
     )
     summary = canonical_summary(application, requirements, documents, not_applicable)
+    verification_status = application_verification_status(
+        application,
+        documents,
+        latest,
+        requirements,
+    )
+    summary["applicationVerificationStatus"] = verification_status
     assessment_is_current = (
         str(application.get("status") or "").upper() == "SUBMITTED"
         and application.get("ordinaryRequirementAssessmentCurrent") is not False
@@ -1154,6 +1164,7 @@ async def get_verification_results(
                     "selectedBankDocumentId": application.get("selectedBankDocumentId"),
                     "applicationNumber": application.get("applicationNumber") or "",
                     "status": application.get("status") or "DRAFT",
+                    "verificationStatus": verification_status,
                     "destination": application.get("destination")
                     or visa_type.get("destination")
                     or "",

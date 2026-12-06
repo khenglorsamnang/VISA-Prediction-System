@@ -34,8 +34,7 @@
   color-scheme: dark;
 }
 .workspace-ui * {
-  scrollbar-width: thin;
-  scrollbar-color: #a6bbb7 transparent;
+  scrollbar-width: none;
 }
 .workspace-ui ::selection {
   background: #c7e8df;

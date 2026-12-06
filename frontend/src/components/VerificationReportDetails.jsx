@@ -388,7 +388,7 @@ export function BankStatementAnalysis({
             Bank statement financial checks
           </h4>
           <p className="mt-1 text-xs text-slate-600">
-            {analysis.financialRequirementStatus || "INSUFFICIENT_DATA"} ·
+            {analysis.financialRequirementStatus || "Pending review"} ·
             authenticity is not confirmed
           </p>
         </div>
@@ -512,13 +512,12 @@ export function BankStatementAnalysis({
                     Bank assessment
                   </h5>
                   <span className="rounded-md bg-slate-100 px-2 py-1 text-xs font-bold text-slate-700">
-                    {bankScore.assessment || "INSUFFICIENT_DATA"}
+                    {["NEEDS_REVIEW", "INSUFFICIENT_DATA", "MANUAL_REVIEW"].includes(
+                      String(bankScore.assessment || "").toUpperCase(),
+                    )
+                      ? "Pending review"
+                      : bankScore.assessment || "Pending review"}
                   </span>
-                  {bankScore.manualReviewRequired && (
-                    <span className="rounded-md bg-amber-100 px-2 py-1 text-xs font-bold text-amber-900">
-                      Manual review
-                    </span>
-                  )}
                 </div>
                 <p className="mt-1 text-xs text-slate-600">
                   {bankScore.assessmentNote || "Human review is required."}
@@ -535,7 +534,7 @@ export function BankStatementAnalysis({
                       <p key={key} className="rounded bg-slate-50 p-2 text-xs">
                         <strong>{label}:</strong>{" "}
                         {item?.points == null
-                          ? `Unavailable (INSUFFICIENT_DATA) / ${item?.maximum ?? "—"}`
+                          ? `Unavailable / ${item?.maximum ?? "—"}`
                           : `${Number(item.points).toFixed(2)} / ${item.maximum ?? "—"}`}
                       </p>
                     );
@@ -1181,7 +1180,7 @@ export function BankStatementAnalysis({
                 with the applicant name or treated as proof of legal ownership.
               </p>
               <p className="mt-1">
-                {analysis.accountHolderCheck?.status || "INSUFFICIENT_DATA"} ·{" "}
+                {analysis.accountHolderCheck?.status || "Pending review"} ·{" "}
                 {analysis.accountHolderCheck?.reason ||
                   "Name evidence unavailable."}
               </p>
@@ -1191,7 +1190,7 @@ export function BankStatementAnalysis({
             <div className="rounded-lg bg-white p-3 text-xs">
               <h5 className="font-semibold">Source of funds</h5>
               <p className="mt-1">
-                {analysis.sourceOfFundsAnalysis.status || "INSUFFICIENT_DATA"}
+                {analysis.sourceOfFundsAnalysis.status || "Pending review"}
               </p>
               <p>{analysis.sourceOfFundsAnalysis.note}</p>
             </div>
@@ -1298,7 +1297,9 @@ export function BankStatementAnalysis({
                         <td className="py-1 pr-2">{item.currency || "—"}</td>
                         <td className="py-1 pr-2">{item.page ?? "—"}</td>
                         <td className="py-1 pr-2">
-                          {item.extraction_status || "NEEDS_REVIEW"}
+                          {item.extraction_status === "NEEDS_REVIEW"
+                            ? "Pending review"
+                            : item.extraction_status || "Pending review"}
                         </td>
                         <td className="max-w-0 break-words py-1 [overflow-wrap:anywhere]">
                           {item.evidence || "—"}

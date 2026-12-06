@@ -24,30 +24,21 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 const emptyApplications = [];
 
-function ReadinessBar({ value }) {
-  const score = Math.max(0, Math.min(100, Number(value) || 0));
-  const color =
-    score < 50 ? "bg-amber-700" : score < 80 ? "bg-blue-600" : "bg-emerald-600";
-
-  return (
-    <div className="flex min-w-32 items-center gap-2">
-      <div
-        className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-200"
-        role="progressbar"
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={score}
-      >
-        <div
-          className={`h-full rounded-full ${color}`}
-          style={{ width: `${score}%` }}
-        />
-      </div>
-      <span className="w-10 text-right text-xs font-semibold text-slate-600">
-        {formatNumber(score)}%
-      </span>
-    </div>
-  );
+function getVerificationScore(application) {
+  const documentReadiness =
+    application.documentReadiness &&
+    typeof application.documentReadiness === "object"
+      ? application.documentReadiness.score
+      : application.documentReadiness;
+  const value =
+    application.overallVerificationPercentage ??
+    application.documentAssessmentScore ??
+    application.verificationPercentage ??
+    documentReadiness ??
+    application.completenessScore;
+  if (value === null || value === undefined || value === "") return null;
+  const score = Number(value);
+  return Number.isFinite(score) ? score : null;
 }
 
 function getVisaTypeLabel(application) {
@@ -140,6 +131,11 @@ export function DashboardPage({ profile = {} }) {
     {
       name: t("approvedApplications"),
       value: metrics.approvedApplications || 0,
+      color: "#7c3aed",
+    },
+    {
+      name: t("verifiedApplications"),
+      value: metrics.verifiedApplications || 0,
       color: "#059669",
     },
     {
@@ -174,7 +170,12 @@ export function DashboardPage({ profile = {} }) {
           );
       const matchesStatus =
         statusFilter === "all" ||
-        String(application.status || "").toLowerCase() === statusFilter;
+        String(
+          application.verificationStatus ||
+            application.reportStatus ||
+            application.status ||
+            "",
+        ).toLowerCase() === statusFilter;
       const matchesVisa =
         visaFilter === "all" || getVisaTypeLabel(application) === visaFilter;
       return matchesQuery && matchesStatus && matchesVisa;
@@ -196,6 +197,12 @@ export function DashboardPage({ profile = {} }) {
       label: t("approvedApplications"),
       value: metrics.approvedApplications || 0,
       icon: ClipboardCheck,
+      style: "bg-violet-50 text-violet-700",
+    },
+    {
+      label: t("verifiedApplications"),
+      value: metrics.verifiedApplications || 0,
+      icon: ClipboardCheck,
       style: "bg-emerald-50 text-emerald-700",
     },
     {
@@ -215,7 +222,7 @@ export function DashboardPage({ profile = {} }) {
     <div className="mx-auto max-w-[1500px] space-y-5">
       <header className="workspace-page-heading"><div><h1>{t("dashboard")}</h1><p>Applications and document review</p></div><Link className="workspace-primary" to="/applications">{t("newApplication")}</Link></header>
 
-      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         {statCards.map(({ label, value, icon: Icon, style }) => (
           <article
             key={label}
@@ -298,6 +305,15 @@ export function DashboardPage({ profile = {} }) {
                       type="monotone"
                       dataKey="approved"
                       name={t("approvedApplications")}
+                      stroke="#7c3aed"
+                      fill="#7c3aed"
+                      fillOpacity={0.12}
+                      strokeWidth={2}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="verified"
+                      name={t("verifiedApplications")}
                       stroke="#059669"
                       fill="#059669"
                       fillOpacity={0.12}
@@ -407,12 +423,10 @@ export function DashboardPage({ profile = {} }) {
               className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700"
             >
               <option value="all">{t("allStatuses")}</option>
-              <option value="draft">{t("draft")}</option>
-              <option value="under_verification">
-                {t("underVerification")}
-              </option>
               <option value="pending">{t("pending")}</option>
+              <option value="needs_review">{t("needsReview")}</option>
               <option value="verified">{t("verified")}</option>
+              <option value="approved">{t("approvedApplications")}</option>
               <option value="rejected">{t("rejected")}</option>
             </select>
             <select
@@ -456,19 +470,27 @@ export function DashboardPage({ profile = {} }) {
               <tbody className="divide-y divide-slate-100">
                 {filteredApplications.map((application, index) => {
                   const id = applicationId(application);
+                  const verificationScore = getVerificationScore(application);
                   const status = String(
-                    application.status || "PENDING",
+                    application.verificationStatus ||
+                      application.reportStatus ||
+                      application.status ||
+                      "PENDING",
                   ).toUpperCase();
                   const statusKey =
                     {
                       DRAFT: "draft",
                       UNDER_VERIFICATION: "underVerification",
                       PENDING: "pending",
+                      NEEDS_REVIEW: "needsReview",
                       VERIFIED: "verified",
+                      APPROVED: "approvedApplications",
                       REJECTED: "rejected",
                     }[status] || status;
                   const statusStyle =
-                    status === "VERIFIED"
+                    status === "APPROVED"
+                      ? "bg-violet-100 text-violet-800"
+                      : status === "VERIFIED"
                       ? "bg-emerald-100 text-emerald-800"
                       : status === "REJECTED"
                         ? "bg-rose-100 text-rose-800"
@@ -509,17 +531,10 @@ export function DashboardPage({ profile = {} }) {
                         </span>
                       </td>
                       <td className="px-4 py-3">
-                        {application.hasVerificationResult &&
-                        (application.overallVerificationPercentage ??
-                          application.documentAssessmentScore ??
-                          application.verificationPercentage) != null ? (
-                          <ReadinessBar
-                            value={
-                              application.overallVerificationPercentage ??
-                              application.documentAssessmentScore ??
-                              application.verificationPercentage
-                            }
-                          />
+                        {verificationScore != null ? (
+                          <span className="text-xs font-semibold text-slate-600">
+                            {formatNumber(verificationScore)}%
+                          </span>
                         ) : (
                           <span className="text-xs text-slate-400">—</span>
                         )}

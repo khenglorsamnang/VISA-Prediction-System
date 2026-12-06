@@ -21,6 +21,10 @@ from pymongo.errors import PyMongoError
 
 from ..core.config import BANK_STATEMENT_MAX_FILE_SIZE, PROJECT_ROOT, settings
 from ..core.errors import APIError
+from ..services.application_verification_status import (
+    application_verification_status,
+    latest_verifications_by_application,
+)
 from ..services.bank_statement_scoring import calculate_document_verification_score
 from ..services.aba_integration import analyze_aba_pdf, aba_to_legacy_ocr, decrypted_render_bytes, reviewed_analysis
 from ..services.automated_document_verification import (
@@ -126,6 +130,26 @@ async def _refresh_application_score(
         summary = canonical_summary(application, requirements, documents)
         snapshot = policy_snapshot(application)
         now = datetime.now(timezone.utc)
+        verification_status_update = {}
+        if (
+            str(application.get("status") or "").upper() == "SUBMITTED"
+            and str(application.get("verificationJobStatus") or "").upper()
+            not in {"QUEUED", "PROCESSING"}
+        ):
+            verifications = await database["verifications"].find(
+                {"applicationId": str(application["_id"])}
+            ).to_list(length=None)
+            latest = latest_verifications_by_application(verifications).get(
+                str(application["_id"])
+            )
+            verification_status_update["verificationStatus"] = (
+                application_verification_status(
+                    application,
+                    documents,
+                    latest,
+                    requirements,
+                )
+            )
         await database["visaapplications"].update_one(
             {"_id": application["_id"]},
             {"$set": {
@@ -150,6 +174,7 @@ async def _refresh_application_score(
                 "scoringVersion": summary.get("scoringVersion", "document-requirements-v2"),
                 **({"evidenceAssessment": summary, "assessmentInputFingerprint": summary.get("inputFingerprint"),
                     "assessmentStatus": summary.get("status"), "assessmentStale": False} if snapshot else {}),
+                **verification_status_update,
                 "updatedAt": now,
             }},
         )

@@ -12,7 +12,6 @@ import {
   FolderOpen,
   Hourglass,
   Percent,
-  Printer,
   Eye,
   X,
 } from "lucide-react";
@@ -291,9 +290,18 @@ export default function VerificationResultsPage({ profile = {} }) {
   const receiptNumber = results.receiptNumber;
   const finalized =
     Boolean(receiptNumber) && results.receiptIsCurrent !== false;
-  const reportStatus = finalized
-    ? report.finalStatus || application.status || "RECORDED"
-    : summary.automatedVerificationStatus || "INSUFFICIENT_DATA";
+  const calculatedReportStatus =
+    application.verificationStatus ||
+    summary.applicationVerificationStatus ||
+    (finalized
+      ? report.finalStatus || application.status || "RECORDED"
+      : summary.automatedVerificationStatus || "");
+  const reportStatus =
+    ["", "INSUFFICIENT_DATA"].includes(
+      String(calculatedReportStatus).toUpperCase(),
+    )
+      ? "PENDING_REVIEW"
+      : String(calculatedReportStatus).toUpperCase();
   const statusStyle =
     reportStatus === "VERIFIED"
       ? "border-emerald-200 bg-emerald-50 text-emerald-800"
@@ -693,12 +701,6 @@ export default function VerificationResultsPage({ profile = {} }) {
                   : ""}
               </span>
             )}
-            {bankGroup && (
-              <span className="mt-1 block text-xs text-slate-500">
-                {bankGroup.fileCountLabel} · Total transactions:{" "}
-                {bankGroup.transactionCount} · {bankGroup.combinedScoreLabel}
-              </span>
-            )}
             {isBankStatement && (
               <>
                 <span className="mt-1 block text-xs text-slate-600">
@@ -874,13 +876,6 @@ export default function VerificationResultsPage({ profile = {} }) {
             className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-800"
           >
             <Download className="h-4 w-4" aria-hidden="true" /> Print / Save PDF
-          </button>
-          <button
-            type="button"
-            onClick={printReport}
-            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
-          >
-            <Printer className="h-4 w-4" aria-hidden="true" /> Print
           </button>
         </div>
       </header>

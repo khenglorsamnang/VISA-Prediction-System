@@ -28,54 +28,19 @@ function getDate(value) {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
-function normalizeDocumentStatus(document) {
+function getApplicationStatus(application) {
   const status = String(
-    document?.status ||
-      document?.automatedVerificationStatus ||
-      document?.automatedVerification?.status ||
-      document?.verificationStatus ||
-      document?.verification?.status ||
+    application?.verificationStatus ||
+      application?.reportStatus ||
+      application?.status ||
       "",
   ).toUpperCase();
-
-  if (["VERIFIED", "APPROVED", "PASSED", "PASS"].includes(status)) {
-    return "verified";
-  }
-
-  if (["REJECTED", "FAILED", "FAIL"].includes(status)) {
+  if (status === "APPROVED" || status === "FINAL_PASS") return "approved";
+  if (status === "VERIFIED") return "verified";
+  if (status === "REJECTED" || status === "FINAL_FAIL" || status === "FAILED") {
     return "rejected";
   }
-
-  return "pending";
-}
-
-function getApplicationStatus(application, documents) {
-  const status = String(application?.status || "").toUpperCase();
-
-  if (
-    ["REJECTED", "FINAL_FAIL", "FAILED"].includes(status) ||
-    documents.some(
-      (document) => normalizeDocumentStatus(document) === "rejected",
-    )
-  ) {
-    return "rejected";
-  }
-
-  const verificationPercentage = Number(application?.verificationPercentage);
-
-  if (
-    ["FINAL_PASS", "APPROVED", "VERIFIED"].includes(status) ||
-    (application?.hasVerificationResult === true &&
-      Number.isFinite(verificationPercentage) &&
-      verificationPercentage >= 100 &&
-      documents.length > 0 &&
-      documents.every(
-        (document) => normalizeDocumentStatus(document) === "verified",
-      ))
-  ) {
-    return "verified";
-  }
-
+  if (status === "NEEDS_REVIEW") return "needs_review";
   return "pending";
 }
 
@@ -246,8 +211,7 @@ export default function ReportsPage() {
               ? getApplicationScore(application)
               : Number(application.score),
 
-          status:
-            application.reportStatus || getApplicationStatus(application, []),
+          status: getApplicationStatus(application),
 
           date,
         };
@@ -421,7 +385,11 @@ export default function ReportsPage() {
 
                   <option value="verified">{t("reportVerified")}</option>
 
+                  <option value="approved">{t("reportApproved")}</option>
+
                   <option value="rejected">{t("reportRejected")}</option>
+
+                  <option value="needs_review">{t("reportNeedsReview")}</option>
 
                   <option value="pending">{t("reportPending")}</option>
                 </select>
@@ -553,8 +521,10 @@ export default function ReportsPage() {
                       <td className="whitespace-nowrap px-5 py-4">
                         <span
                           className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${
-                            row.status === "verified"
-                              ? "bg-emerald-50 text-emerald-700"
+                            ["verified", "approved"].includes(row.status)
+                              ? row.status === "approved"
+                                ? "bg-violet-50 text-violet-700"
+                                : "bg-emerald-50 text-emerald-700"
                               : row.status === "rejected"
                                 ? "bg-red-50 text-red-700"
                                 : "bg-amber-50 text-amber-800"
@@ -565,9 +535,13 @@ export default function ReportsPage() {
                           {t(
                             row.status === "verified"
                               ? "reportVerified"
-                              : row.status === "rejected"
-                                ? "reportRejected"
-                                : "reportPending",
+                              : row.status === "approved"
+                                ? "reportApproved"
+                                : row.status === "needs_review"
+                                  ? "reportNeedsReview"
+                                  : row.status === "rejected"
+                                    ? "reportRejected"
+                                    : "reportPending",
                           )}
                         </span>
                       </td>
