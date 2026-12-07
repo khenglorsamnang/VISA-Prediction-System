@@ -68,10 +68,16 @@ const APPLICANT_FIELDS = Object.keys(EMPTY_APPLICANT);
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const ADDITIONAL_DOCUMENT_FORMATS = ["pdf", "jpg", "jpeg", "png"];
 const EMPLOYMENT_TYPES = [
-  { key: "employee", label: "Employee" },
-  { key: "company", label: "Company Owner" },
-  { key: "businessOwner", label: "Business Owner" },
+  { key: "employee", labelKey: "employmentSubcategoryEmployee" },
+  { key: "company", labelKey: "employmentSubcategoryCompany" },
+  { key: "businessOwner", labelKey: "employmentSubcategoryBusinessOwner" },
 ];
+const DOCUMENT_CATEGORY_TRANSLATION_KEYS = {
+  personal: "documentCategoryPersonal",
+  employment: "documentCategoryEmployment",
+  family: "documentCategoryFamily",
+  other: "documentCategoryOther",
+};
 const MAX_DATE = new Date().toISOString().slice(0, 10);
 const humanSize = (bytes) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 
@@ -284,7 +290,7 @@ function VerificationResultPanel({
         <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 bg-slate-50 px-4 py-3">
             <div>
-              <p className="text-sm font-semibold text-slate-900">Document checklist</p>
+              <p className="text-sm font-semibold text-slate-900">{t("documentChecklist")}</p>
               <p className="text-xs text-slate-600">
                 {reviewItems.length ? t("checksToReview") : t("allChecksPassed")}
               </p>
@@ -292,7 +298,7 @@ function VerificationResultPanel({
             <div className="text-right">
               <p className="text-xs font-medium text-slate-600">{t("readinessScore")}</p>
               <p className="text-lg font-bold text-slate-900">
-                {hasReadinessScore ? `${readinessScore}%` : "Unavailable"}
+                {hasReadinessScore ? `${readinessScore}%` : t("unavailable")}
                 {hasPointsSummary && (
                   <span className="ml-2 text-xs font-medium text-slate-600">{pointsSummary}</span>
                 )}
@@ -397,7 +403,7 @@ function VerificationResultPanel({
                           Bank statement · {documentReference}
                         </span>
                         <span className="text-xs font-semibold text-amber-800">
-                          PENDING_REVIEW
+                          {t("bankPendingReview")}
                         </span>
                       </span>
                       <span className="text-xs font-semibold text-slate-600">
@@ -445,6 +451,8 @@ export default function ApplicationCreator({
   const { t, i18n } = useTranslation();
   const [customerId, setCustomerId] = useState("");
   const [applicant, setApplicant] = useState(EMPTY_APPLICANT);
+  const [dateOfBirthDraft, setDateOfBirthDraft] = useState("");
+  const [dateOfBirthError, setDateOfBirthError] = useState("");
   const [customApplicantData, setCustomApplicantData] = useState({});
   const [employmentTypeSelection, setEmploymentTypeSelection] = useState(null);
   const [applicantFieldConfiguration, setApplicantFieldConfiguration] =
@@ -469,6 +477,7 @@ export default function ApplicationCreator({
   const uploadSequence = useRef(0);
   const [expandedRequirementId, setExpandedRequirementId] = useState("");
   const fileInputRefs = useRef({});
+  const dateOfBirthInputRef = useRef(null);
   const travelStartDateInputRef = useRef(null);
   const returnDateInputRef = useRef(null);
   const replacementTargets = useRef({});
@@ -651,7 +660,7 @@ export default function ApplicationCreator({
     setCustomApplicantData({});
     setEmploymentTypeSelection(null);
     const customer = customers.find((item) => item._id === id);
-    setApplicant(
+    const nextApplicant =
       customer
         ? Object.fromEntries(
             Object.keys(EMPTY_APPLICANT).map((field) => {
@@ -659,8 +668,15 @@ export default function ApplicationCreator({
               return [field, value];
             }),
           )
-        : EMPTY_APPLICANT,
+        : EMPTY_APPLICANT;
+    setApplicant(nextApplicant);
+    setDateOfBirthDraft(
+      formatDateDigits(
+        dateDigitsFromIso(nextApplicant.dateOfBirth),
+        i18n.language,
+      ),
     );
+    setDateOfBirthError("");
   };
 
   const selectVisaType = (id) => {
@@ -1030,6 +1046,7 @@ export default function ApplicationCreator({
       `/customers/${encodeURIComponent(targetCustomerId)}`,
       { ...applicant },
     );
+    const savedCustomer = customerResponse.data.customer;
     const response = await api.put(
       `/applications/${encodeURIComponent(targetApplication._id)}`,
       {
@@ -1048,7 +1065,7 @@ export default function ApplicationCreator({
     setApplication(response.data.application);
     return {
       application: response.data.application,
-      customer: customerResponse.data.customer,
+      customer: savedCustomer,
     };
   };
 
@@ -1666,6 +1683,8 @@ export default function ApplicationCreator({
     onVisaTypeChange?.("");
     setCustomerId("");
     setApplicant(EMPTY_APPLICANT);
+    setDateOfBirthDraft("");
+    setDateOfBirthError("");
     setCustomApplicantData({});
     setEmploymentTypeSelection(null);
     setVisaTypeId("");
@@ -1710,10 +1729,10 @@ export default function ApplicationCreator({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h6 className="text-sm font-semibold text-slate-800">
-            Additional Documents
+            {t("additionalDocuments")}
           </h6>
           <p className="mt-1 text-xs text-slate-500">
-            Add supporting files that are not listed above.
+            {t("additionalDocumentsDescription")}
           </p>
         </div>
         <button
@@ -1723,7 +1742,7 @@ export default function ApplicationCreator({
           className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-sm font-semibold text-blue-800 hover:bg-blue-50 disabled:opacity-50"
         >
           <Plus className="h-4 w-4" aria-hidden="true" />
-          Add Document
+          {t("addDocument")}
         </button>
       </div>
       {additionalDocuments
@@ -1746,7 +1765,7 @@ export default function ApplicationCreator({
             >
               <label className="space-y-1 text-xs font-medium text-slate-700">
                 <span>
-                  Document Name <span className="text-red-600">*</span>
+                  {t("documentName")} <span className="text-red-600">*</span>
                 </span>
                 <input
                   type="text"
@@ -1759,12 +1778,12 @@ export default function ApplicationCreator({
                   }
                   onBlur={() => uploadNamedAdditionalDocument(item.id)}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100 disabled:bg-slate-100"
-                  placeholder="Enter document name"
+                  placeholder={t("enterDocumentName")}
                 />
               </label>
               <label className="space-y-1 text-xs font-medium text-slate-700">
                 <span>
-                  Upload File <span className="text-red-600">*</span>
+                  {t("uploadFile")} <span className="text-red-600">*</span>
                 </span>
                 <input
                   type="file"
@@ -1800,7 +1819,7 @@ export default function ApplicationCreator({
                     onClick={() => removeAdditionalDocument(item)}
                     className="font-semibold text-red-700 underline disabled:opacity-50"
                   >
-                    Remove
+                    {t("remove")}
                   </button>
                   {item.error && (
                     <p role="alert" className="w-full text-red-700">
@@ -2003,7 +2022,7 @@ export default function ApplicationCreator({
                       Minimum balance: USD{" "}
                       {Number(
                         requirement.documentConfiguration.minimumBalanceUsd,
-                      ).toLocaleString("en-US")}
+                      ).toLocaleString(i18n.language === "kh" ? "km-KH" : "en-US")}
                     </p>
                   )}
                 {requirement.documentType === "FIXED_DEPOSIT" &&
@@ -2014,7 +2033,7 @@ export default function ApplicationCreator({
                       {Number(
                         requirement.documentConfiguration
                           .minimumDepositAmountUsd,
-                      ).toLocaleString("en-US")}
+                      ).toLocaleString(i18n.language === "kh" ? "km-KH" : "en-US")}
                     </p>
                   )}
               </div>
@@ -2099,7 +2118,7 @@ export default function ApplicationCreator({
               <div className="flex flex-col justify-between gap-4 pr-1 sm:flex-row sm:items-center">
                 <div className="min-w-0 flex-1">
                   <p className="mb-3 text-left text-sm text-slate-600">
-                    Drag and drop files here, or choose a file.
+                    {t("dragDropFilesPrompt")}
                   </p>
                   <div className="flex flex-wrap items-center justify-start gap-2">
                     <button
@@ -2261,13 +2280,13 @@ export default function ApplicationCreator({
                   className="inline-flex items-center gap-1 text-xs font-semibold text-red-700 hover:text-red-900 disabled:opacity-50"
                 >
                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  Remove
+                  {t("remove")}
                 </button>
               </div>
             ))}
           {!uploadedDocuments.length && !pendingFiles.length && (
             <p className="rounded-lg border border-dashed border-slate-300 px-3 py-2 text-sm text-slate-500">
-              No files uploaded yet.
+              {t("noFilesUploadedYet")}
             </p>
           )}
           {pendingFiles.map((pending) => (
@@ -2295,7 +2314,7 @@ export default function ApplicationCreator({
                 className="inline-flex items-center gap-1 text-xs font-semibold text-red-700 disabled:opacity-50"
               >
                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                Remove
+                {t("remove")}
               </button>
             </div>
           ))}
@@ -2445,7 +2464,7 @@ export default function ApplicationCreator({
 
       <div className="px-4 pt-5 sm:px-8 sm:pt-6">
         <nav
-          aria-label="Application steps"
+          aria-label={t("applicationSteps")}
           className="mx-auto grid max-w-6xl grid-cols-2 gap-2 rounded-xl bg-slate-50 p-2 sm:grid-cols-4 sm:gap-1"
         >
           {steps.map((step, index) => {
@@ -2502,7 +2521,7 @@ export default function ApplicationCreator({
           {activeStep === 0 && (
       <section className="space-y-5 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
         <div className="application-section-heading border-b border-slate-100 pb-4">
-          <p className="text-xs font-semibold uppercase tracking-wide text-blue-600">Step 1</p>
+          <p className="text-xs font-semibold uppercase tracking-wide text-blue-600">{t("stepNumber", { number: 1 })}</p>
           <h3 className="mt-1 font-bold"> {t("applicantInformation")}</h3>
         </div>
         <div className="space-y-5 p-4 sm:p-5">
@@ -2535,19 +2554,125 @@ export default function ApplicationCreator({
           ].map(([field, label, type]) => (
             <label key={field} className="text-sm font-medium text-slate-700">
               {t(label)}
-              <input
-                type={type}
-                autoComplete={field === "fullName" ? "name" : undefined}
-                max={type === "date" ? MAX_DATE : undefined}
-                className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-4 focus:ring-blue-100 disabled:bg-slate-50"
-                value={applicant[field]}
-                onChange={(event) =>
-                  setApplicant((current) => ({
-                    ...current,
-                    [field]: event.target.value,
-                  }))
-                }
-              />
+              {type === "date" ? (
+                <>
+                  <div className="relative mt-1.5">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={10}
+                      aria-describedby={
+                        dateOfBirthError
+                          ? "date-of-birth-format date-of-birth-error"
+                          : "date-of-birth-format"
+                      }
+                      placeholder={
+                        i18n.language === "kh" ? "ថ្ងៃ/ខែ/ឆ្នាំ" : "dd/mm/yyyy"
+                      }
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 pr-12 text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
+                      value={formatDateDigits(
+                        normalizeDateDigits(dateOfBirthDraft),
+                        i18n.language,
+                      )}
+                      onChange={(event) =>
+                        updateDateInput(
+                          event,
+                          i18n.language,
+                          setDateOfBirthDraft,
+                          (date) =>
+                            setApplicant((current) => ({
+                              ...current,
+                              dateOfBirth: date,
+                            })),
+                          setDateOfBirthError,
+                          dateOfBirthDraft,
+                          t("dateComponentsOutOfRange"),
+                          t("invalidCalendarDate"),
+                        )
+                      }
+                      onBlur={(event) => {
+                        const digits = normalizeDateDigits(
+                          event.currentTarget.value,
+                        );
+                        const date = isoDateFromDigits(digits);
+                        if (date) {
+                          setApplicant((current) => ({
+                            ...current,
+                            dateOfBirth: date,
+                          }));
+                          setDateOfBirthDraft(
+                            formatDateDigits(digits, i18n.language),
+                          );
+                          setDateOfBirthError("");
+                        } else if (digits.length === 8) {
+                          setDateOfBirthError(t("invalidCalendarDate"));
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      aria-label={t("dateOfBirthTitle")}
+                      onClick={() =>
+                        openDatePicker(dateOfBirthInputRef.current)
+                      }
+                      className="absolute right-1 top-1/2 z-20 inline-flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-teal-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+                    >
+                      <CalendarDays aria-hidden="true" size={18} />
+                    </button>
+                    <input
+                      ref={dateOfBirthInputRef}
+                      type="date"
+                      aria-hidden="true"
+                      tabIndex={-1}
+                      max={MAX_DATE}
+                      className="pointer-events-none absolute right-2 top-1/2 h-5 w-5 -translate-y-1/2 opacity-0"
+                      value={applicant.dateOfBirth}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setApplicant((current) => ({
+                          ...current,
+                          dateOfBirth: value,
+                        }));
+                        setDateOfBirthDraft(
+                          formatDateDigits(
+                            dateDigitsFromIso(value),
+                            i18n.language,
+                          ),
+                        );
+                        setDateOfBirthError("");
+                      }}
+                    />
+                  </div>
+                  <span
+                    id="date-of-birth-format"
+                    className="mt-1.5 block text-xs font-normal text-slate-500"
+                  >
+                    {dateFormatHint}
+                  </span>
+                  {dateOfBirthError && (
+                    <p
+                      id="date-of-birth-error"
+                      role="alert"
+                      className="mt-1 text-xs font-normal text-red-600"
+                    >
+                      {dateOfBirthError}
+                    </p>
+                  )}
+                </>
+              ) : (
+                <input
+                  type={type}
+                  autoComplete={field === "fullName" ? "name" : undefined}
+                  className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-4 focus:ring-blue-100 disabled:bg-slate-50"
+                  value={applicant[field]}
+                  onChange={(event) =>
+                    setApplicant((current) => ({
+                      ...current,
+                      [field]: event.target.value,
+                    }))
+                  }
+                />
+              )}
             </label>
           ))}
           <label className="text-sm font-medium text-slate-700 sm:col-span-2 lg:col-span-3">
@@ -2603,7 +2728,7 @@ export default function ApplicationCreator({
           {visaTypeId && visibleApplicantFields.length > 0 && (
             <section className="rounded-xl border border-blue-100 bg-blue-50/50 p-4">
               <h4 className="mb-3 font-semibold text-slate-800">
-                Additional applicant information
+                {t("additionalApplicantInformation")}
               </h4>
               <div className="grid gap-3 sm:grid-cols-2">
                 {visibleApplicantFields.map((field) => {
@@ -2644,7 +2769,7 @@ export default function ApplicationCreator({
                             )
                           }
                         >
-                          <option value="">Select an option</option>
+                          <option value="">{t("selectAnOption")}</option>
                           {(field.options || []).map((option) => (
                             <option key={option} value={option}>
                               {option}
@@ -2889,11 +3014,14 @@ export default function ApplicationCreator({
                 <div className="space-y-2">
                   <div className="flex flex-wrap justify-between gap-2 text-sm">
                     <span className="font-semibold text-slate-800">
-                      Overall document progress
+                      {t("overallDocumentProgress")}
                     </span>
                     <span className="text-slate-600">
-                      {requiredProgress.completed}/{requiredProgress.total}{" "}
-                      required documents · {completion}%
+                      {t("requiredDocumentsProgress", {
+                        completed: requiredProgress.completed,
+                        total: requiredProgress.total,
+                        percent: completion,
+                      })}
                     </span>
                   </div>
                   <div
@@ -2910,9 +3038,11 @@ export default function ApplicationCreator({
                     />
                   </div>
                   <p className="text-sm text-slate-600">
-                    Required documents completed:{" "}
-                    {requiredProgress.completed}/{requiredProgress.total} ·
-                    {" "}Remaining: {requiredProgress.remaining}
+                    {t("requiredDocumentsCompleted", {
+                      completed: requiredProgress.completed,
+                      total: requiredProgress.total,
+                      remaining: requiredProgress.remaining,
+                    })}
                   </p>
                 </div>
 
@@ -2956,13 +3086,13 @@ export default function ApplicationCreator({
                           className="space-y-3 py-4 first:pt-0 last:pb-0"
                         >
                           <h4 className="text-base font-semibold text-slate-900">
-                            {category.romanNumeral}. {category.title}
+                            {category.romanNumeral}. {t(DOCUMENT_CATEGORY_TRANSLATION_KEYS[category.key] || "documentCategoryOther")}
                           </h4>
                           {isEmployment ? (
                             <div className="space-y-4">
                               <fieldset className="space-y-2">
                                 <legend className="text-sm font-medium text-slate-700">
-                                  Employment type
+                                  {t("employmentType")}
                                 </legend>
                                 <div className="flex flex-wrap gap-x-5 gap-y-2">
                                   {EMPLOYMENT_TYPES.map((type) => {
@@ -2984,18 +3114,18 @@ export default function ApplicationCreator({
                                           }
                                           className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
                                         />
-                                        {type.label}
+                                        {t(type.labelKey)}
                                       </label>
                                     );
                                   })}
                                 </div>
                                 <p className="text-xs text-slate-500">
-                                  Select all employment types that apply.
+                                  {t("selectEmploymentTypes")}
                                 </p>
                               </fieldset>
                               {!selectedEmploymentTypes.length ? (
                                 <p className="text-sm text-slate-500">
-                                  Select an employment type to view applicable documents.
+                                  {t("selectEmploymentTypeForDocuments")}
                                 </p>
                               ) : hasDocuments ? (
                                 <div className="space-y-4">
@@ -3006,7 +3136,7 @@ export default function ApplicationCreator({
                                         className="space-y-2"
                                       >
                                         <h5 className="text-sm font-medium text-slate-700">
-                                          {subcategory.title}
+                                          {t(`employmentSubcategory${subcategory.key[0].toUpperCase()}${subcategory.key.slice(1)}`)}
                                         </h5>
                                         <div className="space-y-2">
                                           {subcategory.requirements.map(
@@ -3127,7 +3257,7 @@ export default function ApplicationCreator({
                             onClick={() => goToStep(2)}
                             className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-50"
                           >
-                            Edit
+                            {t("edit")}
                           </button>
                         </div>
                         {section.key === "employment" ? (
@@ -3312,7 +3442,7 @@ export default function ApplicationCreator({
           }
           className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:invisible"
         >
-          Back
+          {t("back")}
         </button>
         <div className="flex flex-wrap items-center justify-end gap-3">
         {application && (
@@ -3349,7 +3479,7 @@ export default function ApplicationCreator({
           >
             {activeStep === 2
               ? t("continueToReviewAndVerify")
-              : <>Continue <span aria-hidden="true">→</span></>}
+              : <>{t("continue")} <span aria-hidden="true">→</span></>}
           </button>
         )}
         {activeStep === steps.length - 1 &&

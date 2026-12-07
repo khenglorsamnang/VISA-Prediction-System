@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   ArrowLeft,
   CalendarDays,
@@ -18,6 +19,7 @@ import {
 import { Link, useLocation, useParams } from "react-router-dom";
 import { api, isBankStatementRequirement } from "./pageUtils";
 import { buildDocumentRequirementRows } from "../utils/documentRequirementRows.js";
+import { buildReceiptVerificationSections } from "../utils/receiptVerificationSections.js";
 import AbaBankPanel from "../components/AbaBankPanel";
 import {
   getBankStatementDocumentDetails,
@@ -29,6 +31,14 @@ import {
   BankStatementAnalysis,
   Metric,
 } from "../components/VerificationReportDetails";
+import notoSansKhmerBold from "../assets/fonts/NotoSansKhmer-Bold.ttf?url";
+import notoSansKhmerRegular from "../assets/fonts/NotoSansKhmer-Regular.ttf?url";
+import {
+  bilingualDocumentName,
+  bilingualStatusLabel,
+  localizeReceiptText,
+  receiptLanguageFromAppLanguage,
+} from "../utils/receiptLocalization.js";
 
 function isBankStatementDocument(document = {}) {
   return (
@@ -43,12 +53,36 @@ const escapeHtml = (value) =>
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
+const APPLICANT_PHOTO_MIME_TYPES = new Set([
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+]);
 
 export default function VerificationResultsPage({ profile = {} }) {
+  const { t, i18n } = useTranslation();
+  const appLocale = i18n.language === "kh" ? "km-KH" : "en-US";
+  const formatNumber = (value) =>
+    Number(value).toLocaleString(appLocale, { maximumFractionDigits: 2 });
   const { applicationId } = useParams();
   const { search } = useLocation();
   const requestedDocumentId = new URLSearchParams(search).get("documentId");
   const [results, setResults] = useState(null);
+  const [receiptLanguageOverride, setReceiptLanguageOverride] = useState(null);
+  const receiptLanguage =
+    receiptLanguageOverride || receiptLanguageFromAppLanguage(i18n.language);
+  const [isReceiptLanguageMenuOpen, setIsReceiptLanguageMenuOpen] =
+    useState(false);
+  const receiptLanguageMenuRef = useRef(null);
+  const receiptLanguageTriggerRef = useRef(null);
+  const [applicantPhoto, setApplicantPhoto] = useState({
+    documentId: "",
+    contentUrl: "",
+    mimeType: "",
+    url: "",
+    status: "missing",
+  });
+  const applicantPhotoObjectUrl = useRef("");
   const [documentThumbnails, setDocumentThumbnails] = useState({});
   const [selectedDocumentId, setSelectedDocumentId] = useState("");
   const [documentPdfPreview, setDocumentPdfPreview] = useState({
@@ -62,6 +96,29 @@ export default function VerificationResultsPage({ profile = {} }) {
   const [error, setError] = useState("");
   const canManage = ["ADMIN", "STAFF"].includes(profile.role);
 
+  useEffect(() => {
+    if (!isReceiptLanguageMenuOpen) return undefined;
+
+    const closeOnOutsidePointer = (event) => {
+      if (!receiptLanguageMenuRef.current?.contains(event.target)) {
+        setIsReceiptLanguageMenuOpen(false);
+      }
+    };
+    const closeOnEscape = (event) => {
+      if (event.key === "Escape") {
+        setIsReceiptLanguageMenuOpen(false);
+        receiptLanguageTriggerRef.current?.focus();
+      }
+    };
+
+    document.addEventListener("pointerdown", closeOnOutsidePointer);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutsidePointer);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [isReceiptLanguageMenuOpen]);
+
   const loadResults = async () => {
     const response = await api.get(`/verification/results/${applicationId}`);
     setResults(response.data);
@@ -73,6 +130,21 @@ export default function VerificationResultsPage({ profile = {} }) {
   const selectedDocumentContentUrl = selectedDocument?.contentUrl;
   const selectedDocumentMimeType = selectedDocument?.mimeType;
   const selectedDocumentPreviewId = selectedDocument?.documentId;
+  const applicantPhotoDocument = results?.applicantPhotoDocument || null;
+  const applicantPhotoDocumentId = applicantPhotoDocument?.documentId || "";
+  const applicantPhotoPath = applicantPhotoDocument?.contentUrl || "";
+  const applicantPhotoMimeType = String(
+    applicantPhotoDocument?.mimeType || "",
+  ).toLowerCase();
+  const applicantPhotoStatus =
+    !applicantPhotoDocument ||
+    !APPLICANT_PHOTO_MIME_TYPES.has(applicantPhotoMimeType)
+    ? "missing"
+    : applicantPhoto.documentId === applicantPhotoDocumentId &&
+        applicantPhoto.contentUrl === applicantPhotoPath &&
+        applicantPhoto.mimeType === applicantPhotoMimeType
+      ? applicantPhoto.status
+      : "loading";
 
   const downloadDocument = async (item) => {
     if (!item.contentUrl) {
@@ -120,6 +192,77 @@ export default function VerificationResultsPage({ profile = {} }) {
       active = false;
     };
   }, [applicationId]);
+
+  useEffect(() => {
+    if (
+      !applicantPhotoDocumentId ||
+      !applicantPhotoPath ||
+      !APPLICANT_PHOTO_MIME_TYPES.has(applicantPhotoMimeType)
+    ) {
+      return undefined;
+    }
+
+    const controller = new AbortController();
+    const loadApplicantPhoto = async () => {
+      const response = await api.get(applicantPhotoPath, {
+        responseType: "blob",
+        signal: controller.signal,
+      });
+      const contentType = String(response.data?.type || "").toLowerCase();
+      if (!APPLICANT_PHOTO_MIME_TYPES.has(contentType)) {
+        throw new Error("The uploaded Photo document is not a supported image.");
+      }
+      const objectUrl = URL.createObjectURL(response.data);
+      try {
+        const image = new Image();
+        image.src = objectUrl;
+        await image.decode();
+      } catch (imageError) {
+        URL.revokeObjectURL(objectUrl);
+        throw imageError;
+      }
+      if (controller.signal.aborted) {
+        URL.revokeObjectURL(objectUrl);
+        return;
+      }
+      applicantPhotoObjectUrl.current = objectUrl;
+      setApplicantPhoto({
+        documentId: applicantPhotoDocumentId,
+        contentUrl: applicantPhotoPath,
+        mimeType: applicantPhotoMimeType,
+        url: objectUrl,
+        status: "ready",
+      });
+    };
+    loadApplicantPhoto().catch((requestError) => {
+      if (controller.signal.aborted) return;
+      setApplicantPhoto({
+        documentId: applicantPhotoDocumentId,
+        contentUrl: applicantPhotoPath,
+        mimeType: applicantPhotoMimeType,
+        url: "",
+        status: "missing",
+      });
+      if (requestError?.response?.status !== 404) {
+        setError(
+          requestError?.response?.data?.message ||
+            "Unable to load the uploaded Photo document.",
+        );
+      }
+    });
+
+    return () => {
+      controller.abort();
+      if (applicantPhotoObjectUrl.current) {
+        URL.revokeObjectURL(applicantPhotoObjectUrl.current);
+        applicantPhotoObjectUrl.current = "";
+      }
+    };
+  }, [
+    applicantPhotoDocumentId,
+    applicantPhotoMimeType,
+    applicantPhotoPath,
+  ]);
 
   useEffect(() => {
     if (!requestedDocumentId || !results?.documents?.length) return;
@@ -243,11 +386,14 @@ export default function VerificationResultsPage({ profile = {} }) {
     selectedDocumentMimeType,
   ]);
 
-  if (!results) {
+  if (
+    !results ||
+    String(results.application?.id || "") !== String(applicationId || "")
+  ) {
     return (
       <main className="space-y-4">
         <h1 className="text-2xl font-bold text-slate-900">
-          Verification Report
+          {t("reportTitle")}
         </h1>
         {error ? (
           <p role="alert" className="rounded-xl bg-red-50 p-4 text-red-700">
@@ -255,7 +401,7 @@ export default function VerificationResultsPage({ profile = {} }) {
           </p>
         ) : (
           <p role="status" className="text-slate-600">
-            Loading verification report…
+            {t("reportLoading")}
           </p>
           )}
       </main>
@@ -332,72 +478,112 @@ export default function VerificationResultsPage({ profile = {} }) {
   const maximumScorePoints =
     summary.maximumPoints ?? summary.totalAvailablePoints ?? 0;
   const reportDate = latestVerification?.createdAt || application.createdAt;
-  const printReport = () => {
+  const printReport = async () => {
+    const text = (english, khmer) =>
+      escapeHtml(localizeReceiptText(english, khmer, receiptLanguage));
     const invoiceReference =
       receiptNumber ||
       application.applicationNumber ||
       `INV-${String(applicationId || "")
         .slice(-8)
         .toUpperCase()}`;
+    const dateLocale = receiptLanguage === "khmer" ? "km-KH" : "en-US";
     const issueDate = reportDate
-      ? new Intl.DateTimeFormat("en-US", {
+      ? new Intl.DateTimeFormat(dateLocale, {
           year: "numeric",
           month: "short",
           day: "2-digit",
         }).format(new Date(reportDate))
-      : "Not recorded";
+      : localizeReceiptText(
+          "Not recorded",
+          "មិនមានកំណត់ត្រា",
+          receiptLanguage,
+        );
     const dueDate = reportDate
-      ? new Intl.DateTimeFormat("en-US", {
+      ? new Intl.DateTimeFormat(dateLocale, {
           year: "numeric",
           month: "short",
           day: "2-digit",
         }).format(new Date(new Date(reportDate).getTime() + 7 * 86400000))
-      : "Not recorded";
+      : localizeReceiptText(
+          "Not recorded",
+          "មិនមានកំណត់ត្រា",
+          receiptLanguage,
+        );
     const verificationPercent = Math.round(
       Number(summary.documentReadiness ?? summary.verificationPercentage ?? 0),
     );
-    const verificationStatus =
-      reportStatus === "READY_FOR_STAFF_REVIEW"
-        ? "Ready for Staff Review"
-        : reportStatus === "VERIFIED"
-          ? "Verified"
-          : "Pending Review";
-    const verificationRows = requirementResultRows.length
-      ? requirementResultRows
-          .map((item, index) => {
-            const status = statusMeta(item.status).label;
-            const uploaded = item.status === "UPLOADED";
-            const ordinaryAssessed =
-              !item.isBankStatement && item.status === "VERIFIED";
-            const confirmed = item.isBankStatement && item.status === "VERIFIED";
-            const score = uploaded || ordinaryAssessed
-              ? `${item.earnedPoints} / ${item.configuredPoints} earned`
-              : confirmed
-                ? `${item.earnedPoints} / ${item.configuredPoints} confirmed`
-                : `${item.earnedPoints} / ${item.configuredPoints}`;
-            return `<tr>
-            <td>${index + 1}</td>
-            <td>${escapeHtml(item.name || "Document")}${item.documents.length ? `<br /><small>${escapeHtml(item.documents.map((document) => document.fileName).filter(Boolean).join(", "))}</small>` : ""}</td>
-            <td><span class="${status === "Verified" ? "ok" : "pending"}">● ${escapeHtml(status)}</span></td>
-            <td>${escapeHtml(score)}</td>
-          <td>${ordinaryAssessed ? "Upload and requirement completeness assessed; contents and authenticity are not validated" : uploaded ? "Uploaded evidence; submit to assess the requirement" : status === "Missing" ? "Required upload is missing" : status === "Optional" ? "Optional document was not uploaded" : confirmed ? "Bank Statement contribution confirmed" : "Bank Statement review is pending"}</td>
-          </tr>`;
-          })
-          .join("")
-      : documents
-          .map(
-            (item, index) => `<tr>
-          <td>${index + 1}</td>
-          <td>${escapeHtml(documentName(item))}</td>
-          <td><span class="${String(item.status).toUpperCase() === "VERIFIED" ? "ok" : "pending"}">● ${escapeHtml(statusMeta(item.status).label)}</span></td>
-          <td>${escapeHtml(`${item.awardedPoints ?? 0} / ${item.assignedPoints ?? 0}`)}</td>
-          <td>${escapeHtml(item.verificationComments || item.rejectionReason || "—")}</td>
-        </tr>`,
-          )
-          .join("");
-    const approved = reportStatus === "READY_FOR_STAFF_REVIEW";
+    const submissionCompletenessText =
+      summary.submissionCompleteness == null
+        ? "—"
+        : `${summary.submissionCompleteness}%`;
+    const requirementStatusesById = new Map(
+      requirementScores.map((item) => [
+        String(item.requirementId),
+        String(item.status || ""),
+      ]),
+    );
+    const receiptAssessmentRows = requirementResultRows.map((item) => ({
+      ...item,
+      status:
+        requirementStatusesById.get(String(item.requirementId)) || item.status,
+      optional: item.optional === true || item.status === "OPTIONAL",
+    }));
+    const receiptSections =
+      buildReceiptVerificationSections(receiptAssessmentRows);
+    const renderReceiptRows = (rows, section) =>
+      rows.length
+        ? rows
+            .map((item) => {
+              const filenames = (item.documents || [])
+                .map((document) => document.fileName)
+                .filter(Boolean)
+                .map(escapeHtml)
+                .join(", ");
+              const points =
+                section === "missing"
+                  ? `0 / ${item.configuredPoints ?? 0}`
+                  : `${item.earnedPoints ?? 0} / ${item.configuredPoints ?? 0}`;
+              const statusLabel = bilingualStatusLabel(
+                section === "missing" ? "MISSING" : item.status,
+                receiptLanguage,
+              );
+              return `<div class="receipt-document-row ${section}-row">
+                <span class="receipt-number">${item.receiptNumber}</span>
+                <div class="receipt-document">
+                  <strong class="receipt-document-name">${escapeHtml(bilingualDocumentName(item.name || "Document", receiptLanguage))}</strong>
+                  ${filenames ? `<small class="receipt-filenames">${filenames}</small>` : ""}
+                </div>
+                <span class="status-badge ${section === "missing" ? "missing" : "verified"}">${escapeHtml(statusLabel)}</span>
+                <strong class="receipt-score">${escapeHtml(points)}</strong>
+              </div>`;
+            })
+            .join("")
+        : section === "verify"
+          ? `<p class="receipt-empty">${text("No verified documents.", "មិនមានឯកសារដែលបានផ្ទៀងផ្ទាត់")}</p>`
+          : `<p class="receipt-empty">${text("No required documents missing.", "មិនខ្វះឯកសារដែលត្រូវការ")}</p>`;
+    const verificationSections = `
+      <div class="verification-columns">
+        <section class="verification-panel verify-panel">
+          <div class="receipt-column-heading"><span class="receipt-heading-badge">✓</span><span class="receipt-heading-text">${text("VERIFY", "បានផ្ទៀងផ្ទាត់")}</span></div>
+          <div class="receipt-list-header"><span class="receipt-header-cell">${text("No.", "ល.រ")}</span><span class="receipt-header-cell">${text("Document Type", "ប្រភេទឯកសារ")}</span><span class="receipt-header-cell">${text("Status", "ស្ថានភាព")}</span><span class="receipt-header-cell receipt-score-header">${text("Score", "ពិន្ទុ")}</span></div>
+          <div class="receipt-document-list">${renderReceiptRows(receiptSections.verify, "verify")}</div>
+        </section>
+        <section class="verification-panel missing-panel">
+          <div class="receipt-column-heading"><span class="receipt-heading-badge">!</span><span class="receipt-heading-text">${text("MISSING", "ខ្វះឯកសារ")}</span></div>
+          <div class="receipt-list-header"><span class="receipt-header-cell">${text("No.", "ល.រ")}</span><span class="receipt-header-cell">${text("Document Type", "ប្រភេទឯកសារ")}</span><span class="receipt-header-cell">${text("Status", "ស្ថានភាព")}</span><span class="receipt-header-cell receipt-score-header">${text("Score", "ពិន្ទុ")}</span></div>
+          <div class="receipt-document-list">${renderReceiptRows(receiptSections.missing, "missing")}</div>
+        </section>
+      </div>`;
+    const scoreCardClass = ["VERIFIED", "READY_FOR_STAFF_REVIEW"].includes(
+      reportStatus,
+    )
+      ? "success"
+      : reportStatus === "REJECTED"
+        ? "rejected"
+        : "pending";
     const printFrame = document.createElement("iframe");
-    printFrame.title = "Invoice print";
+    printFrame.title = text("Invoice print", "បោះពុម្ពវិក្កយបត្រ");
     printFrame.setAttribute("aria-hidden", "true");
     Object.assign(printFrame.style, {
       position: "fixed",
@@ -419,74 +605,146 @@ export default function VerificationResultsPage({ profile = {} }) {
     }
     printDocument.open();
     printDocument.write(`<!doctype html>
-      <html>
+      <html lang="${receiptLanguage === "khmer" ? "km" : "en"}">
         <head>
           <meta charset="utf-8" />
           <title>${escapeHtml(invoiceReference)}</title>
           <style>
+            @font-face { font-family: "Noto Sans Khmer"; src: url("${notoSansKhmerRegular}") format("truetype"); font-style: normal; font-weight: 400; font-display: swap; }
+            @font-face { font-family: "Noto Sans Khmer"; src: url("${notoSansKhmerBold}") format("truetype"); font-style: normal; font-weight: 700; font-display: swap; }
             @page { size: A4; margin: 8mm; }
             * { box-sizing: border-box; }
-            body { margin: 0; color: #26344d; font-family: Arial, sans-serif; font-size: 10px; background: #fff; }
-            .sheet { width: 100%; height: 277mm; overflow: hidden; border: 1px solid #dfe7f5; }
-            .top { position: relative; height: 118px; overflow: hidden; border-bottom: 1px solid #dbe7ff; background: linear-gradient(135deg, #eef6ff 0%, #fff 58%, #eef5ff 100%); }
+            body { margin: 0; color: #26344d; font-family: Arial, "Noto Sans Khmer", sans-serif; font-size: 10px; background: #fff; }
+            .sheet { width: 100%; overflow: visible; border: 1px solid #dfe7f5; }
+            .top { position: relative; height: 118px; flex: 0 0 118px; overflow: hidden; border-bottom: 1px solid #dbe7ff; background: linear-gradient(135deg, #eef6ff 0%, #fff 58%, #eef5ff 100%); }
             .top:before { content: ""; position: absolute; width: 290px; height: 90px; right: -70px; top: -58px; border: 12px solid #b9d5fb; border-radius: 0 0 0 180px; transform: rotate(-8deg); }
             .top:after { content: ""; position: absolute; width: 260px; height: 40px; right: -50px; top: 18px; border-top: 9px solid #3b82d0; border-radius: 50%; transform: rotate(-12deg); }
             .brand { position: absolute; z-index: 2; left: 22px; top: 20px; display: flex; align-items: center; gap: 12px; }
             .logo { width: 72px; height: 72px; border-radius: 12px; object-fit: contain; background: #111a2d; }
             .brand-text strong { display: block; color: #22569d; font-size: 27px; line-height: 1; }
-            .brand-text span { display: block; margin-top: 4px; color: #314a6b; font-size: 9px; }
-            .contact { position: absolute; z-index: 3; right: 22px; top: 26px; color: #315d96; font-size: 9px; line-height: 1.8; text-align: right; }
+            .contact { position: absolute; z-index: 3; right: 22px; top: 26px; max-width: 300px; color: #315d96; font-size: 8px; line-height: 1.65; text-align: right; }
             .contact strong { color: #173d70; }
-            .invoice-title { display: flex; height: 68px; align-items: center; justify-content: space-between; border-top: 1px solid #8ab0df; margin: 12px 22px 0; }
-            .title-left { display: flex; height: 48px; align-items: center; gap: 10px; border-radius: 8px; padding: 0 14px; color: #fff; background: #214f94; }
+            .invoice-title { display: flex; height: 68px; flex: 0 0 68px; align-items: center; justify-content: space-between; border-top: 1px solid #8ab0df; margin: 12px 22px 0; }
+            .title-left { display: flex; min-height: 48px; align-items: center; gap: 10px; border-radius: 8px; padding: 6px 14px; color: #fff; background: #214f94; }
             .title-icon { width: 27px; height: 31px; border: 2px solid #fff; border-radius: 4px; position: relative; }
             .title-icon:before { content: ""; position: absolute; left: 5px; right: 5px; top: 8px; height: 2px; background: #fff; box-shadow: 0 6px #fff, 0 12px #fff; }
             .title-left strong { display: block; font-size: 17px; letter-spacing: 1px; }
-            .title-left span { display: block; margin-top: 3px; font-size: 8px; }
-            .invoice-meta { text-align: right; color: #314a6b; font-size: 10px; line-height: 1.65; }
+            .title-subtitle { display: block; margin-top: 3px; font-size: 8px; line-height: 1.35; }
+            .title-subtitle small { display: block; margin-top: 2px; font-family: "Noto Sans Khmer", sans-serif; font-size: 8px; }
+            .invoice-meta { max-width: 290px; text-align: right; color: #314a6b; font-size: 9px; line-height: 1.65; }
             .invoice-meta strong { color: #173d70; }
-            .content { height: 180mm; display: flex; flex-direction: column; padding: 0 22px 16px; }
-            .applicant-row { display: grid; grid-template-columns: minmax(0, 1fr) 160px; gap: 12px; margin-top: 8px; }
+            .invoice-meta small { font-family: "Noto Sans Khmer", sans-serif; font-size: 8px; font-weight: 400; }
+            .content { display: flex; flex-direction: column; padding: 0 22px 16px; }
+            .applicant-row { display: grid; grid-template-columns: minmax(0, 1fr) 184px; gap: 12px; margin-top: 10px; align-items: stretch; }
             .section { overflow: hidden; border: 1px solid #dde6f4; border-radius: 8px; }
-            .section-title { display: flex; height: 36px; align-items: center; gap: 8px; padding: 0 12px; color: #fff; background: linear-gradient(90deg, #1e4f9a, #2e67ad); font-size: 12px; font-weight: 800; }
+            .section-title { display: flex; min-height: 36px; align-items: center; gap: 8px; padding: 5px 12px; color: #fff; background: linear-gradient(90deg, #1e4f9a, #2e67ad); font-size: 12px; font-weight: 800; }
             .section-icon { width: 18px; height: 18px; border: 1px solid #fff; border-radius: 3px; position: relative; }
-            .app-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0 12px; padding: 7px 10px 8px; }
-            .app-field { display: grid; grid-template-columns: 118px 1fr; min-height: 34px; align-items: center; border-bottom: 1px solid #edf1f7; }
-            .app-field:last-child, .app-field:nth-last-child(2) { border-bottom: 0; }
-            .app-field span { color: #35517a; font-size: 9px; }
-            .app-field strong { color: #26344d; font-size: 10px; }
-            .verification { display: grid; height: 100%; place-items: center; border: 1px solid #a8d6b5; border-radius: 8px; color: #1b9a55; background: #eaf8ef; text-align: center; }
+            .section-title-text { display: grid; gap: 2px; line-height: 1.2; }
+            .section-title-text small { font-family: "Noto Sans Khmer", sans-serif; font-size: 8px; font-weight: 400; }
+            .applicant-body { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr) 154px; gap: 12px; align-items: center; padding: 10px 12px; }
+            .app-grid { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr); gap: 0; }
+            .app-field { display: grid; min-width: 0; grid-template-columns: 112px minmax(0, 1fr); min-height: 31px; align-items: center; gap: 6px; border-bottom: 1px solid #edf1f7; }
+            .app-field:last-child { border-bottom: 0; }
+            .app-field > span { color: #35517a; font-size: 9px; line-height: 1.2; }
+            .app-field > span small { display: block; margin-top: 2px; color: #526783; font-family: "Noto Sans Khmer", sans-serif; font-size: 8px; line-height: 1.25; }
+            .app-field strong { min-width: 0; overflow-wrap: anywhere; color: #26344d; font-size: 11px; }
+            .app-field.applicant-name strong { color: #173d70; font-size: 13px; font-weight: 800; }
+            .photo-column { display: grid; justify-items: center; gap: 5px; }
+            .photo-label { display: grid; gap: 2px; color: #526783; font-size: 8px; text-align: center; }
+            .photo-label small { font-family: "Noto Sans Khmer", sans-serif; font-size: 8px; }
+            .applicant-photo { display: block; width: 146px; height: 194px; border: 1px solid #cbd6e5; border-radius: 5px; background: #f1f5f9; object-fit: cover; }
+            .photo-placeholder { display: flex; width: 146px; height: 194px; flex-direction: column; align-items: center; justify-content: center; gap: 5px; border: 1px solid #cbd6e5; border-radius: 5px; padding: 10px; color: #64748b; background: #f1f5f9; text-align: center; font-size: 10px; line-height: 1.4; }
+            .photo-placeholder small { font-family: "Noto Sans Khmer", sans-serif; font-size: 9px; }
+            .verification { display: grid; min-height: 100%; place-items: center; border: 1px solid; border-radius: 8px; padding: 12px 8px; text-align: center; }
+            .verification.success { border-color: #a8d6b5; color: #1b9a55; background: #eaf8ef; }
+            .verification.pending { border-color: #f2d18a; color: #9a6508; background: #fff8e8; }
+            .verification.rejected { border-color: #f0b5b5; color: #b42323; background: #fff0f0; }
             .score-row { display: flex; align-items: center; justify-content: center; gap: 7px; }
             .shield { width: 34px; height: 38px; border-radius: 4px 4px 12px 12px; color: #fff; background: #22a55a; clip-path: polygon(50% 0, 92% 16%, 82% 72%, 50% 100%, 18% 72%, 8% 16%); text-align: center; line-height: 38px; font-size: 16px; }
-            .verification strong { color: #159447; font-size: 30px; line-height: 1; }
-            .verification span { display: block; color: #2d5d47; font-size: 9px; }
+            .verification .score-row > strong { font-size: 30px; line-height: 1; }
+            .verification span { display: block; font-size: 9px; }
+            .verification-label { display: block; margin-top: 3px; }
+            .verification-label strong { display: block; font-size: 9px; line-height: 1.25; }
+            .verification-label small, .completeness-line small { display: block; margin-top: 2px; font-family: "Noto Sans Khmer", sans-serif; font-size: 7px; line-height: 1.2; }
+            .completeness-line { display: flex; align-items: center; justify-content: center; gap: 4px; margin-top: 6px; font-size: 7px; line-height: 1.2; }
+            .completeness-line span { font-size: 7px; text-align: left; }
+            .completeness-line > strong { color: #173d70; font-size: 9px; white-space: nowrap; }
+            .application-status-label { margin: 5px 0 3px; color: #526783; font-size: 7px; line-height: 1.2; }
             .progress { width: 110px; height: 5px; overflow: hidden; border-radius: 99px; background: #dbe8df; margin: 6px auto 4px; }
             .progress div { height: 100%; border-radius: 99px; background: #22a55a; }
-            .status { display: inline-block; border-radius: 4px; padding: 4px 7px; color: #fff; background: #1f9e57; font-size: 8px; font-weight: 800; }
-            .invoice-table { margin-top: 10px; border: 1px solid #bfcde0; border-radius: 8px; overflow: hidden; }
-            table { width: 100%; border-collapse: collapse; }
-            th { height: 36px; color: #314b70; background: #edf3fb; text-align: left; font-size: 10px; }
-            th:last-child, td:last-child { width: 150px; text-align: right; }
-            th:first-child, td:first-child { width: 35px; text-align: center; }
-            th:nth-child(2), td:nth-child(2) { text-align: left; }
-            td { height: 38px; border-bottom: 1px solid #edf1f7; color: #26344d; font-size: 10px; }
-            tr:last-child td { border-bottom: 0; }
-            .summary td { height: 24px; border: 0; background: #f7faff; font-weight: 800; }
-            .summary .total-label, .summary .total-value { color: #2153a1; background: #eaf1ff; font-size: 11px; }
-            .bottom-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
-            .payment-grid { display: grid; grid-template-columns: 118px 1fr; gap: 0 8px; padding: 7px 10px; }
-            .payment-grid span { color: #35517a; font-size: 9px; }
-            .payment-grid strong { color: #26344d; font-size: 10px; }
-            .terms { padding: 7px 10px 5px; }
-            .terms ol { margin: 0; padding-left: 17px; color: #3e4c60; font-size: 8.5px; line-height: 1.65; }
-            .footer { display: flex; height: 82px; align-items: flex-end; justify-content: space-between; margin-top: auto; border-bottom: 1px solid #2d63a7; }
-            .qr { width: 55px; height: 55px; border: 5px solid #17213a; box-shadow: inset 0 0 0 3px #fff; background: repeating-linear-gradient(90deg,#17213a 0 4px,#fff 4px 8px,#17213a 8px 10px,#fff 10px 14px); }
-            .thank-you { color: #314a6b; text-align: center; font-size: 9px; font-style: italic; }
-            .thank-you strong { display: block; color: #1f568e; }
-            .signature { width: 150px; color: #315d96; text-align: right; font-size: 7px; }
-            .signature-line { height: 28px; border-bottom: 1px solid #8da0ba; font-size: 9px; }
-            .agency-name { color: #26344d; font-size: 8px; font-weight: 800; }
-            @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
+            .status { display: inline-block; max-width: 160px; border-radius: 4px; padding: 4px 7px; color: #fff; font-size: 7px; font-weight: 800; line-height: 1.3; }
+            .verification.success .shield, .verification.success .progress div, .status.success { background: #22a55a; }
+            .verification.pending .shield, .verification.pending .progress div, .status.pending { background: #d97706; }
+            .verification.rejected .shield, .verification.rejected .progress div, .status.rejected { background: #dc2626; }
+            .verification.success strong { color: #159447; }
+            .verification.pending strong { color: #9a6508; }
+            .verification.rejected strong { color: #b42323; }
+            .verification-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 12px; margin-top: 12px; }
+            .verification-panel { min-width: 0; border: 1px solid #d5deeb; border-radius: 8px; }
+            .receipt-column-heading { display: flex; min-height: 36px; align-items: center; gap: 8px; padding: 5px 11px; font-size: 12px; font-weight: 800; letter-spacing: .5px; break-after: avoid; page-break-after: avoid; }
+            .verify-panel .receipt-column-heading { color: #166534; background: #eaf8ef; border-bottom: 1px solid #ccebd5; }
+            .missing-panel .receipt-column-heading { color: #991b1b; background: #fff0f0; border-bottom: 1px solid #f3d0d0; }
+            .receipt-heading-badge { display: inline-flex; width: 18px; height: 18px; align-items: center; justify-content: center; border-radius: 50%; color: #fff; font-size: 11px; }
+            .verify-panel .receipt-heading-badge { background: #22a55a; }
+            .missing-panel .receipt-heading-badge { background: #dc2626; }
+            .receipt-heading-text { display: grid; gap: 2px; line-height: 1.15; }
+            .receipt-heading-text small { font-family: "Noto Sans Khmer", sans-serif; font-size: 8px; font-weight: 500; letter-spacing: 0; }
+            .receipt-list-header { display: grid; grid-template-columns: 16px minmax(0, 1fr) 76px max-content; align-items: center; gap: 5px; border-bottom: 1px solid #dfe7f1; padding: 6px 8px; color: #314b70; background: #f7f9fc; }
+            .receipt-header-cell { display: grid; min-width: 0; gap: 2px; font-size: 7px; line-height: 1.15; }
+            .receipt-header-cell strong { font-size: 7px; }
+            .receipt-header-cell small { color: #526783; font-family: "Noto Sans Khmer", sans-serif; font-size: 7px; }
+            .receipt-score-header { text-align: right; }
+            .receipt-document-list { min-width: 0; }
+            .receipt-document-row { display: grid; min-width: 0; grid-template-columns: 16px minmax(0, 1fr) 76px max-content; align-items: start; gap: 5px; border-bottom: 1px solid #edf1f7; padding: 8px; color: #26344d; font-size: 9px; break-inside: avoid; page-break-inside: avoid; }
+            .receipt-document-row:last-child { border-bottom: 0; }
+            .receipt-number { color: #526783; font-weight: 800; }
+            .verify-row .receipt-number { color: #168044; }
+            .missing-row .receipt-number { color: #b42323; }
+            .receipt-document { min-width: 0; }
+            .receipt-document-name { display: block; overflow-wrap: anywhere; font-weight: 700; }
+            .receipt-filenames { display: block; margin-top: 3px; color: #64748b; font-size: 9px; line-height: 1.35; overflow-wrap: anywhere; }
+            .receipt-score { justify-self: end; color: #314a6b; font-size: 9px; text-align: right; white-space: nowrap; }
+            .status-badge { display: inline-flex; max-width: 76px; align-items: center; justify-content: center; border-radius: 6px; padding: 3px 4px; font-size: 7.5px; font-weight: 800; line-height: 1.3; text-align: center; overflow-wrap: anywhere; }
+            .status-badge.verified { color: #166534; background: #dcfce7; }
+            .status-badge.missing { color: #991b1b; background: #fee2e2; }
+            .status-badge small { display: block; font-family: "Noto Sans Khmer", sans-serif; font-size: 6px; font-weight: 500; }
+            .receipt-empty { margin: 0; padding: 12px 9px; color: #64748b; font-size: 9px; font-style: italic; line-height: 1.4; }
+            .receipt-empty small { display: block; margin-top: 3px; font-family: "Noto Sans Khmer", sans-serif; font-size: 8px; font-style: normal; }
+            .footer { display: grid; min-height: 68px; grid-template-columns: minmax(0, 1fr) 180px; align-items: end; gap: 18px; margin-top: 14px; border-bottom: 1px solid #2d63a7; padding-bottom: 8px; }
+            .thank-you { color: #314a6b; text-align: center; font-size: 10px; font-style: italic; line-height: 1.4; }
+            .thank-you strong, .thank-you span { display: block; color: #1f568e; }
+            .thank-you small { display: block; color: #526783; font-family: "Noto Sans Khmer", sans-serif; font-size: 8px; font-style: normal; }
+            .signature { width: 100%; color: #315d96; text-align: center; }
+            .signature-line { height: 22px; border-bottom: 1px solid #8da0ba; }
+            .signature-label { margin-top: 5px; color: #526783; font-size: 8px; font-weight: 700; }
+            .signature-label small { font-family: "Noto Sans Khmer", sans-serif; font-size: 8px; font-weight: 500; }
+            .signature-company { margin-top: 2px; color: #173d70; font-size: 10px; font-weight: 800; letter-spacing: .5px; }
+            .applicant-row, .footer { break-inside: avoid; page-break-inside: avoid; }
+            @media screen and (max-width: 640px) {
+              .applicant-row { grid-template-columns: minmax(0, 1fr); }
+              .verification-columns { grid-template-columns: minmax(0, 1fr); }
+              .verification { min-height: 120px; }
+              .applicant-body { grid-template-columns: minmax(0, 1fr) 132px; }
+              .applicant-photo, .photo-placeholder { width: 126px; height: 168px; }
+              .app-field { grid-template-columns: 100px minmax(0, 1fr); }
+            }
+            @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } .verification-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+            html[lang="km"] body { font-family: "Noto Sans Khmer", Arial, sans-serif; line-height: 1.45; }
+            html[lang="km"] :is(.title-subtitle small, .invoice-meta small, .section-title-text small, .app-field > span small, .photo-label small, .photo-placeholder small, .verification-label small, .completeness-line small, .receipt-heading-text small, .receipt-header-cell small, .status-badge small, .receipt-empty small, .thank-you small, .signature-label small) { font-family: "Noto Sans Khmer", sans-serif; font-size: 8px; line-height: 1.4; letter-spacing: 0; }
+            html[lang="km"] .section-title { min-height: 40px; line-height: 1.4; }
+            html[lang="km"] .app-field { min-height: 38px; padding-block: 3px; }
+            html[lang="km"] .app-field > span { line-height: 1.35; }
+            html[lang="km"] .verification-label { line-height: 1.4; }
+            html[lang="km"] .verification-columns { gap: 10px; }
+            html[lang="km"] .receipt-column-heading { min-height: 40px; line-height: 1.4; letter-spacing: 0; }
+            html[lang="km"] .receipt-header-cell { font-size: 8px; line-height: 1.35; }
+            html[lang="km"] .receipt-header-cell strong { font-size: 8px; }
+            html[lang="km"] .receipt-document-row { font-size: 9px; line-height: 1.45; }
+            html[lang="km"] .receipt-filenames { font-size: 8.5px; line-height: 1.45; }
+            html[lang="km"] .status-badge { max-width: 90px; min-width: 64px; line-height: 1.45; }
+            html[lang="km"] .status-badge small { font-size: 7px; }
+            html[lang="km"] .footer { min-height: 76px; }
+            html[lang="km"] .thank-you { line-height: 1.5; }
           </style>
         </head>
         <body>
@@ -496,91 +754,77 @@ export default function VerificationResultsPage({ profile = {} }) {
                 <img class="logo" src="/global-eagle-logo.jpg" alt="GLOBAL EAGLE" />
                 <div class="brand-text">
                   <strong>GLOBAL EAGLE</strong>
-                  <span>Visa Application &amp; Document Processing Services</span>
-                  <span><b>Your Trusted Visa Service Partner</b></span>
                 </div>
               </div>
               <div class="contact">
-                <strong>☎ &nbsp; +855 23 999 999</strong><br />
-                <strong>✉ &nbsp; info@visadoc.ai</strong><br />
-                <strong>⌖ &nbsp; Phnom Penh, Cambodia</strong>
+                <strong>☎ &nbsp; ${text("Tel", "ទូរស័ព្ទ")}: +855 23 999 999</strong><br />
+                <strong>✉ &nbsp; ${text("Email", "អ៊ីមែល")}: info@visadoc.ai</strong><br />
+                <strong>⌖ &nbsp; ${text("Address", "អាសយដ្ឋាន")}: ${text("Phnom Penh, Cambodia", "ភ្នំពេញ កម្ពុជា")}</strong>
               </div>
             </header>
 
             <div class="invoice-title">
               <div class="title-left">
                 <span class="title-icon"></span>
-                <div><strong>VISA INVOICE</strong><span>Visa Application Assessment Report</span></div>
+                <div>
+                  <strong>VISA INVOICE</strong>
+                  <span class="title-subtitle">${text("Visa Application Assessment Report", "របាយការណ៍វាយតម្លៃពាក្យស្នើសុំ VISA")}</span>
+                </div>
               </div>
               <div class="invoice-meta">
-                <div><strong>Invoice No:</strong> ${escapeHtml(invoiceReference)}</div>
-                <div><strong>Issue Date:</strong> ${escapeHtml(issueDate)}</div>
-                <div><strong>Due Date:</strong> ${escapeHtml(dueDate)}</div>
+                <div><strong>${text("Invoice No.", "លេខវិក្កយបត្រ")}:</strong> ${escapeHtml(invoiceReference)}</div>
+                <div><strong>${text("Issue Date", "កាលបរិច្ឆេទចេញ")}:</strong> ${escapeHtml(issueDate)}</div>
+                <div><strong>${text("Due Date", "កាលបរិច្ឆេទកំណត់")}:</strong> ${escapeHtml(dueDate)}</div>
               </div>
             </div>
 
             <div class="content">
               <div class="applicant-row">
                 <section class="section">
-                  <div class="section-title"><span class="section-icon"></span> Applicant Information</div>
-                  <div class="app-grid">
-                    <div class="app-field"><span>Applicant Name</span><strong>: ${escapeHtml(applicant.fullName || "—")}</strong></div>
-                    <div class="app-field"><span>Destination Country</span><strong>: ${escapeHtml(application.destination || "—")}</strong></div>
-                    <div class="app-field"><span>Passport Number</span><strong>: ${escapeHtml(applicant.passportNumber || "—")}</strong></div>
-                    <div class="app-field"><span>Visa Type</span><strong>: ${escapeHtml(application.visaTypeName || "—")}</strong></div>
-                    <div class="app-field"><span>Nationality</span><strong>: ${escapeHtml(applicant.nationality || "—")}</strong></div>
-                    <div class="app-field"><span>Application ID</span><strong>: ${escapeHtml(application.applicationNumber || application.id || "—")}</strong></div>
+                  <div class="section-title">
+                    <span class="section-icon"></span>
+                    <span class="section-title-text">${text("Applicant Information", "ព័ត៌មានអ្នកដាក់ពាក្យ")}</span>
+                  </div>
+                  <div class="applicant-body">
+                    <div class="app-grid">
+                      <div class="app-field applicant-name"><span>${text("Applicant Name", "ឈ្មោះអ្នកដាក់ពាក្យ")}</span><strong>: ${escapeHtml(applicant.fullName || "—")}</strong></div>
+                      <div class="app-field"><span>${text("Destination Country", "ប្រទេសគោលដៅ")}</span><strong>: ${escapeHtml(application.destination || "—")}</strong></div>
+                      <div class="app-field"><span>${text("Passport Number", "លេខលិខិតឆ្លងដែន")}</span><strong>: ${escapeHtml(applicant.passportNumber || "—")}</strong></div>
+                      <div class="app-field"><span>${text("Visa Type", "ប្រភេទ VISA")}</span><strong>: ${escapeHtml(application.visaTypeName || "—")}</strong></div>
+                      <div class="app-field"><span>${text("Nationality", "សញ្ជាតិ")}</span><strong>: ${escapeHtml(applicant.nationality || "—")}</strong></div>
+                      <div class="app-field"><span>${text("Application ID", "លេខសម្គាល់ពាក្យស្នើសុំ")}</span><strong>: ${escapeHtml(application.applicationNumber || application.id || "—")}</strong></div>
+                    </div>
+                    <div class="photo-column">
+                      <span class="photo-label">${text("Applicant Photo", "រូបថតអ្នកដាក់ពាក្យ")}</span>
+                      ${applicantPhotoStatus === "ready"
+                        ? `<img class="applicant-photo" src="${escapeHtml(applicantPhoto.url)}" alt="${text("Applicant photo", "រូបថតអ្នកដាក់ពាក្យ")}" />`
+                        : `<div class="photo-placeholder" role="img" aria-label="${text("Photo Not Available", "រូបថតមិនមាន")}">${text("Photo Not Available", "រូបថតមិនមាន")}</div>`}
+                    </div>
                   </div>
                 </section>
-                <section class="verification">
+                <section class="verification ${scoreCardClass}">
                   <div>
                     <div class="score-row"><span class="shield">✓</span><strong>${Math.round(verificationPercent)}%</strong></div>
-                    <span>Submission completeness</span>
+                    <span class="verification-label"><strong>${text("Verification Score", "ពិន្ទុវាយតម្លៃឯកសារ")}</strong></span>
                     <div class="progress"><div style="width:${Math.max(0, Math.min(100, verificationPercent))}%"></div></div>
-                    <div class="status">${escapeHtml(approved ? "READY FOR STAFF REVIEW" : verificationStatus.toUpperCase())}</div>
+                    <div class="completeness-line"><span>${text("Submission Completeness", "ភាពពេញលេញនៃឯកសារ")}</span><strong>${escapeHtml(submissionCompletenessText)}</strong></div>
+                    <div class="application-status-label">${text("Application Status", "ស្ថានភាពពាក្យស្នើសុំ")}</div>
+                    <div class="status ${scoreCardClass}">${escapeHtml(bilingualStatusLabel(reportStatus, receiptLanguage))}</div>
                   </div>
                 </section>
               </div>
 
-              <section class="invoice-table">
-                <div class="section-title"><span class="section-icon"></span> Verification Details</div>
-                <table>
-                  <thead><tr><th>#</th><th>Document Type</th><th>Status</th><th>Score</th><th>Remarks</th></tr></thead>
-                  <tbody>${verificationRows}</tbody>
-                </table>
-              </section>
-
-              <div class="bottom-row">
-                <section class="section">
-                  <div class="section-title"><span class="section-icon"></span> Payment Information</div>
-                  <div class="payment-grid">
-                    <span>Payment Method</span><strong>: Not recorded</strong>
-                    <span>Payment Status</span><strong>: ${escapeHtml(finalized ? "Paid" : "Unpaid")}</strong>
-                    <span>Amount Paid</span><strong>: Not recorded</strong>
-                    <span>Balance Due</span><strong>: Not recorded</strong>
-                  </div>
-                </section>
-                <section class="section">
-                  <div class="section-title"><span class="section-icon"></span> Terms &amp; Conditions</div>
-                  <div class="terms">
-                    <ol>
-                      <li>Payment must be made by the due date stated above.</li>
-                      <li>Government visa fees are subject to the applicable embassy or immigration authority.</li>
-                      <li>Service fees are separate from government visa fees.</li>
-                      <li>Visa approval is determined solely by the relevant immigration authority. Payment does not guarantee visa approval.</li>
-                      <li>Refunds are subject to the applicable service agreement and refund policy.</li>
-                    </ol>
-                  </div>
-                </section>
-              </div>
+              ${verificationSections}
 
               <footer class="footer">
-                <div class="qr"></div>
-                <div class="thank-you"><strong>Thank you for choosing GLOBAL EAGLE</strong><span>Visa Application &amp; Document Processing</span></div>
+                <div class="thank-you">
+                  <strong>${text("Thank you for choosing GLOBAL EAGLE", "សូមអរគុណដែលបានជ្រើសរើស GLOBAL EAGLE")}</strong>
+                  <span>${text("Visa Application & Document Processing", "សេវាកម្មដាក់ពាក្យ VISA និងដំណើរការឯកសារ")}</span>
+                </div>
                 <div class="signature">
                   <div class="signature-line"></div>
-                  <div class="agency-name">Authorized Signature</div>
-                  <div>GLOBAL EAGLE</div>
+                  <div class="signature-label">${text("Authorized Signature", "ហត្ថលេខាអ្នកមានសិទ្ធិអនុម័ត")}</div>
+                  <div class="signature-company">GLOBAL EAGLE</div>
                 </div>
               </footer>
             </div>
@@ -594,11 +838,51 @@ export default function VerificationResultsPage({ profile = {} }) {
       setError("Unable to prepare the invoice for printing.");
       return;
     }
+    await Promise.all(
+      Array.from(printDocument.images).map(async (image) => {
+        try {
+          await image.decode();
+        } catch {
+          if (image.classList.contains("applicant-photo")) {
+            const placeholder = printDocument.createElement("div");
+            placeholder.className = "photo-placeholder";
+            placeholder.setAttribute("role", "img");
+            const photoUnavailable = localizeReceiptText(
+              "Photo Not Available",
+              "រូបថតមិនមាន",
+              receiptLanguage,
+            );
+            placeholder.setAttribute("aria-label", photoUnavailable);
+            placeholder.textContent = photoUnavailable;
+            image.replaceWith(placeholder);
+          } else {
+            image.remove();
+            setError("The Global Eagle logo could not be loaded for printing.");
+          }
+        }
+      }),
+    );
+    try {
+      if (printDocument.fonts) {
+        await printDocument.fonts.load('400 10px "Noto Sans Khmer"');
+        await printDocument.fonts.load('700 10px "Noto Sans Khmer"');
+        await printDocument.fonts.ready;
+      }
+    } catch {
+      printFrame.remove();
+      setError("Unable to load Khmer fonts for printing. Please try again.");
+      return;
+    }
+    await new Promise((resolve) => {
+      printWindow.requestAnimationFrame(() =>
+        printWindow.requestAnimationFrame(resolve),
+      );
+    });
     window.setTimeout(() => {
       printWindow.focus();
       printWindow.print();
       window.setTimeout(() => printFrame.remove(), 1000);
-    }, 250);
+    }, 0);
   };
   const pdfAction = printReport;
   const groupedVerificationDocuments = groupVerificationDocuments(
@@ -629,7 +913,7 @@ export default function VerificationResultsPage({ profile = {} }) {
     }
     if (normalized === "VERIFIED" || normalized === "PASS") {
       return {
-        label: "Verified",
+        label: t("verificationLabelVerified"),
         icon: CheckCircle2,
         badge: "bg-emerald-50 text-emerald-700",
         border: "border-emerald-200",
@@ -637,7 +921,7 @@ export default function VerificationResultsPage({ profile = {} }) {
     }
     if (normalized === "REJECTED" || normalized === "FAIL") {
       return {
-        label: "Rejected",
+        label: t("verificationLabelRejected"),
         icon: CircleX,
         badge: "bg-red-50 text-red-700",
         border: "border-red-200",
@@ -645,7 +929,7 @@ export default function VerificationResultsPage({ profile = {} }) {
     }
     if (normalized === "NOT_UPLOADED" || normalized === "MISSING") {
       return {
-        label: "Missing",
+        label: t("verificationLabelMissing"),
         icon: FileText,
         badge: "bg-slate-100 text-slate-600",
         border: "border-slate-200",
@@ -653,14 +937,17 @@ export default function VerificationResultsPage({ profile = {} }) {
     }
     if (normalized === "UPLOADED") {
       return {
-        label: "Uploaded",
+        label: t("verificationLabelUploaded"),
         icon: CheckCircle2,
         badge: "bg-emerald-50 text-emerald-700",
         border: "border-emerald-200",
       };
     }
     return {
-      label: normalized === "NEEDS_REVIEW" ? "Pending review" : "Processing",
+      label:
+        normalized === "NEEDS_REVIEW"
+          ? t("verificationLabelPendingReview")
+          : t("verificationLabelProcessing"),
       icon: Hourglass,
       badge: "bg-amber-50 text-amber-700",
       border: "border-amber-200",
@@ -695,7 +982,7 @@ export default function VerificationResultsPage({ profile = {} }) {
             </span>
             {item.isAdditionalDocument && (
               <span className="mt-1 inline-flex rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700">
-                Additional Document
+                {t("verificationAdditionalDocument")}
                 {employmentTypeLabel(item.employmentType)
                   ? ` · ${employmentTypeLabel(item.employmentType)}`
                   : ""}
@@ -704,14 +991,14 @@ export default function VerificationResultsPage({ profile = {} }) {
             {isBankStatement && (
               <>
                 <span className="mt-1 block text-xs text-slate-600">
-                  Applicant: {bankDocumentDetails.applicantName} · Account
-                  holder: {bankDocumentDetails.accountHolderName}
+                  {t("verificationApplicantLabel")}: {bankDocumentDetails.applicantName} · {t("verificationAccountHolder")}:
+                  {" "}{bankDocumentDetails.accountHolderName}
                 </span>
               </>
             )}
           </span>
           <span className="text-xs text-slate-600">
-            Document status:{" "}
+            {t("verificationDocumentStatus")}:{" "}
             {isBankStatement
               ? item.status
               : item.verificationStatus || item.status || "UPLOADED"}
@@ -720,7 +1007,7 @@ export default function VerificationResultsPage({ profile = {} }) {
         <div className="mt-4 space-y-4">
           {!isBankStatement && (
             <p className="text-sm font-semibold text-slate-800">
-              Uploaded as evidence only; document contents are not analyzed.
+              {t("verificationUploadedEvidenceOnly")}
             </p>
           )}
           {isBankStatement &&
@@ -776,7 +1063,7 @@ export default function VerificationResultsPage({ profile = {} }) {
             Object.keys(item.extractedFields || {}).length > 0 && (
             <details className="rounded-lg bg-slate-50 p-3">
               <summary className="cursor-pointer text-sm font-semibold text-slate-800">
-                Extracted fields
+                {t("verificationExtractedFields")}
               </summary>
               <dl className="mt-3 grid gap-2 text-xs sm:grid-cols-2">
                 {Object.entries(item.extractedFields).map(([key, value]) => (
@@ -848,17 +1135,16 @@ export default function VerificationResultsPage({ profile = {} }) {
         <div className="flex items-center gap-3">
           <div>
             <p className="verification-breadcrumb text-xs font-semibold text-blue-700">
-              Visa Applications <span aria-hidden="true">›</span> Verification
-              Results
+              {t("visaApplicationsTitle")} <span aria-hidden="true">›</span> {t("verificationResultsTitle")}
             </p>
             <h1 className="text-2xl font-bold text-slate-900">
-              Application assessment
+              {t("applicationAssessmentTitle")}
             </h1>
             <p className="text-sm text-slate-600">
               {applicant.fullName || "Applicant"} ·{" "}
               {application.visaTypeName ||
                 application.destination ||
-                "Visa type unavailable"}
+                t("verificationVisaTypeUnavailable")}
             </p>
           </div>
         </div>
@@ -867,15 +1153,89 @@ export default function VerificationResultsPage({ profile = {} }) {
             to="/applications"
             className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
           >
-            <ArrowLeft className="h-4 w-4" aria-hidden="true" /> Back to
-            applications
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" /> {t("backToApplications")}
           </Link>
+          <div className="relative" ref={receiptLanguageMenuRef}>
+            <button
+              ref={receiptLanguageTriggerRef}
+              type="button"
+              className="inline-flex h-11 min-w-[180px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-3 text-sm font-medium text-slate-800 shadow-sm transition hover:border-teal-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+              aria-label={`Receipt language: ${receiptLanguage === "khmer" ? "Khmer" : "English"}`}
+              aria-haspopup="true"
+              aria-expanded={isReceiptLanguageMenuOpen}
+              aria-controls="receipt-language-menu"
+              onClick={() =>
+                setIsReceiptLanguageMenuOpen((isOpen) => !isOpen)
+              }
+              onKeyDown={(event) => {
+                if (event.key === "ArrowDown") {
+                  event.preventDefault();
+                  setIsReceiptLanguageMenuOpen(true);
+                }
+              }}
+            >
+              <FileText className="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
+              <span className="flex-1 text-left">
+                {receiptLanguage === "khmer" ? "Khmer / ខ្មែរ" : "English / អង់គ្លេស"}
+              </span>
+              <ChevronDown
+                className={`h-4 w-4 shrink-0 text-slate-500 transition-transform ${isReceiptLanguageMenuOpen ? "rotate-180" : ""}`}
+                aria-hidden="true"
+              />
+            </button>
+            {isReceiptLanguageMenuOpen && (
+              <div
+                id="receipt-language-menu"
+                className="absolute right-0 top-[calc(100%+7px)] z-50 w-64 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl"
+                role="group"
+                aria-label="Receipt language / ភាសា Receipt"
+              >
+                <p className="px-2 py-1.5 text-xs font-semibold text-slate-500">
+                  Choose receipt language / ជ្រើសរើសភាសា Receipt
+                </p>
+                {[
+                  {
+                    value: "khmer",
+                    label: "Khmer receipt / Receipt ជាភាសាខ្មែរ",
+                  },
+                  {
+                    value: "english",
+                    label: "English receipt / Receipt ជាភាសាអង់គ្លេស",
+                  },
+                ].map((option) => (
+                  <button
+                    key={option.value}
+                    type="button"
+                    className="flex min-h-10 w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-sm text-slate-800 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+                    aria-pressed={receiptLanguage === option.value}
+                    onClick={() => {
+                      setReceiptLanguageOverride(option.value);
+                      setIsReceiptLanguageMenuOpen(false);
+                      receiptLanguageTriggerRef.current?.focus();
+                    }}
+                  >
+                    <span>{option.label}</span>
+                    {receiptLanguage === option.value && (
+                      <CircleCheck
+                        className="h-4 w-4 shrink-0 text-teal-700"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
           <button
             type="button"
             onClick={pdfAction}
-            className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-800"
+            disabled={applicantPhotoStatus === "loading"}
+            className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:cursor-wait disabled:opacity-60"
           >
-            <Download className="h-4 w-4" aria-hidden="true" /> Print / Save PDF
+            <Download className="h-4 w-4" aria-hidden="true" />{" "}
+            {applicantPhotoStatus === "loading"
+              ? t("verificationLoadingApplicantPhoto")
+              : t("verificationPrintSavePdf")}
           </button>
         </div>
       </header>
@@ -891,69 +1251,73 @@ export default function VerificationResultsPage({ profile = {} }) {
       <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         {[
           {
-            label: "Total documents",
+            id: "totalDocuments",
+            label: t("verificationTotalDocuments"),
             value: summary.totalDocuments ?? documents.length,
-            detail: `${summary.totalDocuments ?? documents.length} documents uploaded`,
+            detail: t("verificationDocumentsUploaded", { count: formatNumber(summary.totalDocuments ?? documents.length) }),
             Icon: FolderOpen,
             color: "bg-blue-50 text-blue-700",
           },
           {
-            label: "Verification score",
+            id: "verificationScore",
+            label: t("verificationScoreTitle"),
             value: `${verificationScore}%`,
-            detail: `Evidence completeness · ${earnedScorePoints} / ${maximumScorePoints} configured points`,
+            detail: t("verificationEvidenceCompleteness", { earned: formatNumber(earnedScorePoints), maximum: formatNumber(maximumScorePoints) }),
             Icon: Percent,
             color: "bg-violet-50 text-violet-600",
           },
           {
-            label: "Pending review",
+            id: "pendingReview",
+            label: t("verificationPendingReview"),
             value: pendingDocuments,
-            detail: `${pendingDocuments ? "Needs attention" : "0%"}`,
+            detail: pendingDocuments ? t("verificationNeedsAttention") : "0%",
             Icon: Hourglass,
             color: "bg-amber-50 text-amber-600",
           },
           {
-            label: "Rejected documents",
+            id: "rejectedDocuments",
+            label: t("verificationRejectedDocuments"),
             value: rejectedBankStatements,
             detail: bankStatementDocuments.length
-              ? `${Math.round((rejectedBankStatements / bankStatementDocuments.length) * 100)}% of Bank Statements`
-              : "Bank Statements only",
+              ? t("verificationPercentOfBankStatements", { percent: Math.round((rejectedBankStatements / bankStatementDocuments.length) * 100) })
+              : t("verificationBankStatementsOnly"),
             Icon: CircleX,
             color: "bg-red-50 text-red-600",
           },
           {
-            label: "Submission completeness",
+            id: "submissionCompleteness",
+            label: t("verificationSubmissionCompleteness"),
             value: `${summary.submissionCompleteness ?? 0}%`,
-            detail: `${summary.submittedRequiredDocuments ?? 0}/${summary.totalRequiredDocuments ?? 0} required submitted`,
+            detail: t("verificationRequiredSubmitted", { submitted: formatNumber(summary.submittedRequiredDocuments ?? 0), total: formatNumber(summary.totalRequiredDocuments ?? 0) }),
             Icon: Percent,
             color: "bg-violet-50 text-violet-600",
           },
-        ].map(({ label, value, detail, Icon, color }) => (
+        ].map(({ id, label, value, detail, Icon, color }) => (
           <article
-            key={label}
+            key={id}
             className="verification-metric rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
           >
             <div className="flex items-start justify-between gap-3">
               <div>
                 <p className="text-xs font-semibold text-slate-500">{label}</p>
                 <p className="mt-2 text-2xl font-extrabold text-slate-900">
-                  {value}
+                  {typeof value === "number" ? value.toLocaleString(appLocale) : value}
                 </p>
                 <p className="mt-1 text-[11px] font-medium text-slate-500">
                   {detail}
                 </p>
-                {label === "Submission completeness" && (
+                {id === "submissionCompleteness" && (
                   <p className="mt-1 text-[11px] text-slate-500">
-                    Upload count only; verification and requirement results are
-                    separate.
+                    {t("verificationUploadCountOnlyDisclaimer")}
                   </p>
                 )}
               </div>
             </div>
             <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-slate-100">
               <div
-                className={`h-full rounded-full ${label === "Submission completeness" ? "bg-violet-500" : label === "Rejected documents" ? "bg-red-500" : label === "Pending review" ? "bg-amber-500" : "bg-emerald-500"}`}
+                className={`h-full rounded-full ${id === "submissionCompleteness" ? "bg-violet-500" : id === "rejectedDocuments" ? "bg-red-500" : id === "pendingReview" ? "bg-amber-500" : "bg-emerald-500"}`}
                 style={{
-                width: `${label === "Submission completeness" ? summary.submissionCompleteness || 0 : label === "Verification score" ? Math.max(0, Math.min(100, verificationScore)) : label === "Total documents" ? 100 : label === "Rejected documents" ? (bankStatementDocuments.length ? (rejectedBankStatements / bankStatementDocuments.length) * 100 : 0) : pendingDocuments ? 45 : 0}%`,
+                width: `${id === "submissionCompleteness" ? summary.submissionCompleteness || 0 : id === "verificationScore" ? Math.max(0, Math.min(100, verificationScore)) : id === "totalDocuments" ? 100 : id === "rejectedDocuments" ? (bankStatementDocuments.length ? (rejectedBankStatements / bankStatementDocuments.length) * 100 : 0) : pendingDocuments ? 45 : 0}%`,
                 }}
               />
             </div>
@@ -964,10 +1328,10 @@ export default function VerificationResultsPage({ profile = {} }) {
       <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="border-b border-slate-100 px-5 py-4">
           <h2 className="text-base font-bold text-slate-900">
-            Requirement upload status
+            {t("verificationRequirementUploadStatus")}
           </h2>
           <p className="mt-1 text-xs text-slate-600">
-            Ordinary documents are assessed by upload completeness and configured requirement points only.
+            {t("verificationRequirementUploadDescription")}
           </p>
         </div>
         {requirementResultRows.length ? (
@@ -975,11 +1339,11 @@ export default function VerificationResultsPage({ profile = {} }) {
             <table className="w-full min-w-[700px] text-left text-sm">
               <thead className="bg-slate-50 text-xs uppercase text-slate-500">
                 <tr>
-                <th className="px-4 py-3 font-semibold">Document</th>
-                <th className="px-4 py-3 font-semibold">Uploaded filename</th>
-                <th className="px-4 py-3 font-semibold">Status</th>
-                <th className="px-4 py-3 text-right font-semibold">Configured points</th>
-                <th className="px-4 py-3 text-right font-semibold">Earned points</th>
+                <th className="px-4 py-3 font-semibold">{t("verificationDocument")}</th>
+                <th className="px-4 py-3 font-semibold">{t("verificationUploadedFilename")}</th>
+                <th className="px-4 py-3 font-semibold">{t("bankStatus")}</th>
+                <th className="px-4 py-3 text-right font-semibold">{t("verificationConfiguredPoints")}</th>
+                <th className="px-4 py-3 text-right font-semibold">{t("verificationEarnedPoints")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -988,11 +1352,11 @@ export default function VerificationResultsPage({ profile = {} }) {
                 return (
                   <tr key={row.requirementId}>
                     <td className="px-4 py-3 font-medium text-slate-900">
-                      {row.name || "Document"}
+                      {row.name || t("verificationDocument")}
                     </td>
                     <td className="px-4 py-3 text-slate-600">
                       {row.documents.length
-                        ? row.documents.map((item) => item.fileName).filter(Boolean).join(", ") || "Filename unavailable"
+                        ? row.documents.map((item) => item.fileName).filter(Boolean).join(", ") || t("verificationFilenameUnavailable")
                         : "—"}
                     </td>
                     <td className="px-4 py-3">
@@ -1014,7 +1378,7 @@ export default function VerificationResultsPage({ profile = {} }) {
           </div>
         ) : (
           <p className="p-5 text-sm text-slate-500">
-            No applicable document requirements are available.
+            {t("verificationNoApplicableRequirements")}
           </p>
         )}
       </section>
@@ -1024,10 +1388,10 @@ export default function VerificationResultsPage({ profile = {} }) {
           <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
             <div>
               <h2 className="flex items-center gap-2 text-base font-bold text-slate-900">
-                <FolderOpen className="h-5 w-5 text-blue-700" /> Document list
+                <FolderOpen className="h-5 w-5 text-blue-700" /> {t("verificationDocumentList")}
               </h2>
               <p className="mt-1 text-xs text-slate-500">
-                Uploaded files and their current verification state
+                {t("uploadedFilesVerificationState")}
               </p>
             </div>
           </div>
@@ -1047,7 +1411,7 @@ export default function VerificationResultsPage({ profile = {} }) {
                       setSelectedDocumentId(item.documentId);
                       setIsDocumentPreviewOpen(true);
                     }}
-                    className={`verification-document-row flex w-full items-center gap-3 p-4 text-left transition ${selected ? "bg-blue-50/50" : "hover:bg-blue-50/50"} ${meta.label === "Verified" ? "is-verified" : meta.label === "Rejected" ? "is-rejected" : "is-pending"}`}
+                    className={`verification-document-row flex w-full items-center gap-3 p-4 text-left transition ${selected ? "bg-blue-50/50" : "hover:bg-blue-50/50"} ${["VERIFIED", "PASS"].includes(String(item.verificationStatus || item.status).toUpperCase()) ? "is-verified" : ["REJECTED", "FAIL"].includes(String(item.verificationStatus || item.status).toUpperCase()) ? "is-rejected" : "is-pending"}`}
                   >
                     {documentThumbnails[item.documentId] ? (
                       <img
@@ -1069,7 +1433,7 @@ export default function VerificationResultsPage({ profile = {} }) {
                       </span>
                       {item.isAdditionalDocument && (
                         <span className="mt-1 inline-flex rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700">
-                          Additional Document
+                          {t("additionalDocuments")}
                           {employmentTypeLabel(item.employmentType)
                             ? ` · ${employmentTypeLabel(item.employmentType)}`
                             : ""}
@@ -1077,8 +1441,8 @@ export default function VerificationResultsPage({ profile = {} }) {
                       )}
                       {item.uploadDate && (
                         <span className="mt-1 block text-[11px] text-slate-400">
-                          Uploaded{" "}
-                          {new Date(item.uploadDate).toLocaleDateString()}
+                          {t("uploaded")}{" "}
+                          {new Date(item.uploadDate).toLocaleDateString(appLocale)}
                         </span>
                       )}
                     </span>
@@ -1092,7 +1456,7 @@ export default function VerificationResultsPage({ profile = {} }) {
               })
             ) : (
               <p className="p-6 text-sm text-slate-500">
-                No documents uploaded.
+                {t("verificationNoDocumentsUploaded")}
               </p>
             )}
           </div>
@@ -1107,7 +1471,7 @@ export default function VerificationResultsPage({ profile = {} }) {
               >
                 <span className="flex items-center gap-2">
                   <Eye className="h-4 w-4 text-blue-700" />
-                  Document preview
+                  {t("documentPreview")}
                 </span>
                 <ChevronDown
                   className={`h-4 w-4 text-slate-500 transition-transform ${isDocumentPreviewOpen ? "rotate-180" : ""}`}
@@ -1132,10 +1496,10 @@ export default function VerificationResultsPage({ profile = {} }) {
                       selectedDocument.documentId,
                     ) ? (
                     <p className="text-sm text-slate-500">
-                      Image preview could not be loaded.
+                      {t("imagePreviewCouldNotLoad")}
                     </p>
                   ) : (
-                    <p className="text-sm text-slate-500">Loading document…</p>
+                    <p className="text-sm text-slate-500">{t("verificationLoadingDocument")}</p>
                   )
                 ) : selectedDocument.mimeType === "application/pdf" ? (
                   documentPdfPreview.documentId ===
@@ -1150,12 +1514,12 @@ export default function VerificationResultsPage({ profile = {} }) {
                       {documentPdfPreview.documentId ===
                         selectedDocument.documentId && documentPdfPreview.error
                         ? documentPdfPreview.error
-                        : "Loading document…"}
+                        : t("verificationLoadingDocument")}
                     </p>
                   )
                 ) : (
                   <p className="text-sm text-slate-500">
-                    Preview is not available for this file type.
+                    {t("previewUnavailableFileType")}
                   </p>
                 )}
               </div>
@@ -1168,30 +1532,30 @@ export default function VerificationResultsPage({ profile = {} }) {
         <article className="grid gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm md:grid-cols-2">
           <div>
             <h2 className="mb-3 text-sm font-bold text-slate-900">
-              Applicant information
+              {t("applicantInformation")}
             </h2>
             <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-2 text-sm">
-              <dt className="text-slate-500">Name</dt>
+              <dt className="text-slate-500">{t("name")}</dt>
               <dd className="font-medium text-slate-900">
                 {applicant.fullName || "—"}
               </dd>
-              <dt className="text-slate-500">Nationality</dt>
+              <dt className="text-slate-500">{t("nationality")}</dt>
               <dd className="font-medium text-slate-900">
                 {applicant.nationality || "—"}
               </dd>
-              <dt className="text-slate-500">Passport</dt>
+              <dt className="text-slate-500">{t("passportNumber")}</dt>
               <dd className="font-medium text-slate-900">
                 {applicant.passportNumber || "—"}
               </dd>
-              <dt className="text-slate-500">Application ID</dt>
+              <dt className="text-slate-500">{t("reportApplicationId")}</dt>
               <dd className="break-all font-medium text-slate-900">
                 {application.applicationNumber || application.id || "—"}
               </dd>
-              <dt className="text-slate-500">Destination</dt>
+              <dt className="text-slate-500">{t("destination")}</dt>
               <dd className="font-medium text-slate-900">
                 {application.destination || "—"}
               </dd>
-              <dt className="text-slate-500">Visa type</dt>
+              <dt className="text-slate-500">{t("visaType")}</dt>
               <dd className="font-medium text-slate-900">
                 {application.visaTypeName || "—"}
               </dd>
@@ -1199,25 +1563,25 @@ export default function VerificationResultsPage({ profile = {} }) {
           </div>
           <div className="border-t border-slate-100 pt-4 md:border-l md:border-t-0 md:pl-5 md:pt-0">
             <h2 className="mb-3 text-sm font-bold text-slate-900">
-              Report details
+              {t("reportDetails")}
             </h2>
             <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-2 text-sm">
               <dt className="flex items-center gap-1 text-slate-500">
                 <CalendarDays className="h-4 w-4" />
-                Date
+                {t("reportDate")}
               </dt>
               <dd className="font-medium text-slate-900">
-                {reportDate ? new Date(reportDate).toLocaleString() : "—"}
+                {reportDate ? new Date(reportDate).toLocaleString(appLocale) : "—"}
               </dd>
-              <dt className="text-slate-500">Report ID</dt>
+              <dt className="text-slate-500">{t("reportId")}</dt>
               <dd className="break-all font-medium text-slate-900">
                 {latestVerification?._id || "NOT AVAILABLE"}
               </dd>
-              <dt className="text-slate-500">Reviewed by</dt>
+              <dt className="text-slate-500">{t("reviewedBy")}</dt>
               <dd className="font-medium text-slate-900">
                 {report.verifiedBy || "Not finalized"}
               </dd>
-              <dt className="text-slate-500">Receipt</dt>
+              <dt className="text-slate-500">{t("receiptLabel")}</dt>
               <dd className="font-medium text-slate-900">
                 {receiptNumber || "Not issued"}
               </dd>
@@ -1234,7 +1598,7 @@ export default function VerificationResultsPage({ profile = {} }) {
           ) : (
             <Clock3 className="h-12 w-12" aria-hidden="true" />
           )}
-          <h2 className="mt-2 text-lg font-bold">Verification status</h2>
+          <h2 className="mt-2 text-lg font-bold">{t("reportVerificationStatus")}</h2>
           <p className="text-2xl font-extrabold">{reportStatus}</p>
           <p className="mt-1 text-xs">
             {finalized
@@ -1248,27 +1612,27 @@ export default function VerificationResultsPage({ profile = {} }) {
 
       <section className="hidden grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <Metric
-          label="Total documents"
+          label={t("totalDocuments")}
           value={summary.totalDocuments ?? documents.length}
         />
         <Metric
-          label="Verified documents"
+          label={t("verifiedDocuments")}
           value={summary.verifiedDocuments ?? 0}
         />
-        <Metric label="Pending review" value={pendingDocuments} />
+        <Metric label={t("pendingReview")} value={pendingDocuments} />
         <Metric
-          label="Rejected documents"
+          label={t("rejectedDocuments")}
           value={summary.rejectedDocuments ?? 0}
         />
         <Metric
-          label="Submitted required documents"
+          label={t("submittedRequiredDocuments")}
           value={`${summary.submissionCompleteness ?? 0}%`}
         />
       </section>
 
       <section className="hidden rounded-2xl border border-blue-200 bg-blue-50 p-5 shadow-sm">
         <h2 className="font-bold text-blue-950">
-          Document submission completeness
+          {t("reportSubmissionCompleteness")}
         </h2>
         <p className="mt-2 text-3xl font-extrabold text-blue-900">
           {summary.documentAssessmentScore ?? summary.documentReadiness ?? 0}%
@@ -1289,7 +1653,7 @@ export default function VerificationResultsPage({ profile = {} }) {
         <p className="mt-1 text-xs text-blue-800">
           Last calculated:{" "}
           {summary.lastCalculationAt
-            ? new Date(summary.lastCalculationAt).toLocaleString()
+            ? new Date(summary.lastCalculationAt).toLocaleString(appLocale)
             : "Not calculated"}
         </p>
       </section>
@@ -1297,32 +1661,35 @@ export default function VerificationResultsPage({ profile = {} }) {
       <section id="document-verification-details" className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="flex items-center gap-2 bg-slate-900 px-4 py-3 text-sm font-bold text-white">
           <FileText className="h-4 w-4" />
-          Document upload and Bank Statement review details
+          {t("verificationDocumentReviewDetails")}
         </div>
         {documents.length ? (
           <div className="divide-y divide-slate-100">
             {verificationDocumentRows}
           </div>
         ) : (
-          <p className="p-5 text-sm text-slate-500">No documents uploaded.</p>
+          <p className="p-5 text-sm text-slate-500">{t("verificationNoDocumentsUploaded")}</p>
         )}
       </section>
 
       <section
         className="verification-invoice"
-        aria-label="Visa service invoice"
+        aria-label={t("verificationInvoiceAriaLabel")}
       >
         <header className="verification-invoice-header">
           <div className="verification-invoice-brand">
             <span>V</span>
             <div>
-              <strong>VISA DOC AI</strong>
-              <small>Visa Application &amp; Document Processing Services</small>
-              <small>Phnom Penh, Cambodia</small>
+              <strong>GLOBAL EAGLE</strong>
+              <small>VISA INVOICE</small>
+              <small>
+                Visa Application Assessment Report / របាយការណ៍វាយតម្លៃពាក្យស្នើសុំ VISA
+              </small>
+              <small>Phnom Penh, Cambodia / ភ្នំពេញ កម្ពុជា</small>
             </div>
           </div>
           <div className="verification-invoice-number">
-            <span>Invoice</span>
+            <span>Invoice / លេខវិក្កយបត្រ</span>
             <strong>
               {receiptNumber ||
                 application.applicationNumber ||
@@ -1333,124 +1700,91 @@ export default function VerificationResultsPage({ profile = {} }) {
 
         <div className="verification-invoice-meta">
           <div>
-            <span>Issue date</span>
+            <span>Issue Date / កាលបរិច្ឆេទចេញ</span>
             <strong>
               {reportDate
-                ? new Date(reportDate).toLocaleDateString("en-US")
+                ? new Date(reportDate).toLocaleDateString(appLocale)
                 : "—"}
             </strong>
           </div>
           <div>
-            <span>Payment status</span>
-            <strong>{finalized ? "Paid / recorded" : "Unpaid"}</strong>
+            <span>Due Date / កាលបរិច្ឆេទកំណត់</span>
+            <strong>
+              {reportDate
+                ? new Date(
+                    new Date(reportDate).getTime() + 7 * 86400000,
+                  ).toLocaleDateString(appLocale)
+                : "—"}
+            </strong>
           </div>
         </div>
 
         <div className="verification-invoice-section">
-          <h2>Applicant information</h2>
-          <div className="verification-invoice-grid">
-            <div>
-              <span>Applicant name</span>
-              <strong>{applicant.fullName || "—"}</strong>
+          <h2>
+            Applicant Information
+            <small>ព័ត៌មានអ្នកដាក់ពាក្យ</small>
+          </h2>
+          <div className="verification-invoice-applicant grid gap-3 sm:grid-cols-[minmax(0,1fr)_84px] sm:items-center">
+            <div className="verification-invoice-grid grid grid-cols-2 gap-2 sm:grid-cols-3">
+              <div>
+                <span>Applicant Name</span>
+                <small>ឈ្មោះអ្នកដាក់ពាក្យ</small>
+                <strong>{applicant.fullName || "—"}</strong>
+              </div>
+              <div>
+                <span>Passport Number</span>
+                <small>លេខលិខិតឆ្លងដែន</small>
+                <strong>{applicant.passportNumber || "—"}</strong>
+              </div>
+              <div>
+                <span>Nationality</span>
+                <small>សញ្ជាតិ</small>
+                <strong>{applicant.nationality || "—"}</strong>
+              </div>
+              <div>
+                <span>Destination Country</span>
+                <small>ប្រទេសគោលដៅ</small>
+                <strong>{application.destination || "—"}</strong>
+              </div>
+              <div>
+                <span>Visa Type</span>
+                <small>ប្រភេទ VISA</small>
+                <strong>{application.visaTypeName || "—"}</strong>
+              </div>
+              <div>
+                <span>Application ID</span>
+                <small>លេខសម្គាល់ពាក្យស្នើសុំ</small>
+                <strong>
+                  {application.applicationNumber || application.id || "—"}
+                </strong>
+              </div>
             </div>
-            <div>
-              <span>Passport number</span>
-              <strong>{applicant.passportNumber || "—"}</strong>
+            <div className="verification-applicant-photo">
+              <span>Applicant Photo / រូបថតអ្នកដាក់ពាក្យ</span>
+              {applicantPhotoStatus === "ready" ? (
+                <img
+                  src={applicantPhoto.url}
+                  alt="Applicant Photo / រូបថតអ្នកដាក់ពាក្យ"
+                  className="h-28 w-[84px] rounded-md border border-slate-300 object-cover"
+                />
+              ) : (
+                <div
+                  className="flex h-28 w-[84px] items-center justify-center rounded-md border border-slate-300 bg-slate-100 p-2 text-center text-xs text-slate-500"
+                  role="img"
+                  aria-label="Photo Not Available / រូបថតមិនមាន"
+                >
+                  Photo Not Available / រូបថតមិនមាន
+                </div>
+              )}
             </div>
-            <div>
-              <span>Nationality</span>
-              <strong>{applicant.nationality || "—"}</strong>
-            </div>
-            <div>
-              <span>Destination country</span>
-              <strong>{application.destination || "—"}</strong>
-            </div>
-            <div>
-              <span>Visa type</span>
-              <strong>{application.visaTypeName || "—"}</strong>
-            </div>
-            <div>
-              <span>Application reference</span>
-              <strong>
-                {application.applicationNumber || application.id || "—"}
-              </strong>
-            </div>
-          </div>
-        </div>
-
-        <div className="verification-invoice-section">
-          <h2>Invoice details</h2>
-          <table>
-            <thead>
-              <tr>
-                <th>Description</th>
-                <th>Amount (USD)</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>Visa Application Service Fee</td>
-                <td>Not recorded</td>
-              </tr>
-              <tr>
-                <td>Document Preparation &amp; Review</td>
-                <td>Not recorded</td>
-              </tr>
-              <tr>
-                <td>Visa Application Government Fee</td>
-                <td>Not recorded</td>
-              </tr>
-              <tr>
-                <td>Additional Service Fee</td>
-                <td>Not recorded</td>
-              </tr>
-              <tr>
-                <td>Discount</td>
-                <td>Not recorded</td>
-              </tr>
-              <tr className="verification-invoice-total">
-                <td>Total amount due</td>
-                <td>Not recorded</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        <div className="verification-invoice-section verification-invoice-payment">
-          <h2>Payment information</h2>
-          <div>
-            <span>Payment method</span>
-            <strong>Not recorded</strong>
-          </div>
-          <div>
-            <span>Amount paid</span>
-            <strong>Not recorded</strong>
-          </div>
-          <div>
-            <span>Outstanding balance</span>
-            <strong>Not recorded</strong>
           </div>
         </div>
 
         <footer className="verification-invoice-footer">
-          <div>
-            <h2>Terms &amp; conditions</h2>
-            <ol>
-              <li>Payment must be made by the due date stated above.</li>
-              <li>
-                Government visa fees are subject to the applicable authority.
-              </li>
-              <li>Service fees are separate from government visa fees.</li>
-              <li>
-                Visa approval is determined solely by the relevant immigration
-                authority.
-              </li>
-            </ol>
-          </div>
           <div className="verification-invoice-signature">
-            <span>Authorized by</span>
-            <strong>________________________</strong>
-            <small>Signature</small>
+            <div className="verification-invoice-signature-line" />
+            <span>Authorized Signature / ហត្ថលេខាអ្នកមានសិទ្ធិអនុម័ត</span>
+            <strong>GLOBAL EAGLE</strong>
           </div>
         </footer>
       </section>
@@ -1469,7 +1803,7 @@ export default function VerificationResultsPage({ profile = {} }) {
                   id="document-preview-title"
                   className="text-base font-bold text-slate-900"
                 >
-                  Document preview
+                  {t("documentPreview")}
                 </h2>
                 <p className="mt-1 truncate text-sm text-slate-600">
                   {selectedDocument.fileName}
@@ -1478,7 +1812,7 @@ export default function VerificationResultsPage({ profile = {} }) {
               <button
                 type="button"
                 autoFocus
-                aria-label="Close preview"
+                aria-label={t("verificationClosePreview")}
                 onClick={() => setIsDocumentPreviewOpen(false)}
                 className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
               >
@@ -1498,10 +1832,10 @@ export default function VerificationResultsPage({ profile = {} }) {
                     selectedDocument.documentId,
                   ) ? (
                   <p className="text-sm text-slate-500">
-                    Image preview could not be loaded.
+                    {t("imagePreviewCouldNotLoad")}
                   </p>
                 ) : (
-                  <p className="text-sm text-slate-500">Loading document…</p>
+                  <p className="text-sm text-slate-500">{t("verificationLoadingDocument")}</p>
                 )
               ) : selectedDocument.mimeType === "application/pdf" ? (
                 documentPdfPreview.documentId ===
@@ -1516,12 +1850,12 @@ export default function VerificationResultsPage({ profile = {} }) {
                     {documentPdfPreview.documentId ===
                       selectedDocument.documentId && documentPdfPreview.error
                       ? documentPdfPreview.error
-                      : "Loading document…"}
+                      : t("verificationLoadingDocument")}
                   </p>
                 )
               ) : (
                 <p className="text-sm text-slate-500">
-                  Preview is not available for this file type.
+                  {t("previewUnavailableFileType")}
                 </p>
               )}
             </div>

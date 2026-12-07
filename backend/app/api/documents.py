@@ -1833,8 +1833,6 @@ async def list_documents(
     principal: dict[str, str] = Depends(get_current_principal),
 ) -> JSONResponse:
     query = {"applicationId": application_id} if application_id else {}
-    if principal["role"] == "CUSTOMER":
-        query["customerId"] = principal["id"]
     try:
         documents = await database["documents"].find(query).to_list(length=None)
     except PyMongoError as error:
@@ -1921,8 +1919,6 @@ async def upload_document(
         if not application:
             return JSONResponse(status_code=404, content={"message": "Application not found"})
         owner_id = str(application.get("customer") or application.get("customerId") or "")
-        if principal["role"] == "CUSTOMER" and owner_id != principal["id"]:
-            return JSONResponse(status_code=404, content={"message": "Application not found"})
         requirement = None
         if not is_additional_document:
             current_requirements = await database["visarequirements"].find(
@@ -2208,10 +2204,7 @@ async def get_document_processing_status(
         document = await database["documents"].find_one(id_query(document_id))
     except PyMongoError as error:
         raise APIError(503, "Document processing status is unavailable") from error
-    if not document or (
-        principal["role"] == "CUSTOMER"
-        and str(document.get("customerId") or "") != principal["id"]
-    ):
+    if not document:
         return JSONResponse(status_code=404, content={"message": "Document not found"})
     public = public_document(public_workflow_document(document))
     return JSONResponse(
@@ -2251,10 +2244,7 @@ async def retry_document_ocr(
         document = await collection.find_one(id_query(document_id))
     except PyMongoError as error:
         raise APIError(503, "Document could not be retried") from error
-    if not document or (
-        principal["role"] == "CUSTOMER"
-        and str(document.get("customerId") or "") != principal["id"]
-    ):
+    if not document:
         return JSONResponse(status_code=404, content={"message": "Document not found"})
     if not _is_bank_requirement({}, document):
         return JSONResponse(
@@ -2530,11 +2520,6 @@ async def get_document_content(
         raise APIError(503, "Document is unavailable") from error
     if not document:
         return JSONResponse(status_code=404, content={"message": "Document not found"})
-    if (
-        _principal["role"] == "CUSTOMER"
-        and str(document.get("customerId") or "") != _principal["id"]
-    ):
-        return JSONResponse(status_code=404, content={"message": "Document not found"})
     raw_path = document.get("storagePath")
     if not raw_path:
         return JSONResponse(status_code=404, content={"message": "Stored document file is unavailable"})
@@ -2565,11 +2550,6 @@ async def delete_document(
         collection = database["documents"]
         document = await collection.find_one(id_query(document_id))
         if not document:
-            return JSONResponse(status_code=404, content={"message": "Document not found"})
-        if (
-            _principal["role"] == "CUSTOMER"
-            and str(document.get("customerId") or "") != _principal["id"]
-        ):
             return JSONResponse(status_code=404, content={"message": "Document not found"})
         await collection.update_one(
             {"_id": document["_id"]},

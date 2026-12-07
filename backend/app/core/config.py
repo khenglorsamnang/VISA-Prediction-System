@@ -18,6 +18,18 @@ def _csv_values(value: str) -> tuple[str, ...]:
     return tuple(item.strip().rstrip("/") for item in value.split(",") if item.strip())
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    normalized = value.strip().casefold()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"{name} must be a boolean value")
+
+
 def parse_jwt_lifetime(value: str) -> timedelta:
     match = re.fullmatch(
         r"\s*(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|seconds?|m|minutes?|h|hours?|d|days?|w|weeks?)?\s*",
@@ -69,6 +81,27 @@ class Settings:
     ai_service_url: str
     ai_service_timeout_seconds: float
     ocr_job_poll_interval_seconds: float = 0.5
+    app_public_url: str = "http://127.0.0.1:5173"
+    password_reset_token_ttl_minutes: int = 20
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from_email: str = ""
+    smtp_from_name: str = "Global Eagle Agency Workspace"
+    smtp_starttls: bool = True
+    smtp_ssl: bool = False
+    smtp_timeout_seconds: float = 10
+
+    @property
+    def smtp_configured(self) -> bool:
+        return bool(
+            self.smtp_host
+            and self.smtp_from_email
+            and (bool(self.smtp_username) == bool(self.smtp_password))
+            and not (self.smtp_starttls and self.smtp_ssl)
+            and (self.smtp_starttls or self.smtp_ssl)
+        )
 
 
 def load_settings() -> Settings:
@@ -98,6 +131,59 @@ def load_settings() -> Settings:
         or ocr_job_poll_interval_seconds <= 0
     ):
         raise ValueError("OCR_JOB_POLL_INTERVAL_SECONDS must be greater than zero")
+
+    app_public_url = os.getenv(
+        "APP_PUBLIC_URL", "http://127.0.0.1:5173"
+    ).strip().rstrip("/")
+    parsed_public_url = urlsplit(app_public_url)
+    if (
+        parsed_public_url.scheme not in {"http", "https"}
+        or not parsed_public_url.netloc
+        or parsed_public_url.username
+        or parsed_public_url.password
+        or parsed_public_url.query
+        or parsed_public_url.fragment
+    ):
+        raise ValueError("APP_PUBLIC_URL must be an absolute HTTP(S) URL")
+
+    password_reset_token_ttl_minutes = int(
+        os.getenv("PASSWORD_RESET_TOKEN_TTL_MINUTES", "20")
+    )
+    if not 15 <= password_reset_token_ttl_minutes <= 30:
+        raise ValueError(
+            "PASSWORD_RESET_TOKEN_TTL_MINUTES must be between 15 and 30"
+        )
+
+    smtp_host = os.getenv("SMTP_HOST", "").strip()
+    smtp_port = int(os.getenv("SMTP_PORT", "587"))
+    smtp_username = os.getenv("SMTP_USERNAME", "").strip()
+    smtp_password = os.getenv("SMTP_PASSWORD", "")
+    smtp_from_email = os.getenv("SMTP_FROM_EMAIL", "").strip()
+    smtp_from_name = (
+        os.getenv("SMTP_FROM_NAME", "Global Eagle Agency Workspace").strip()
+        or "Global Eagle Agency Workspace"
+    )
+    smtp_starttls = _env_bool("SMTP_STARTTLS", True)
+    smtp_ssl = _env_bool("SMTP_SSL", False)
+    smtp_timeout_seconds = float(os.getenv("SMTP_TIMEOUT_SECONDS", "10"))
+    if not 1 <= smtp_port <= 65535:
+        raise ValueError("SMTP_PORT must be between 1 and 65535")
+    if "\r" in smtp_from_email or "\n" in smtp_from_email:
+        raise ValueError("SMTP_FROM_EMAIL must be a valid email address")
+    if "\r" in smtp_from_name or "\n" in smtp_from_name:
+        raise ValueError("SMTP_FROM_NAME must not contain line breaks")
+    if (
+        "\r" in smtp_host
+        or "\n" in smtp_host
+        or any(char.isspace() for char in smtp_host)
+    ):
+        raise ValueError("SMTP_HOST must be a valid host name")
+    if (
+        not math.isfinite(smtp_timeout_seconds)
+        or smtp_timeout_seconds <= 0
+        or smtp_timeout_seconds > 60
+    ):
+        raise ValueError("SMTP_TIMEOUT_SECONDS must be between 0 and 60")
 
     default_cors = (
         "http://localhost:5174,http://127.0.0.1:5174,"
@@ -132,6 +218,17 @@ def load_settings() -> Settings:
         ai_service_url=os.getenv("AI_SERVICE_URL", "http://127.0.0.1:8002").rstrip("/"),
         ai_service_timeout_seconds=ai_service_timeout_seconds,
         ocr_job_poll_interval_seconds=ocr_job_poll_interval_seconds,
+        app_public_url=app_public_url,
+        password_reset_token_ttl_minutes=password_reset_token_ttl_minutes,
+        smtp_host=smtp_host,
+        smtp_port=smtp_port,
+        smtp_username=smtp_username,
+        smtp_password=smtp_password,
+        smtp_from_email=smtp_from_email,
+        smtp_from_name=smtp_from_name,
+        smtp_starttls=smtp_starttls,
+        smtp_ssl=smtp_ssl,
+        smtp_timeout_seconds=smtp_timeout_seconds,
     )
 
 

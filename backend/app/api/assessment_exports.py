@@ -11,7 +11,7 @@ from .verification_reports import get_verification_results
 router=APIRouter()
 
 @router.get("/{application_id}/exports/{kind}")
-async def export_assessment(application_id:str,kind:str,database=Depends(get_mongo_database),principal=Depends(require_roles("ADMIN","STAFF","CUSTOMER"))):
+async def export_assessment(application_id:str,kind:str,database=Depends(get_mongo_database),principal=Depends(require_roles("ADMIN","STAFF"))):
     response=await get_verification_results(application_id,database,principal)
     result=json.loads(response.body)
     summary=result["summary"]

@@ -52,7 +52,7 @@ async def create_profile(payload:dict[str,Any],database:AsyncDatabase=Depends(ge
 async def effective_visa_profile(
     visa_type_id: str,
     database: AsyncDatabase = Depends(get_mongo_database),
-    _principal: dict[str, str] = Depends(require_roles("ADMIN", "STAFF", "CUSTOMER")),
+    _principal: dict[str, str] = Depends(require_roles("ADMIN", "STAFF")),
 ):
     """The same effective immutable definition used at application creation.
 

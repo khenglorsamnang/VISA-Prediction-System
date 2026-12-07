@@ -46,7 +46,7 @@ The setup and service commands below use the Windows `.venv312` environment, so 
 
 In development, the frontend sends business API requests to its same-origin `/api` path, which Vite proxies to `http://127.0.0.1:8003`; this also works when opening the frontend from another device on the local network. AI/OCR requests go to `http://127.0.0.1:8002`. FastAPI Swagger is available at `http://127.0.0.1:8003/docs`.
 
-Login authenticates users stored in MongoDB. Public registration creates `CUSTOMER` accounts; admin/staff access requires an account whose stored role is `ADMIN` or `STAFF`. The application does not create privileged accounts automatically.
+Login authenticates users stored in MongoDB. Public registration creates inactive `STAFF` accounts that require administrator activation; registration cannot select a role. Only `ADMIN` and `STAFF` are valid account roles. The application does not create privileged accounts automatically.
 
 ## Mobile and PWA testing
 

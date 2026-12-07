@@ -1,8 +1,8 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, useSecureData } from "./pageUtils";
+import { countUserRoles, normalizeUserRole, USER_ROLES } from "./userRoles";
 
-const ROLES = ["ADMIN", "STAFF", "CUSTOMER"];
 const STATUSES = ["ACTIVE", "INACTIVE", "SUSPENDED"];
 
 function getUserStatus(user) {
@@ -15,9 +15,8 @@ function roleLabel(role, t) {
   const translationKey = {
     ADMIN: "adminRole",
     STAFF: "staffRole",
-    CUSTOMER: "customerRole",
-  }[role];
-  return translationKey ? t(translationKey) : role;
+  }[normalizeUserRole(role)];
+  return translationKey ? t(translationKey) : t("unassignedRole");
 }
 
 export default function UsersPage({ profile = {} }) {
@@ -40,28 +39,16 @@ export default function UsersPage({ profile = {} }) {
   const [notice, setNotice] = useState("");
   const error = actionError || loadError;
 
-  const counts = useMemo(
-    () =>
-      ROLES.reduce(
-        (result, role) => {
-          result[role] = users.filter(
-            (user) => String(user.role || "CUSTOMER").toUpperCase() === role,
-          ).length;
-          return result;
-        },
-        { ADMIN: 0, STAFF: 0, CUSTOMER: 0 },
-      ),
-    [users],
-  );
+  const counts = useMemo(() => countUserRoles(users), [users]);
 
   const filteredUsers = useMemo(() => {
     const query = search.trim().toLowerCase();
     return users.filter((user) => {
-      const role = String(user.role || "CUSTOMER").toUpperCase();
+      const role = normalizeUserRole(user.role);
       const matchesRole = roleFilter === "ALL" || role === roleFilter;
       const matchesSearch =
         !query ||
-        [user.name, user.fullName, user.email, user.phone, role]
+        [user.name, user.fullName, user.email, user.phone, role || "UNASSIGNED"]
           .filter(Boolean)
           .some((value) => String(value).toLowerCase().includes(query));
       return matchesRole && matchesSearch;
@@ -73,7 +60,7 @@ export default function UsersPage({ profile = {} }) {
     setEdits((current) => ({
       ...current,
       [id]: {
-        role: String(user.role || "CUSTOMER").toUpperCase(),
+        role: normalizeUserRole(user.role),
         status: getUserStatus(user),
         ...current[id],
         [field]: value,
@@ -130,14 +117,14 @@ export default function UsersPage({ profile = {} }) {
         </div>
       </header>
 
-      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         <article className="rounded-xl border border-slate-200 bg-white p-4">
           <p className="text-xs text-slate-500">{t("allUsers")}</p>
           <p className="mt-1 text-2xl font-bold text-slate-900">
             {users.length}
           </p>
         </article>
-        {ROLES.map((role) => (
+        {USER_ROLES.map((role) => (
           <article
             key={role}
             className="rounded-xl border border-slate-200 bg-white p-4"
@@ -184,7 +171,7 @@ export default function UsersPage({ profile = {} }) {
             className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
           >
             <option value="ALL">{t("allRoles")}</option>
-            {ROLES.map((role) => (
+            {USER_ROLES.map((role) => (
               <option key={role} value={role}>
                 {roleLabel(role, t)}
               </option>
@@ -206,12 +193,13 @@ export default function UsersPage({ profile = {} }) {
               {filteredUsers.map((user) => {
                 const id = String(user._id || user.email);
                 const draft = edits[id] || {
-                  role: String(user.role || "CUSTOMER").toUpperCase(),
+                  role: normalizeUserRole(user.role),
                   status: getUserStatus(user),
                 };
+                const hasValidRole = USER_ROLES.includes(draft.role);
                 const isSelf = id === String(profile._id || profile.id || "");
                 const hasChanges =
-                  draft.role !== String(user.role || "CUSTOMER").toUpperCase() ||
+                  draft.role !== normalizeUserRole(user.role) ||
                   draft.status !== getUserStatus(user);
                 return (
                   <tr key={id} className="hover:bg-slate-50">
@@ -233,7 +221,12 @@ export default function UsersPage({ profile = {} }) {
                         aria-label={`${t("role")}: ${user.email || id}`}
                         className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-sm disabled:bg-slate-100"
                       >
-                        {ROLES.map((role) => (
+                        {!hasValidRole && (
+                          <option value="" disabled>
+                            {t("selectRole")}
+                          </option>
+                        )}
+                        {USER_ROLES.map((role) => (
                           <option key={role} value={role}>
                             {roleLabel(role, t)}
                           </option>
@@ -265,7 +258,12 @@ export default function UsersPage({ profile = {} }) {
                     <td className="px-4 py-3 text-right">
                       <button
                         type="button"
-                        disabled={!hasChanges || isSelf || savingUserId === id}
+                        disabled={
+                          !hasChanges ||
+                          !hasValidRole ||
+                          isSelf ||
+                          savingUserId === id
+                        }
                         onClick={() => void saveUser(user)}
                         className="rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-300"
                       >

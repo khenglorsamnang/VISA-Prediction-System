@@ -190,7 +190,7 @@ export default function RequirementChecklist({
                     Minimum balance: USD{" "}
                     {Number(
                       documentConfiguration.minimumBalanceUsd,
-                    ).toLocaleString("en-US")}
+                    ).toLocaleString(i18n.language === "kh" ? "km-KH" : "en-US")}
                   </p>
                 )}
                 {documentType === "FIXED_DEPOSIT" &&
@@ -199,7 +199,7 @@ export default function RequirementChecklist({
                     Minimum deposit amount: USD{" "}
                     {Number(
                       documentConfiguration.minimumDepositAmountUsd,
-                    ).toLocaleString("en-US")}
+                    ).toLocaleString(i18n.language === "kh" ? "km-KH" : "en-US")}
                   </p>
                 )}
                 <p className="mt-1 text-xs text-slate-500">

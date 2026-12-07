@@ -79,7 +79,7 @@ def test_exports_reuse_canonical_values_escape_html_and_csv(monkeypatch):
 def test_aggregate_reports_and_dashboard_are_staff_only():
     from backend.app.main import app as business_app
     from backend.app.api import dependencies
-    business_app.dependency_overrides[get_current_principal]=lambda:{"id":"customer-a","email":"a@example.test","role":"CUSTOMER"}
+    business_app.dependency_overrides[get_current_principal]=lambda:{"id":"unassigned","email":"unassigned@example.test","role":"UNASSIGNED"}
     try:
         with TestClient(business_app) as client:
             assert client.get('/api/dashboard').status_code==403

@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import i18n from "i18next";
+import { useTranslation } from "react-i18next";
 import {
   Area,
   AreaChart,
@@ -32,27 +34,28 @@ import {
 } from "./sourceReviewActions";
 import "./Integration.css";
 
+const currentLocale = () => (i18n.language === "kh" ? "km-KH" : "en-US");
 const money = (value, currency = "USD") =>
   value == null
     ? "—"
-    : new Intl.NumberFormat("en-US", { style: "currency", currency }).format(
+    : new Intl.NumberFormat(currentLocale(), { style: "currency", currency }).format(
         Number(value) / 100,
       );
 const chartAmount = (value) => {
   const amount = Number(value) / 100;
   return Math.abs(amount) >= 1000
-    ? `${new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(amount / 1000)}k`
-    : new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(
+    ? `${new Intl.NumberFormat(currentLocale(), { maximumFractionDigits: 2 }).format(amount / 1000)}k`
+    : new Intl.NumberFormat(currentLocale(), { maximumFractionDigits: 2 }).format(
         amount,
       );
 };
 const majorAmount = (value, currency) =>
   value == null
     ? "—"
-    : new Intl.NumberFormat("en-US", { style: "currency", currency }).format(
+    : new Intl.NumberFormat(currentLocale(), { style: "currency", currency }).format(
         Number(value),
       );
-const transactionReceiptDetails = (transaction) => {
+const transactionReceiptDetails = (transaction, t) => {
   const description = String(transaction.description || "").trim();
   const title = (description.split(/\s+ORIGINAL AMOUNT\b/i)[0] || description)
     .replace(/^FUNDS\s+TRANSFERRED\b/i, "TRANSFER")
@@ -61,7 +64,7 @@ const transactionReceiptDetails = (transaction) => {
   return {
     title,
     transactionDate:
-      dateMatch?.[1]?.trim() || transaction.date || "Unavailable",
+      dateMatch?.[1]?.trim() || transaction.date || t("bankUnavailable"),
   };
 };
 function panelDataFromResponse(response) {
@@ -94,6 +97,7 @@ function panelDataFromResponse(response) {
 }
 
 export default function AbaBankPanel({ documentId, canManage, onChange }) {
+  const { t } = useTranslation();
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -127,15 +131,12 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
       })
       .catch((e) => {
         if (active)
-          setError(
-            e.response?.data?.message ||
-              "ABA analysis is not yet available. Complete document processing or retry.",
-          );
+          setError(e.response?.data?.message || t("bankAnalysisUnavailable"));
       });
     return () => {
       active = false;
     };
-  }, [base]);
+  }, [base, t]);
   useEffect(() => {
     setPage(0);
     setSourceReviewPage(0);
@@ -337,7 +338,7 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
     );
     if (transactionPosition < 0) {
       setError(
-        "This transaction is no longer available in the All view. Refresh the transaction list and try again.",
+        t("bankTransactionUnavailable"),
       );
       return;
     }
@@ -479,7 +480,7 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
       setError(
         requestError.response?.data?.message ||
           requestError.message ||
-          "Bank statement verification could not be completed.",
+          t("bankVerificationFailed"),
       );
     } finally {
       setVerificationBusy(false);
@@ -488,20 +489,20 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
   if (!data)
     return (
       <section className="integration-panel">
-        <h2>ABA statement reader</h2>
+        <h2>{t("bankAbaStatementReader")}</h2>
         <p className="integration-note">
-          {error || "Loading the local statement analysis…"}
+          {error || t("bankLoadingStatementAnalysis")}
         </p>
       </section>
     );
   return (
     <section
       className="integration-panel"
-      aria-label="ABA statement strength and source review"
+      aria-label={t("bankAbaStatementReview")}
     >
       <div className="integration-heading">
         <div>
-          <h2>Bank statement review</h2>
+          <h2>{t("bankStatementReview")}</h2>
           <p>
             {data.source?.start || data.statement?.start} —{" "}
             {data.source?.end || data.statement?.end} · {metrics.days || "—"}{" "}
@@ -517,14 +518,13 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
       {data.reviewBlockers?.length > 0 && (
         <details className="integration-warning" role="status">
           <summary>
-            {data.reviewBlockers.length} unresolved evidence item
-            {data.reviewBlockers.length === 1 ? "" : "s"}
+            {t("bankUnresolvedEvidenceItems", { count: data.reviewBlockers.length })}
           </summary>
           {data.reviewBlockers.map((item, index) => (
             <div key={`${item.code}-${index}`}>
               {item.code === "table_header" && (
                 <strong className="block text-amber-900">
-                  OCR / extraction review
+                  {t("bankOcrExtractionReview")}
                 </strong>
               )}
               <p>
@@ -536,8 +536,7 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
               </p>
               {item.code === "table_header" && (
                 <p className="mt-1 text-slate-700">
-                  This recognition issue requires staff review; by itself it is
-                  not a fraud finding or an authenticity failure.
+                  {t("bankRecognitionReviewWarning")}
                 </p>
               )}
               {item.code === "table_header" && canManage && (
@@ -545,22 +544,21 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                   {sourcePageImages[item.page] && (
                     <img
                       src={sourcePageImages[item.page]}
-                      alt={`Statement source page ${item.page}`}
+                      alt={t("statementSourcePage", { page: item.page })}
                       className="max-h-[36rem] w-full object-contain"
                     />
                   )}
                   <p className="font-semibold">
-                    Inspect page {item.page} and map its extracted amount
-                    columns.
+                    {t("bankInspectMapColumns", { page: item.page })}
                   </p>
                   <div className="grid gap-2 sm:grid-cols-3">
                     {[
-                      ["money_in", "Money In"],
-                      ["money_out", "Money Out"],
-                      ["balance", "Balance"],
+                      ["money_in", "bankMoneyIn"],
+                      ["money_out", "bankMoneyOut"],
+                      ["balance", "bankBalance"],
                     ].map(([field, label]) => (
                       <label key={field} className="grid gap-1">
-                        {label} column
+                        {t(label)} {t("bankColumn")}
                         <select
                           value={
                             mappingInputs[item.page]?.[field] ??
@@ -580,15 +578,15 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                             }))
                           }
                         >
-                          <option value="0">Source amount 1</option>
-                          <option value="1">Source amount 2</option>
-                          <option value="2">Source amount 3</option>
+                          <option value="0">{t("bankSourceAmount", { number: 1 })}</option>
+                          <option value="1">{t("bankSourceAmount", { number: 2 })}</option>
+                          <option value="2">{t("bankSourceAmount", { number: 3 })}</option>
                         </select>
                       </label>
                     ))}
                   </div>
                   <label className="grid gap-1">
-                    Review reason
+                    {t("bankReviewReason")}
                     <textarea
                       value={mappingInputs[item.page]?.reason || ""}
                       onChange={(event) =>
@@ -609,7 +607,7 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                     disabled={busy}
                     onClick={() => saveColumnMapping(item.page)}
                   >
-                    Confirm page {item.page} column mapping
+                    {t("bankConfirmPageMapping", { page: item.page })}
                   </button>
                 </div>
               )}
@@ -623,14 +621,13 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
         </details>
       )}
       <section
-        aria-label="Bank statement verification and transaction source review"
+        aria-label={t("bankVerificationAndSourceReview")}
         className="flex flex-col"
       >
         {otherVerificationBlockers.length > 0 && (
           <details className="integration-warning" role="status">
             <summary>
-              {otherVerificationBlockers.length} additional verification item
-              {otherVerificationBlockers.length === 1 ? "" : "s"}
+              {t("bankAdditionalVerificationItems", { count: otherVerificationBlockers.length })}
             </summary>
             <ul className="mt-2 list-disc pl-5">
               {otherVerificationBlockers.map((blocker, index) => (
@@ -642,7 +639,7 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
         {canManage && (
           <>
             <section
-              aria-label="Bank Statement verification"
+              aria-label={t("bankStatementVerification")}
               className="order-2 flex flex-col gap-4 rounded-xl border border-emerald-200 bg-gradient-to-r from-emerald-50 to-white p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between"
             >
               <div className="flex items-start gap-3">
@@ -651,18 +648,18 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                 </span>
                 <div>
                   <h3 className="font-semibold text-slate-900">
-                    Verify Bank Statement
+                    {t("bankVerifyStatement")}
                   </h3>
                   <p className="mt-1 text-sm text-slate-600" aria-live="polite">
                     {data.status === "VERIFIED"
-                      ? "This Bank Statement has been verified."
+                      ? t("bankStatementVerified")
                       : !reviewProgress.available
-                        ? "Verification readiness is unavailable. Refresh the statement and try again."
+                        ? t("bankVerificationReadinessUnavailable")
                         : reviewProgress.verificationEligible
-                          ? "All flagged transactions have saved decisions. You can finalize this statement."
+                          ? t("bankFinalizeReady")
                           : reviewProgress.unresolvedTransactions.length > 0
-                            ? `${reviewProgress.unresolvedTransactions.length} flagged transaction(s) still need a saved decision.`
-                            : "Resolve the remaining verification items to enable finalization."}
+                            ? t("bankFlaggedNeedDecision", { count: reviewProgress.unresolvedTransactions.length })
+                            : t("bankResolveRemainingItems")}
                   </p>
                 </div>
               </div>
@@ -671,7 +668,7 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                 title={
                   !reviewProgress.verificationEligible
                     ? data.verificationBlockers?.join(" ") ||
-                      "Bank statement verification is not currently eligible."
+                      t("bankVerificationNotEligible")
                     : undefined
                 }
                 className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-lg bg-emerald-700 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600 disabled:shadow-none"
@@ -682,16 +679,16 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                 onClick={verifyBankStatement}
               >
                 {data.status === "VERIFIED"
-                  ? "Verified"
+                  ? t("verified")
                   : verificationBusy
-                    ? "Verifying…"
-                    : "Verify Bank Statement"}
+                    ? t("verifying")
+                    : t("bankVerifyStatement")}
               </button>
             </section>
             {data.status === "VERIFIED" && (
             <div className="space-y-1 text-sm font-medium text-emerald-700" role="status">
               <p>
-                Bank Statement:{" "}
+                {t("reqBankStatement")}:{" "}
                 {Number(
                   data.applicationSummary?.bankStatementEarnedPoints ??
                     data.awardedPoints ??
@@ -702,14 +699,14 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                     data.applicationSummary.bankStatementMaximumPoints,
                   ).toFixed(2)}`}
                 {data.applicationSummary?.maximumPoints != null &&
-                  ` · Application score: ${Number(
+                  ` · ${t("bankApplicationScore")}: ${Number(
                     data.applicationSummary.totalEarnedPoints ??
                       data.applicationSummary.earnedPoints ??
                       0,
                   ).toFixed(2)} / ${Number(
                     data.applicationSummary.totalConfiguredPoints ??
                       data.applicationSummary.maximumPoints,
-                  ).toFixed(2)} · Overall verification: ${Number(
+                  ).toFixed(2)} · ${t("bankOverallVerification")}: ${Number(
                     data.applicationSummary.overallVerificationPercentage ??
                       data.applicationSummary.documentAssessmentScore ??
                       0,
@@ -718,7 +715,7 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
               {data.applicationSummary?.missingRequiredDocuments?.length >
                 0 && (
                 <p>
-                  Missing required documents:{" "}
+                  {t("bankMissingRequiredDocuments")}:{" "}
                   {data.applicationSummary.missingRequiredDocuments
                     .map((item) => item.name || item.requirementId)
                     .join(", ")}
@@ -727,18 +724,18 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
             </div>
             )}
             <section
-              aria-label="Period score components"
+              aria-label={t("bankPeriodScoreComponents")}
               className="order-2 space-y-3 py-2"
             >
               <h3 className="font-semibold text-slate-900">
-                Period score components
+                {t("bankPeriodScoreComponents")}
               </h3>
               <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
                 {[
-                  ["ending_balance", "Ending Balance"],
-                  ["starting_balance", "Starting Balance"],
-                  ["transaction_history", "Transaction History"],
-                  ["transaction_period", "Transaction Period"],
+                  ["ending_balance", t("bankComponentEndingBalance")],
+                  ["starting_balance", t("bankComponentStartingBalance")],
+                  ["transaction_history", t("bankComponentTransactionHistory")],
+                  ["transaction_period", t("bankComponentTransactionPeriod")],
                 ].map(([key, label]) => {
                   const component = bankScore.components?.[key];
                   return (
@@ -751,7 +748,7 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                         {component?.available !== false &&
                         component?.points != null
                           ? `${Number(component.points).toFixed(2)} / ${component.maximum ?? "—"}`
-                          : `Unavailable / ${component?.maximum ?? "—"}`}
+                          : t("bankUnavailableScore", { maximum: component?.maximum ?? "—" })}
                       </strong>
                     </div>
                   );
@@ -760,16 +757,16 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
               <div className="grid gap-2 sm:grid-cols-2">
                 <div className="rounded-lg border border-slate-200 bg-white p-3">
                   <p className="text-sm text-slate-600">
-                    Bank Financial Score (calculated)
+                    {t("bankCalculatedFinancialScore")}
                   </p>
                   <strong className="mt-1 block text-lg text-slate-900">
                     {scoreSummaries.calculated.status === "CALCULATED"
                       ? `${scoreSummaries.calculated.points.toFixed(2)} / ${scoreSummaries.calculated.maximum}`
-                      : `Unavailable / ${scoreSummaries.calculated.maximum ?? "—"}`}
+                      : t("bankUnavailableScore", { maximum: scoreSummaries.calculated.maximum ?? "—" })}
                   </strong>
                 </div>
                 <div className="rounded-lg border border-slate-200 bg-white p-3">
-                  <p className="text-sm text-slate-600">Confirmed score</p>
+                  <p className="text-sm text-slate-600">{t("bankConfirmedScore")}</p>
                   <strong className="mt-1 block text-lg text-slate-900">
                     {scoreSummaries.confirmed.status === "CONFIRMED"
                       ? `${scoreSummaries.confirmed.points.toFixed(2)} / ${scoreSummaries.confirmed.maximum}`
@@ -787,7 +784,7 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
             open
           >
             <summary>
-              <span>Source Reviews</span>
+              <span>{t("bankSourceReviews")}</span>
               <strong>
                 {filteredSourceReviewTotal} shown ·{" "}
                 {sourceReviewTotal} total
@@ -796,9 +793,9 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
             <div
               className="integration-review-filter-group"
               role="group"
-              aria-label="Filter source review transactions"
+              aria-label={t("bankFilterSourceReviewTransactions")}
             >
-              {SOURCE_REVIEW_FILTERS.map(([value, label, countKey]) => (
+              {SOURCE_REVIEW_FILTERS.map(([value, , countKey]) => (
                 <button
                   key={value}
                   type="button"
@@ -814,7 +811,7 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                     setHighlightedReviewTransaction(null);
                   }}
                 >
-                  {label} (
+                  {t(`bankSourceFilter_${value}`)} (
                   {Number.isInteger(data?.sourceReviewCounts?.[countKey])
                     ? data.sourceReviewCounts[countKey]
                     : countKey === "all"
@@ -839,13 +836,13 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                 >
                   <thead>
                     <tr>
-                      <th scope="col">Date</th>
-                      <th scope="col">Description</th>
-                      <th scope="col">Money in</th>
-                      <th scope="col">Money out</th>
-                      <th scope="col">Posted balance</th>
-                      <th scope="col">Flags</th>
-                      <th scope="col">Source</th>
+                      <th scope="col">{t("bankDate")}</th>
+                      <th scope="col">{t("bankDescription")}</th>
+                      <th scope="col">{t("bankMoneyIn")}</th>
+                      <th scope="col">{t("bankMoneyOut")}</th>
+                      <th scope="col">{t("bankPostedBalance")}</th>
+                      <th scope="col">{t("bankFlags")}</th>
+                      <th scope="col">{t("bankSource")}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -970,10 +967,10 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                                   <div
                                     className="integration-source-result-control"
                                     role="group"
-                                    aria-label="Source review result"
+                                    aria-label={t("bankSourceReviewResult")}
                                   >
                                     <strong className="sr-only">
-                                      Source review result
+                                      {t("bankSourceReviewResult")}
                                     </strong>
                                     <label
                                       className={
@@ -984,7 +981,7 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                                     >
                                       <input
                                         type="checkbox"
-                                        aria-label="Confirm source"
+                                        aria-label={t("bankConfirmSource")}
                                         checked={reviewStatus === "CONFIRMED"}
                                         disabled={
                                           !canManage ||
@@ -999,8 +996,8 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                                           )
                                         }
                                       />
-                                      <span title="Confirm source">
-                                        Confirm
+                                      <span title={t("bankConfirmSource")}>
+                                        {t("bankConfirm")}
                                       </span>
                                     </label>
                                     <label
@@ -1012,7 +1009,7 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                                     >
                                       <input
                                         type="checkbox"
-                                        aria-label="Source unverified"
+                                        aria-label={t("bankSourceUnverified")}
                                         checked={reviewStatus === "UNVERIFIED"}
                                         disabled={
                                           !canManage ||
@@ -1027,8 +1024,8 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                                           )
                                         }
                                       />
-                                      <span title="Source unverified">
-                                        Unverified
+                                      <span title={t("bankSourceUnverified")}>
+                                        {t("bankSourceUnverified")}
                                       </span>
                                     </label>
                                   </div>
@@ -1056,16 +1053,16 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
             ) : (
               <>
                 <div className="integration-review-columns" aria-hidden="true">
-                  <span>Transaction</span>
-                  <span>Money in</span>
-                  <span>Money out</span>
-                  <span>Balance</span>
-                  <span>Flags</span>
-                  <span>Source / review status</span>
+                  <span>{t("bankTransaction")}</span>
+                  <span>{t("bankMoneyIn")}</span>
+                  <span>{t("bankMoneyOut")}</span>
+                  <span>{t("bankBalance")}</span>
+                  <span>{t("bankFlags")}</span>
+                  <span>{t("bankSourceReviewStatus")}</span>
                 </div>
                 <ol
                   className="integration-review-list"
-                  aria-label="Source review transactions"
+                  aria-label={t("bankSourceReviewTransactions")}
                 >
                   {pagedFilteredReviewTransactions.map((transaction) => {
                     const index = transaction.transactionIndex;
@@ -1093,12 +1090,12 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                       transaction.balance != null &&
                       String(transaction.balance).trim() !== "" &&
                       Number.isFinite(Number(transaction.balance));
-                    const receipt = transactionReceiptDetails(transaction);
+                    const receipt = transactionReceiptDetails(transaction, t);
                     const originalAmount =
                       transaction.amount != null &&
                       Number.isFinite(Number(transaction.amount))
-                        ? `${Number(transaction.amount).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${transaction.currency || currency}`
-                        : "Unavailable";
+                        ? `${Number(transaction.amount).toLocaleString(currentLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${transaction.currency || currency}`
+                        : t("bankUnavailable");
                     return (
                       <li key={index} className="integration-review-item">
                         <details
@@ -1115,15 +1112,15 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                           <summary className="integration-review-transaction-summary">
                             <span className="integration-review-transaction-description">
                               <strong>
-                                {transaction.date || "Date unavailable"}
+                                {transaction.date || t("bankDateUnavailable")}
                               </strong>
                               <small>
                                 {transaction.description ||
-                                  "Transaction activity"}
+                                  t("bankTransactionActivity")}
                               </small>
                             </span>
                             <span className="integration-review-transaction-cell">
-                              <small>Money in</small>
+                              <small>{t("bankMoneyIn")}</small>
                               <strong
                                 className={
                                   hasMoneyInFlag
@@ -1140,7 +1137,7 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                               </strong>
                             </span>
                             <span className="integration-review-transaction-cell">
-                              <small>Money out</small>
+                              <small>{t("bankMoneyOut")}</small>
                               <strong
                                 className={
                                   hasMoneyOutFlag
@@ -1157,7 +1154,7 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                               </strong>
                             </span>
                             <span className="integration-review-transaction-cell">
-                              <small>Balance</small>
+                              <small>{t("bankBalance")}</small>
                               <strong
                                 className={
                                   hasLowBalanceFlag
@@ -1172,12 +1169,12 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                                         transaction.currency ||
                                         currency,
                                     )
-                                  : "Balance unavailable"}
+                                  : t("bankBalanceUnavailable")}
                               </strong>
                             </span>
                             <span
                               className="integration-review-flags-cell"
-                              aria-label="Transaction flags"
+                              aria-label={t("bankTransactionFlags")}
                             >
                               {transactionFlags.length > 0 ? (
                                 <span className="integration-review-flags">
@@ -1201,18 +1198,18 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                             </span>
                             <span className="integration-review-status-cell">
                               {!transaction.requiresStaffReview && (
-                                <small>Not queued for staff review</small>
+                                <small>{t("bankNotQueuedForReview")}</small>
                               )}
                               {transaction.requiresStaffReview &&
                                 transactionFlags.length > 0 && (
                                   <div
                                     className="integration-source-result-control"
                                     role="group"
-                                    aria-label="Source review result"
+                                    aria-label={t("bankSourceReviewResult")}
                                     onClick={(event) => event.stopPropagation()}
                                   >
                                     <strong className="sr-only">
-                                      Source review result
+                                      {t("bankSourceReviewResult")}
                                     </strong>
                                     <label
                                       className={
@@ -1223,7 +1220,7 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                                     >
                                       <input
                                         type="checkbox"
-                                        aria-label="Confirm source"
+                                        aria-label={t("bankConfirmSource")}
                                         checked={reviewStatus === "CONFIRMED"}
                                         disabled={
                                           !canManage ||
@@ -1238,8 +1235,8 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                                           )
                                         }
                                       />
-                                      <span title="Confirm source">
-                                        Confirm
+                                      <span title={t("bankConfirmSource")}>
+                                        {t("bankConfirm")}
                                       </span>
                                     </label>
                                     <label
@@ -1251,7 +1248,7 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                                     >
                                       <input
                                         type="checkbox"
-                                        aria-label="Source unverified"
+                                        aria-label={t("bankSourceUnverified")}
                                         checked={reviewStatus === "UNVERIFIED"}
                                         disabled={
                                           !canManage ||
@@ -1266,8 +1263,8 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                                           )
                                         }
                                       />
-                                      <span title="Source unverified">
-                                        Unverified
+                                      <span title={t("bankSourceUnverified")}>
+                                        {t("bankSourceUnverified")}
                                       </span>
                                     </label>
                                   </div>
@@ -1277,23 +1274,23 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                           <article className="integration-review-content">
                             <dl className="integration-review-detail-grid">
                               <div>
-                                <dt>Transaction description</dt>
+                                <dt>{t("bankTransactionDescription")}</dt>
                                 <dd>{receipt.title || "Transaction"}</dd>
                               </div>
                               <div>
-                                <dt>Original amount</dt>
+                                <dt>{t("bankOriginalAmount")}</dt>
                                 <dd>{originalAmount}</dd>
                               </div>
                               <div>
-                                <dt>Reference #</dt>
+                                <dt>{t("bankReferenceNumber")}</dt>
                                 <dd>{reference || "—"}</dd>
                               </div>
                               <div>
-                                <dt>Transaction date</dt>
+                                <dt>{t("bankTransactionDate")}</dt>
                                 <dd>{receipt.transactionDate}</dd>
                               </div>
                               <div>
-                                <dt>USD equivalent</dt>
+                                <dt>{t("bankUsdEquivalent")}</dt>
                                 <dd>
                                   {transaction.amountUsd != null &&
                                   Number.isFinite(
@@ -1306,20 +1303,20 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                             </dl>
                             {transaction.sourceCategoryLabel && (
                               <p className="text-sm">
-                                <strong>Source category:</strong>{" "}
+                                <strong>{t("bankSourceCategoryLabel")}:</strong>{" "}
                                 {transaction.sourceCategoryLabel}
                               </p>
                             )}
                             {reviewNotes && (
                               <p className="break-words text-sm">
-                                <strong>Staff Review Note:</strong>{" "}
+                                <strong>{t("bankStaffReviewNote")}:</strong>{" "}
                                 {reviewNotes}
                               </p>
                             )}
                             {transactionFlags.length > 0 && (
                               <div
                                 className="integration-review-flags"
-                                aria-label="Transaction flags"
+                                aria-label={t("bankTransactionFlags")}
                               >
                                 {transactionFlags.map((flag) => (
                                   <span
@@ -1343,7 +1340,7 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                                 showTransactionInAllView(transaction)
                               }
                             >
-                              View in All
+                              {t("bankViewAllTransactions")}
                             </button>
                           </article>
                         </details>
@@ -1355,40 +1352,41 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
             )}
             {!filteredSourceReviewTotal && (
               <p className="integration-note integration-review-empty">
-                No matching transactions.
+                {t("bankNoMatchingTransactions")}
               </p>
             )}
             <div
               className="integration-pagination"
-              aria-label="Source review pagination"
+              aria-label={t("bankSourceReviewPagination")}
             >
               <span>
-                Showing{" "}
-                {filteredSourceReviewTotal === 0 ? 0 : sourceReviewStart + 1}–
-                {Math.min(
-                  sourceReviewStart + SOURCE_REVIEW_PAGE_SIZE,
-                  filteredSourceReviewTotal,
-                )}{" "}
-                of {filteredSourceReviewTotal} matching transactions ·{" "}
-                {sourceReviewTotal} total
+                {t("bankReviewPagination", {
+                  start: filteredSourceReviewTotal === 0 ? 0 : sourceReviewStart + 1,
+                  end: Math.min(
+                    sourceReviewStart + SOURCE_REVIEW_PAGE_SIZE,
+                    filteredSourceReviewTotal,
+                  ),
+                  filtered: filteredSourceReviewTotal,
+                  total: sourceReviewTotal,
+                })}
               </span>
               <div>
                 <button
                   type="button"
                   disabled={sourceReviewPage === 0}
                   onClick={() => changeSourceReviewPage(sourceReviewPage - 1)}
-                  aria-label="Previous source review page"
+                  aria-label={t("bankPreviousSourceReviewPage")}
                 >
                   <ChevronLeft size={16} />
                 </button>
                 <span>
-                  Page {sourceReviewPage + 1} of {sourceReviewPageCount}
+                  {t("bankPageOf", { current: sourceReviewPage + 1, total: sourceReviewPageCount })}
                 </span>
                 <button
                   type="button"
                   disabled={sourceReviewPage + 1 >= sourceReviewPageCount}
                   onClick={() => changeSourceReviewPage(sourceReviewPage + 1)}
-                  aria-label="Next source review page"
+                  aria-label={t("bankNextSourceReviewPage")}
                 >
                   <ChevronRight size={16} />
                 </button>
@@ -1399,14 +1397,12 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
       </section>
       {data.score?.provisional && (
         <p className="integration-warning">
-          Limited history: this reader score is provisional. Standard bank
-          confirmation requires at least 60 complete days.
+          {t("bankLimitedHistoryWarning")}
         </p>
       )}
       {!reconciled && (
         <p className="integration-warning">
-          <ShieldAlert size={16} /> Score withheld while financial evidence
-          remains unresolved. Displayed metrics are unverified.
+          <ShieldAlert size={16} /> {t("bankScoreWithheldWarning")}
         </p>
       )}
       {/* <details className="integration-transaction-history">
@@ -1469,7 +1465,7 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                           <strong>{label}</strong>
                           <span>{money(d.balance, currency)}</span>
                           {!d.transactions?.length && (
-                            <span>Carried-forward close</span>
+                            <span>{t("bankCarriedForwardClose")}</span>
                           )}
                           {ids.slice(-4).map((id) => {
                             const t = rows.find((t) => t.id === id);
@@ -1479,7 +1475,7 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                               </span>
                             ) : null;
                           })}
-                          {!ids.length && <span>Opening balance · page 1</span>}
+                          {!ids.length && <span>{t("bankOpeningBalancePageOne")}</span>}
                         </div>
                       );
                     }}
@@ -1505,10 +1501,10 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
         <div className="integration-toolbar mt-5">
           <Search size={17} />
           <label className="grow">
-            Search transactions
+            {t("bankSearchTransactions")}
             <input
               value={query}
-              placeholder="Date, description, reference"
+              placeholder={t("bankTransactionSearchPlaceholder")}
               onChange={(e) => setQuery(e.target.value)}
             />
           </label>
@@ -1517,18 +1513,18 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
           className="integration-table-wrap"
           tabIndex={0}
           role="region"
-          aria-label="ABA transactions"
+          aria-label={t("bankAbaTransactions")}
         >
           <table className="integration-table">
             <thead>
               <tr>
-                <th>Date</th>
-                <th>Description</th>
-                <th>Money in</th>
-                <th>Money out</th>
-                <th>Posted balance</th>
-                <th>Flags</th>
-                <th>Source</th>
+                <th>{t("bankDate")}</th>
+                <th>{t("bankDescription")}</th>
+                <th>{t("bankMoneyIn")}</th>
+                <th>{t("bankMoneyOut")}</th>
+                <th>{t("bankPostedBalance")}</th>
+                <th>{t("bankFlags")}</th>
+                <th>{t("bankSource")}</th>
               </tr>
             </thead>
             <tbody>
@@ -1589,7 +1585,7 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
             </tbody>
           </table>
           {!filtered.length && (
-            <p className="integration-note">No matching transactions.</p>
+            <p className="integration-note">            {t("bankNoMatchingTransactions")}</p>
           )}
         </div>
         <div className="integration-pagination">
@@ -1602,7 +1598,7 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
               type="button"
               disabled={page === 0}
               onClick={() => setPage((p) => p - 1)}
-              aria-label="Previous transaction page"
+              aria-label={t("bankPreviousTransactionPage")}
             >
               <ChevronLeft size={16} />
             </button>
@@ -1610,7 +1606,7 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
               type="button"
               disabled={(page + 1) * 20 >= filtered.length}
               onClick={() => setPage((p) => p + 1)}
-              aria-label="Next transaction page"
+              aria-label={t("bankNextTransactionPage")}
             >
               <ChevronRight size={16} />
             </button>

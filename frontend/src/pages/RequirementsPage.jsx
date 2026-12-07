@@ -3,7 +3,8 @@ import { useTranslation } from "react-i18next";
 import { api } from "./pageUtils";
 
 export default function RequirementsPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language === "kh" ? "km-KH" : "en-US";
   const [countries, setCountries] = useState([]);
   const [visaTypes, setVisaTypes] = useState([]);
   const [requirements, setRequirements] = useState([]);
@@ -65,10 +66,10 @@ export default function RequirementsPage() {
       .then((response) => setCountries(response.data.countries || []))
       .catch((requestError) =>
         setError(
-          requestError?.response?.data?.message || "Unable to load countries",
+          requestError?.response?.data?.message || t("reqUnableLoadCountries"),
         ),
       );
-  }, []);
+  }, [t]);
 
   const refreshRequirements = useCallback(async () => {
     const params = selectedVisaTypeId
@@ -83,12 +84,12 @@ export default function RequirementsPage() {
       setRequirements(response.data.requirements || []);
     } catch (requestError) {
       setError(
-        requestError?.response?.data?.message || "Unable to load requirements",
+        requestError?.response?.data?.message || t("reqUnableLoadRequirements"),
       );
     } finally {
       setIsLoadingRequirements(false);
     }
-  }, [selectedCountryId, selectedVisaTypeId]);
+  }, [selectedCountryId, selectedVisaTypeId, t]);
 
   const refreshVisaTypes = useCallback(async () => {
     if (!selectedCountryId) {
@@ -110,12 +111,12 @@ export default function RequirementsPage() {
       );
     } catch (requestError) {
       setError(
-        requestError?.response?.data?.message || "Unable to load visa types",
+        requestError?.response?.data?.message || t("reqUnableLoadVisaTypes"),
       );
     } finally {
       setIsLoadingVisaTypes(false);
     }
-  }, [selectedCountryId]);
+  }, [selectedCountryId, t]);
 
   useEffect(() => {
     refreshVisaTypes();
@@ -142,10 +143,10 @@ export default function RequirementsPage() {
       setSelectedCountryId(response.data.country._id);
       setCountryForm({ name: "", isoCode: "", flag: "", nationality: "" });
       setEditingCountryId("");
-      setNotice(editingCountryId ? "Country updated" : "Country created");
+      setNotice(editingCountryId ? t("reqCountryUpdated") : t("reqCountryCreated"));
     } catch (requestError) {
       setError(
-        requestError?.response?.data?.message || "Unable to save country",
+        requestError?.response?.data?.message || t("reqUnableSaveCountry"),
       );
     }
   };
@@ -163,7 +164,7 @@ export default function RequirementsPage() {
     } catch (requestError) {
       setError(
         requestError?.response?.data?.message ||
-          "Unable to update country status",
+          t("reqUnableUpdateCountryStatus"),
       );
     }
   };
@@ -189,10 +190,10 @@ export default function RequirementsPage() {
       );
       setSelectedVisaTypeId(response.data.visaType._id);
       setEditingVisaTypeId("");
-      setNotice(`Visa type saved · ${response.data.visaType.visaTypeCode}`);
+      setNotice(t("reqVisaTypeSaved", { code: response.data.visaType.visaTypeCode }));
     } catch (requestError) {
       setError(
-        requestError?.response?.data?.message || "Unable to save visa type",
+        requestError?.response?.data?.message || t("reqUnableSaveVisaType"),
       );
     }
   };
@@ -213,10 +214,10 @@ export default function RequirementsPage() {
       );
       if (selectedVisaTypeId === visaType._id && visaType.active)
         setSelectedVisaTypeId("");
-      setNotice(response.data.message || "Visa type updated");
+      setNotice(response.data.message || t("reqVisaTypeUpdated"));
     } catch (requestError) {
       setError(
-        requestError?.response?.data?.message || "Unable to archive visa type",
+        requestError?.response?.data?.message || t("reqUnableArchiveVisaType"),
       );
     } finally {
       setActionId("");
@@ -244,11 +245,11 @@ export default function RequirementsPage() {
           ),
         );
       }
-      setNotice(response.data.message || "Visa type deleted");
+      setNotice(response.data.message || t("reqVisaTypeDeleted"));
       setDeleteVisaType(null);
     } catch (requestError) {
       setError(
-        requestError?.response?.data?.message || "Unable to delete visa type",
+        requestError?.response?.data?.message || t("reqUnableDeleteVisaType"),
       );
     } finally {
       setActionId("");
@@ -263,12 +264,12 @@ export default function RequirementsPage() {
       setVisaTypes((current) => [...current, response.data.visaType]);
       setSelectedVisaTypeId(response.data.visaType._id);
       setNotice(
-        `Duplicated with ${response.data.copiedRequirementCount} independent requirements`,
+        t("reqDuplicatedRequirements", { count: response.data.copiedRequirementCount }),
       );
     } catch (requestError) {
       setError(
         requestError?.response?.data?.message ||
-          "Unable to duplicate visa type",
+          t("reqUnableDuplicateVisaType"),
       );
     } finally {
       setActionId("");
@@ -281,7 +282,7 @@ export default function RequirementsPage() {
       (item) => item._id === selectedVisaTypeId,
     );
     if (!selectedVisaType?.active) {
-      setError("Select an active visa type before saving a requirement");
+      setError(t("reqSelectActiveVisaType"));
       return;
     }
     setError("");
@@ -353,11 +354,11 @@ export default function RequirementsPage() {
       });
       setError("");
       setNotice(
-        editingRequirementId ? "Requirement updated" : "Requirement added",
+        editingRequirementId ? t("reqRequirementUpdated") : t("reqRequirementAdded"),
       );
     } catch (requestError) {
       setError(
-        requestError?.response?.data?.message || "Unable to save requirement",
+        requestError?.response?.data?.message || t("reqUnableSaveRequirement"),
       );
     } finally {
       setIsSaving(false);
@@ -365,14 +366,14 @@ export default function RequirementsPage() {
   };
 
   const deleteRequirement = async (requirement) => {
-    if (!window.confirm(`Delete or archive ${requirement.name}?`)) return;
+    if (!window.confirm(t("reqConfirmDeleteRequirement", { name: requirement.name }))) return;
     try {
       const response = await api.delete(`/requirements/${requirement._id}`);
       await Promise.all([refreshRequirements(), refreshVisaTypes()]);
-      setNotice(response.data.message || "Requirement removed");
+      setNotice(response.data.message || t("reqRequirementRemoved"));
     } catch (requestError) {
       setError(
-        requestError?.response?.data?.message || "Unable to delete requirement",
+        requestError?.response?.data?.message || t("reqUnableDeleteRequirement"),
       );
     }
   };
@@ -386,7 +387,7 @@ export default function RequirementsPage() {
     } catch (requestError) {
       setError(
         requestError?.response?.data?.message ||
-          "Unable to load version history",
+          t("reqUnableLoadHistory"),
       );
     }
   };
@@ -453,13 +454,13 @@ export default function RequirementsPage() {
 
       <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <h2 className="mb-4 text-lg font-semibold text-slate-900">
-          Country Management
+          {t("reqCountryManagement")}
         </h2>
         <form onSubmit={saveCountry} className="grid gap-3 md:grid-cols-5">
           <input
             required
-            placeholder="Country name"
-            aria-label="Country name"
+            placeholder={t("countryName")}
+            aria-label={t("countryName")}
             className="rounded-xl border border-slate-200 px-3 py-2"
             value={countryForm.name}
             onChange={(event) =>
@@ -472,8 +473,8 @@ export default function RequirementsPage() {
           <input
             required
             maxLength="2"
-            placeholder="ISO-2 (JP)"
-            aria-label="ISO country code"
+            aria-label={t("reqIsoCountryCode")}
+            placeholder={t("reqIso2Example")}
             className="rounded-xl border border-slate-200 px-3 py-2 uppercase"
             value={countryForm.isoCode}
             onChange={(event) =>
@@ -484,8 +485,8 @@ export default function RequirementsPage() {
             }
           />
           <input
-            placeholder="Flag emoji"
-            aria-label="Country flag"
+            placeholder={t("reqFlagEmoji")}
+            aria-label={t("reqCountryFlag")}
             className="rounded-xl border border-slate-200 px-3 py-2"
             value={countryForm.flag}
             onChange={(event) =>
@@ -496,8 +497,8 @@ export default function RequirementsPage() {
             }
           />
           <input
-            placeholder="Nationality code"
-            aria-label="Nationality code"
+            placeholder={t("nationalityCode")}
+            aria-label={t("nationalityCode")}
             className="rounded-xl border border-slate-200 px-3 py-2 uppercase"
             value={countryForm.nationality}
             onChange={(event) =>
@@ -508,15 +509,15 @@ export default function RequirementsPage() {
             }
           />
           <button className="rounded-xl bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-700">
-            {editingCountryId ? "Save Country" : "Add Country"}
+            {editingCountryId ? t("reqSaveCountry") : t("reqAddCountry")}
           </button>
         </form>
         <div className="mt-4 flex flex-wrap items-center gap-3">
           <input
             value={countrySearch}
             onChange={(event) => setCountrySearch(event.target.value)}
-            placeholder="Search countries"
-            aria-label="Search countries"
+            placeholder={t("reqSearchCountries")}
+            aria-label={t("reqSearchCountries")}
             className="rounded-xl border border-slate-200 px-3 py-2"
           />
           {countries
@@ -538,11 +539,11 @@ export default function RequirementsPage() {
                   }}
                 >
                   {country.flag} {country.name} ({country.isoCode})
-                  {country.active ? "" : " · Inactive"}
+                  {country.active ? "" : ` · ${t("inactive")}`}
                 </button>
                 <button
                   type="button"
-                  aria-label={`Edit ${country.name}`}
+                  aria-label={`${t("edit")} ${country.name}`}
                   onClick={() => {
                     setEditingCountryId(country._id);
                     setCountryForm({
@@ -553,10 +554,10 @@ export default function RequirementsPage() {
                     });
                   }}
                 >
-                  Edit
+                  {t("edit")}
                 </button>
                 <button type="button" onClick={() => toggleCountry(country)}>
-                  {country.active ? "Deactivate" : "Activate"}
+                  {country.active ? t("reqDeactivate") : t("activate")}
                 </button>
                 <button
                   type="button"
@@ -573,10 +574,10 @@ export default function RequirementsPage() {
       <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-lg font-semibold text-slate-900">
-            Visa Type Management
+            {t("reqVisaTypeManagement")}
           </h2>
           <select
-            aria-label="Filter country"
+            aria-label={t("filterCountry")}
             className="rounded-xl border border-slate-200 px-3 py-2"
             value={selectedCountryId}
             onChange={(event) => {
@@ -584,7 +585,7 @@ export default function RequirementsPage() {
               setSelectedCountryId(event.target.value);
             }}
           >
-            <option value="">Select country</option>
+            <option value="">{t("selectCountry")}</option>
             {countries
               .filter((country) => country.active)
               .map((country) => (
@@ -597,7 +598,7 @@ export default function RequirementsPage() {
         <form onSubmit={saveVisaType} className="grid gap-3 md:grid-cols-4">
           <select
             required
-            aria-label="Visa category"
+            aria-label={t("visaCategory")}
             className="rounded-xl border border-slate-200 px-3 py-2"
             value={visaForm.category}
             onChange={(event) =>
@@ -609,12 +610,12 @@ export default function RequirementsPage() {
           >
             {["Tourist", "Business", "Student", "Work", "Transit"].map(
               (item) => (
-                <option key={item}>{item}</option>
+                <option key={item} value={item}>{t(item.toLowerCase())}</option>
               ),
             )}
           </select>
           <select
-            aria-label="Entry type"
+            aria-label={t("entryType")}
             className="rounded-xl border border-slate-200 px-3 py-2"
             value={visaForm.entryType}
             onChange={(event) =>
@@ -625,11 +626,11 @@ export default function RequirementsPage() {
             }
           >
             {["Single", "Double", "Multiple"].map((item) => (
-              <option key={item}>{item}</option>
+              <option key={item} value={item}>{t(item.toLowerCase())}</option>
             ))}
           </select>
           <select
-            aria-label="Visa validity"
+            aria-label={t("visaDuration")}
             className="rounded-xl border border-slate-200 px-3 py-2"
             value={visaForm.validity}
             onChange={(event) =>
@@ -644,7 +645,7 @@ export default function RequirementsPage() {
             ))}
           </select>
           <select
-            aria-label="Allowed stay days"
+            aria-label={t("allowedStay")}
             className="rounded-xl border border-slate-200 px-3 py-2"
             value={visaForm.allowedStayDays}
             onChange={(event) =>
@@ -656,13 +657,13 @@ export default function RequirementsPage() {
           >
             {[15, 30, 90].map((item) => (
               <option key={item} value={item}>
-                {item} Days Allowed Stay
+                {item} {t("reqDaysAllowedStay")}
               </option>
             ))}
           </select>
           <input
-            aria-label="Visa class or status code"
-            placeholder="Visa class/status"
+            aria-label={t("reqVisaClassOrStatus")}
+            placeholder={t("visaClass")}
             className="rounded-xl border border-slate-200 px-3 py-2"
             value={visaForm.visaClass}
             onChange={(event) =>
@@ -675,8 +676,8 @@ export default function RequirementsPage() {
           <input
             required
             maxLength="3"
-            aria-label="Applicant nationality"
-            placeholder="Applicant nationality (KHM)"
+            aria-label={t("reqApplicantNationality")}
+            placeholder={t("reqApplicantNationalityExample")}
             className="rounded-xl border border-slate-200 px-3 py-2 uppercase"
             value={visaForm.applicantNationality}
             onChange={(event) =>
@@ -688,8 +689,8 @@ export default function RequirementsPage() {
           />
           <input
             type="url"
-            aria-label="Visa official source URL"
-            placeholder="Official source URL (optional)"
+            aria-label={t("officialSourceUrl")}
+            placeholder={t("reqOfficialSourceOptional")}
             className="rounded-xl border border-slate-200 px-3 py-2"
             value={visaForm.officialSourceUrl}
             onChange={(event) =>
@@ -701,7 +702,7 @@ export default function RequirementsPage() {
           />
           <input
             type="date"
-            aria-label="Visa effective date"
+            aria-label={t("effectiveDate")}
             className="rounded-xl border border-slate-200 px-3 py-2"
             value={visaForm.effectiveDate}
             onChange={(event) =>
@@ -716,13 +717,13 @@ export default function RequirementsPage() {
             className="rounded-xl bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-700 disabled:opacity-50 md:col-span-4"
           >
             {editingVisaTypeId
-              ? "Save Visa Type"
-              : "Create Visa Type & Generate ID"}
+              ? t("reqSaveVisaType")
+              : t("reqCreateVisaTypeGenerateId")}
           </button>
         </form>
         <div className="mt-4 space-y-2">
           {isLoadingVisaTypes && (
-            <p className="text-sm text-slate-500">Loading visa types…</p>
+            <p className="text-sm text-slate-500">{t("reqLoadingVisaTypes")}</p>
           )}
           {visaTypes.map((item) => (
             <div
@@ -740,10 +741,10 @@ export default function RequirementsPage() {
                 <span className="ml-2 text-sm text-slate-500">
                   {item.destination} · {item.category} · {item.entryType} ·{" "}
                   {item.applicantNationality}
-                  {item.active ? "" : " · Archived"}
+                  {item.active ? "" : ` · ${t("archived")}`}
                 </span>
                 <span className="ml-2 rounded-full bg-slate-100 px-2 py-1 text-xs font-medium text-slate-700">
-                  {item.requirementCount || 0} requirements
+                  {t("reqRequirementCount", { count: item.requirementCount || 0 })}
                 </span>
               </button>
               <div className="flex gap-2">
@@ -763,21 +764,21 @@ export default function RequirementsPage() {
                     });
                   }}
                 >
-                  Edit
+                  {t("edit")}
                 </button>
                 <button
                   type="button"
                   disabled={actionId === item._id}
                   onClick={() => duplicateVisaType(item)}
                 >
-                  {actionId === item._id ? "Working…" : "Duplicate"}
+                  {actionId === item._id ? t("reqWorking") : t("duplicate")}
                 </button>
                 <button
                   type="button"
                   disabled={actionId === item._id}
                   onClick={() => archiveVisaType(item)}
                 >
-                  {item.active ? "Archive" : "Activate"}
+                  {item.active ? t("archive") : t("activate")}
                 </button>
                 <button
                   type="button"
@@ -785,7 +786,7 @@ export default function RequirementsPage() {
                   className="text-red-700 disabled:opacity-50"
                   onClick={() => setDeleteVisaType(item)}
                 >
-                  Delete
+                  {t("delete")}
                 </button>
               </div>
             </div>
@@ -798,22 +799,21 @@ export default function RequirementsPage() {
         className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm md:grid-cols-3"
       >
         <h2 className="text-lg font-semibold text-slate-900 md:col-span-3">
-          {editingRequirementId ? "Edit Requirement" : "Add Requirement"} ·{" "}
+          {editingRequirementId ? t("reqEditRequirement") : t("reqAddRequirement")} ·{" "}
           {visaTypes.find((item) => item._id === selectedVisaTypeId)
-            ?.visaTypeCode || "Select a visa type above"}
+            ?.visaTypeCode || t("reqSelectVisaTypeAbove")}
         </h2>
         {selectedVisaTypeId &&
           !visaTypes.find((item) => item._id === selectedVisaTypeId)
             ?.active && (
             <p className="text-sm text-amber-700 md:col-span-3">
-              Archived visa types cannot receive new requirements. Activate it
-              first.
+              {t("reqArchivedVisaTypeCannotReceiveRequirements")}
             </p>
           )}
         <input
           required
-          aria-label="Requirement name"
-          placeholder="Requirement name"
+          aria-label={t("requirementName")}
+          placeholder={t("requirementName")}
           className="rounded-xl border border-slate-200 px-3 py-2"
           value={requirementForm.name}
           onChange={(event) =>
@@ -827,8 +827,8 @@ export default function RequirementsPage() {
           required
           min="0.01"
           type="number"
-          aria-label="Points"
-          placeholder="Points"
+          aria-label={t("points")}
+          placeholder={t("points")}
           className="rounded-xl border border-slate-200 px-3 py-2"
           value={requirementForm.weight}
           onChange={(event) =>
@@ -839,8 +839,8 @@ export default function RequirementsPage() {
           }
         />
         <input
-          aria-label="Allowed formats"
-          placeholder="Allowed formats, comma separated"
+          aria-label={t("reqAllowedFormats")}
+          placeholder={t("reqAllowedFormatsCommaSeparated")}
           className="rounded-xl border border-slate-200 px-3 py-2"
           value={requirementForm.formats}
           onChange={(event) =>
@@ -851,14 +851,14 @@ export default function RequirementsPage() {
           }
         />
         <label className="text-sm text-slate-600">
-          <span className="mb-1 block">Display order</span>
+          <span className="mb-1 block">{t("reqDisplayOrder")}</span>
           <input
             required
             type="number"
             min="0"
             max="10000"
             step="1"
-            aria-label="Requirement display order"
+            aria-label={t("reqDisplayOrder")}
             className="w-full rounded-xl border border-slate-200 px-3 py-2"
             value={requirementForm.displayOrder}
             onChange={(event) =>
@@ -870,9 +870,9 @@ export default function RequirementsPage() {
           />
         </label>
         <label className="text-sm text-slate-600">
-          <span className="mb-1 block">Requirement status</span>
+          <span className="mb-1 block">{t("reqRequirementStatus")}</span>
           <select
-            aria-label="Requirement status"
+            aria-label={t("reqRequirementStatus")}
             className="w-full rounded-xl border border-slate-200 px-3 py-2"
             value={requirementForm.status}
             onChange={(event) =>
@@ -882,14 +882,14 @@ export default function RequirementsPage() {
               }))
             }
           >
-            <option value="ACTIVE">Enabled</option>
-            <option value="ARCHIVED">Disabled</option>
+            <option value="ACTIVE">{t("enabled")}</option>
+            <option value="ARCHIVED">{t("reqDisabled")}</option>
           </select>
         </label>
         <input
           type="url"
-          aria-label="Official requirement source"
-          placeholder="Official source URL"
+          aria-label={t("reqOfficialRequirementSource")}
+          placeholder={t("officialSourceUrl")}
           className="rounded-xl border border-slate-200 px-3 py-2"
           value={requirementForm.source}
           onChange={(event) =>
@@ -901,7 +901,7 @@ export default function RequirementsPage() {
         />
         <input
           type="date"
-          aria-label="Requirement effective date"
+          aria-label={t("effectiveDate")}
           className="rounded-xl border border-slate-200 px-3 py-2"
           value={requirementForm.effectiveFrom}
           onChange={(event) =>
@@ -923,7 +923,7 @@ export default function RequirementsPage() {
                 }))
               }
             />
-            Required
+            {t("required")}
           </label>
           <label className="flex items-center gap-2">
             <input
@@ -937,7 +937,7 @@ export default function RequirementsPage() {
                 }))
               }
             />
-            Conditional
+            {t("reqConditional")}
           </label>
           <label className="flex items-center gap-2">
             <input
@@ -950,36 +950,36 @@ export default function RequirementsPage() {
                 }))
               }
             />
-            Allow multiple files
+            {t("reqAllowMultipleFiles")}
           </label>
         </div>
         {/photo|photograph/i.test(requirementForm.name) && (
           <fieldset className="grid gap-3 rounded-xl border border-blue-100 bg-blue-50/50 p-4 md:col-span-3 md:grid-cols-3">
             <legend className="px-1 text-sm font-semibold text-slate-800">
-              Applicant photo rules
+              {t("reqApplicantPhotoRules")}
             </legend>
             {[
-              ["minPhotoWidth", "Minimum width (pixels)", 600, 1, 10000],
-              ["minPhotoHeight", "Minimum height (pixels)", 600, 1, 10000],
+              ["minPhotoWidth", t("reqMinimumWidthPixels"), 600, 1, 10000],
+              ["minPhotoHeight", t("reqMinimumHeightPixels"), 600, 1, 10000],
               [
                 "minPhotoSharpness",
-                "Minimum clarity score",
+                t("reqMinimumClarityScore"),
                 50,
                 0,
                 10000,
               ],
-              ["minPhotoBrightness", "Minimum brightness (0-255)", 40, 0, 255],
-              ["maxPhotoBrightness", "Maximum brightness (0-255)", 220, 0, 255],
+              ["minPhotoBrightness", t("reqMinimumBrightness"), 40, 0, 255],
+              ["maxPhotoBrightness", t("reqMaximumBrightness"), 220, 0, 255],
               [
                 "photoFaceCenterTolerance",
-                "Face center tolerance (0-0.5)",
+                t("reqFaceCenterTolerance"),
                 0.25,
                 0,
                 0.5,
               ],
               [
                 "photoMinFaceHeightRatio",
-                "Minimum face height ratio (0-1)",
+                t("reqMinimumFaceHeightRatio"),
                 0.2,
                 0,
                 1,
@@ -1015,10 +1015,10 @@ export default function RequirementsPage() {
                   }))
                 }
               />
-              Always require manual review
+              {t("reqAlwaysRequireManualReview")}
             </label>
             <p className="text-xs text-slate-600 md:col-span-3">
-              Face detection checks photo layout only; it does not confirm identity or authenticity.
+              {t("reqFaceDetectionDisclaimer")}
             </p>
           </fieldset>
         )}
@@ -1032,10 +1032,10 @@ export default function RequirementsPage() {
           className="rounded-xl bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-700 disabled:opacity-50 md:col-span-3"
         >
           {isSaving
-            ? "Saving..."
+            ? t("saving")
             : editingRequirementId
-              ? "Save Requirement"
-              : "Add Requirement"}
+              ? t("reqSaveRequirement")
+              : t("reqAddRequirement")}
         </button>
       </form>
 
@@ -1048,7 +1048,7 @@ export default function RequirementsPage() {
               : ""}
           </h2>
           {isLoadingRequirements && (
-            <span className="text-sm text-slate-500">Refreshing...</span>
+            <span className="text-sm text-slate-500">{t("reqRefreshing")}</span>
           )}
         </div>
         <div className="mb-4 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
@@ -1060,57 +1060,57 @@ export default function RequirementsPage() {
               <div className="flex items-center justify-between">
                 <div className="font-medium text-slate-900">{item.name}</div>
                 <span className="rounded-full bg-blue-50 px-2 py-1 text-xs text-blue-700">
-                  {item.required ? "Required" : "Optional"}
+                  {item.required ? t("required") : t("optional")}
                 </span>
               </div>
               <div className="mt-2 text-sm text-slate-600">
-                Points: {item.weight || 1} ·{" "}
-                {item.conditional ? "Conditional" : "Applicable"}
+                {t("points")}: {item.weight || 1} ·{" "}
+                {item.conditional ? t("reqConditional") : t("reqApplicable")}
               </div>
               <div className="mt-1 text-sm text-slate-600">
-                Source: {item.source || "Not provided"} (
+                {t("reqSource")}: {item.source || t("reqNotProvided")} (
                 {item.sourceStatus || "UNVERIFIED"})
               </div>
               <div className="mt-1 text-sm text-slate-600">
-                Effective:{" "}
+                {t("effectiveDate")}:{" "}
                 {item.effectiveFrom
-                  ? new Date(item.effectiveFrom).toLocaleDateString()
-                  : "Not specified"}
+                  ? new Date(item.effectiveFrom).toLocaleDateString(locale)
+                  : t("reqNotSpecified")}
               </div>
               <div className="mt-1 text-sm text-slate-600">
-                Format: {item.acceptedFormats?.join(", ") || "pdf, jpg"}
-                {item.allowMultiple ? " · Multiple files" : " · One file"}
+                {t("reqFormat")}: {item.acceptedFormats?.join(", ") || "PDF, JPG"}
+                {item.allowMultiple ? ` · ${t("reqMultipleFiles")}` : ` · ${t("reqOneFile")}`}
               </div>
               <div className="mt-1 text-sm text-slate-600">
-                Order: {item.displayOrder || 0} ·{" "}
-                {item.status === "ARCHIVED" ? "Disabled" : "Enabled"}
+                {t("reqDisplayOrder")}: {item.displayOrder || 0} ·{" "}
+                {                item.status === "ARCHIVED" ? t("reqDisabled") : t("enabled")}
               </div>
               <div className="mt-3 flex gap-3 text-sm text-blue-700">
                 <button type="button" onClick={() => editRequirement(item)}>
-                  Edit
+                  {t("edit")}
                 </button>
                 <button type="button" onClick={() => deleteRequirement(item)}>
-                  Delete
+                  {t("delete")}
                 </button>
                 <button type="button" onClick={() => loadHistory(item)}>
-                  History
+                  {t("reqHistory")}
                 </button>
               </div>
             </div>
           ))}
           {requirements.length === 0 && (
             <p className="text-sm text-slate-500">
-              No requirements configured for this visa type yet.
+              {t("reqNoRequirementsConfigured")}
             </p>
           )}
         </div>
         {history.length > 0 && (
           <div className="mt-4 rounded-xl bg-slate-50 p-4">
-            <h3 className="font-semibold">Requirement Version History</h3>
+            <h3 className="font-semibold">{t("reqRequirementVersionHistory")}</h3>
             {history.map((version) => (
               <div key={version._id} className="mt-2 text-sm text-slate-600">
-                {version.action} · {version.adminId || "Admin"} ·{" "}
-                {new Date(version.createdAt).toLocaleString()}
+                {version.action} · {version.adminId || t("reqAdministrator")} ·{" "}
+                {new Date(version.createdAt).toLocaleString(locale)}
               </div>
             ))}
           </div>
@@ -1128,14 +1128,13 @@ export default function RequirementsPage() {
               id="delete-visa-type-title"
               className="text-lg font-semibold text-slate-900"
             >
-              Delete visa type?
+              {t("reqDeleteVisaTypeQuestion")}
             </h2>
             <p className="mt-3 text-sm text-slate-600">
-              You are about to delete{" "}
+              {t("reqAboutToDelete")}{" "}
               <strong>{deleteVisaType.visaTypeCode}</strong>
               {deleteVisaType.name ? ` — ${deleteVisaType.name}` : ""}.
-              Referenced types are safely archived instead of permanently
-              deleted.
+              {t("reqReferencedTypesArchived")}
             </p>
             <div className="mt-6 flex justify-end gap-3">
               <button
@@ -1144,7 +1143,7 @@ export default function RequirementsPage() {
                 className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium"
                 onClick={() => setDeleteVisaType(null)}
               >
-                Cancel
+                {t("cancel")}
               </button>
               <button
                 type="button"
@@ -1152,7 +1151,7 @@ export default function RequirementsPage() {
                 className="rounded-xl bg-red-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
                 onClick={confirmDeleteVisaType}
               >
-                {actionId === deleteVisaType._id ? "Deleting..." : "Delete"}
+                {actionId === deleteVisaType._id ? t("deleting") : t("delete")}
               </button>
             </div>
           </div>

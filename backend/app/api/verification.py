@@ -404,7 +404,7 @@ async def start_application_review_verification(
     background_tasks: BackgroundTasks,
     database: AsyncDatabase = Depends(get_mongo_database),
     principal: dict[str, str] = Depends(
-        require_roles("ADMIN", "STAFF", "CUSTOMER")
+        require_roles("ADMIN", "STAFF")
     ),
 ) -> JSONResponse:
     application_id = str(payload.get("applicationId") or "")
@@ -423,10 +423,6 @@ async def start_application_review_verification(
         owner_id = str(
             application.get("customer") or application.get("customerId") or ""
         )
-        if principal["role"] == "CUSTOMER" and owner_id != principal["id"]:
-            return JSONResponse(
-                status_code=404, content={"message": "Application not found"}
-            )
         documents = await database["documents"].find(
             {"applicationId": application_id}
         ).to_list(length=None)
@@ -545,31 +541,10 @@ async def start_application_review_verification(
 async def list_verifications(
     application_id: str | None = Query(default=None, alias="applicationId"),
     database: AsyncDatabase = Depends(get_mongo_database),
-    principal: dict[str, str] = Depends(
-        require_roles("ADMIN", "STAFF", "CUSTOMER")
-    ),
+    _principal: dict[str, str] = Depends(require_roles("ADMIN", "STAFF")),
 ) -> JSONResponse:
     try:
         records = await database["verifications"].find({}).to_list(length=None)
-        if principal["role"] == "CUSTOMER":
-            owned_applications = await database["visaapplications"].find(
-                {"customer": principal["id"]}
-            ).to_list(length=None)
-            owned_applications += await database["visaapplications"].find(
-                {"customerId": principal["id"]}
-            ).to_list(length=None)
-            allowed_ids = {
-                str(item.get("_id"))
-                for item in owned_applications
-                if item.get("_id") is not None
-                and str(item.get("customer") or item.get("customerId") or "")
-                == principal["id"]
-            }
-            records = [
-                item
-                for item in records
-                if str(item.get("applicationId") or "") in allowed_ids
-            ]
         if application_id:
             records = [
                 item
@@ -579,7 +554,25 @@ async def list_verifications(
     except PyMongoError as error:
         logger.exception("Could not load verification history: %s", error.__class__.__name__)
         raise APIError(503, "Verification history is unavailable") from error
-    records.sort(key=lambda item: item.get("createdAt") or "", reverse=True)
+
+    def created_at_timestamp(item: dict[str, Any]) -> float:
+        value = item.get("createdAt")
+        if isinstance(value, datetime):
+            timestamp = value
+            if timestamp.tzinfo is None:
+                timestamp = timestamp.replace(tzinfo=timezone.utc)
+            return timestamp.timestamp()
+        if isinstance(value, str):
+            try:
+                timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError:
+                return float("-inf")
+            if timestamp.tzinfo is None:
+                timestamp = timestamp.replace(tzinfo=timezone.utc)
+            return timestamp.timestamp()
+        return float("-inf")
+
+    records.sort(key=created_at_timestamp, reverse=True)
     return JSONResponse(content={"verifications": [public_document(item) for item in records]})
 
 
@@ -727,7 +720,7 @@ async def run_verification(
     payload: dict[str, Any],
     database: AsyncDatabase = Depends(get_mongo_database),
     principal: dict[str, str] = Depends(
-        require_roles("ADMIN", "STAFF", "CUSTOMER")
+        require_roles("ADMIN", "STAFF")
     ),
 ) -> JSONResponse:
     application_id = str(payload.get("applicationId") or "")
@@ -753,8 +746,6 @@ async def run_verification(
         owner_id = str(
             application.get("customer") or application.get("customerId") or ""
         )
-        if principal["role"] == "CUSTOMER" and owner_id != principal["id"]:
-            return JSONResponse(status_code=404, content={"message": "Application not found"})
         live_requirements = await database["visarequirements"].find(
             {"visaTypeId": application.get("visaTypeId"), "status": "ACTIVE"}
         ).to_list(length=None)

@@ -1,13 +1,14 @@
 import { useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { api } from "../pages/pageUtils";
 
 const SOURCE_CATEGORIES = [
-  ["SALARY", "Salary / ប្រាក់ខែ"],
-  ["BUSINESS_INCOME", "Business Income / ចំណូលអាជីវកម្ម"],
-  ["FAMILY_SUPPORT", "Family Support / គ្រួសារជួយ"],
-  ["PERSONAL_SAVINGS", "Personal Savings / ប្រាក់សន្សំ"],
-  ["OTHER", "Other / ផ្សេងៗ"],
-  ["UNKNOWN", "Unknown / មិនដឹងប្រភពច្បាស់លាស់"],
+  "SALARY",
+  "BUSINESS_INCOME",
+  "FAMILY_SUPPORT",
+  "PERSONAL_SAVINGS",
+  "OTHER",
+  "UNKNOWN",
 ];
 
 export function Metric({ label, value }) {
@@ -44,49 +45,50 @@ function statementPeriodRange(startValue, endValue) {
 }
 
 export function AutomatedVerificationReport({ verification, isPhoto = false }) {
+  const { t, i18n } = useTranslation();
   const checks = verification.checks || [];
   return (
     <section className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h4 className="font-semibold text-slate-900">
-            {isPhoto ? "Applicant photo validation" : "Automated verification"}:{" "}
-            {verification.status || "NOT AVAILABLE"}
+            {isPhoto ? t("verificationApplicantPhotoValidation") : t("verificationAutomated")}:
+            {" "}{verification.status || t("evidenceUnavailable").toUpperCase()}
           </h4>
           <p className="mt-1 text-sm text-slate-600">
-            Document score: {verification.documentScore ?? "—"}/100 ·{" "}
+            {t("evidenceDocumentScore")}: {verification.documentScore ?? "—"}/100 ·{" "}
             {isPhoto
-              ? "OCR confidence is not used for photo checks"
-              : `OCR confidence: ${
+              ? t("verificationPhotoOcrNotUsed")
+              : `${t("verificationOcrConfidence")}: ${
                   verification.ocrConfidencePercent == null
-                    ? "Unavailable"
+                    ? t("evidenceUnavailable")
                     : `${verification.ocrConfidencePercent}%`
                 }`}
           </p>
         </div>
         <p className="text-sm font-semibold text-slate-700">
-          Risk: {verification.riskLevel || "UNAVAILABLE"}
+          {t("verificationRisk")}: {verification.riskLevel || t("evidenceUnavailable").toUpperCase()}
           {verification.riskScore == null
             ? ""
             : ` (${verification.riskScore}/100)`}
         </p>
       </div>
       <p className="text-xs text-slate-600">
-        Checked{" "}
+        {t("verificationChecked")}{" "}
         {verification.verificationTimestamp
-          ? new Date(verification.verificationTimestamp).toLocaleString()
-          : "time unavailable"}
-        . Authenticity was not established.
+          ? new Date(verification.verificationTimestamp).toLocaleString(i18n.language === "kh" ? "km-KH" : "en-US")
+          : t("evidenceTimeUnavailable")}
+        . {t("verificationAuthenticityNotEstablished")}
       </p>
       {checks.length > 0 && (
         <div className="grid gap-3 md:grid-cols-2">
           {[
             [
-              "Passed checks",
+              t("verificationPassedChecks"),
               checks.filter((check) => check.status === "PASSED"),
             ],
             [
-              "Unresolved checks",
+              t("verificationUnresolvedChecks"),
               checks.filter((check) => check.status !== "PASSED"),
             ],
           ].map(([title, items]) => (
@@ -112,7 +114,7 @@ export function AutomatedVerificationReport({ verification, isPhoto = false }) {
                   ))}
                 </ul>
               ) : (
-                <p className="mt-2 text-xs text-slate-500">None</p>
+                <p className="mt-2 text-xs text-slate-500">{t("verificationNone")}</p>
               )}
             </div>
           ))}
@@ -137,6 +139,8 @@ export function BankStatementAnalysis({
   canManage = false,
   showDetailsByDefault = false,
 }) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language === "kh" ? "km-KH" : "en-US";
   const [showDetails, setShowDetails] = useState(showDetailsByDefault);
   const [sourceReviewInputs, setSourceReviewInputs] = useState({});
   const [expandedSourceReviews, setExpandedSourceReviews] = useState({});
@@ -238,19 +242,19 @@ export function BankStatementAnalysis({
     if (value == null) return "—";
     const code = String(currency || "").toUpperCase();
     if (["USD", "KHR", "EUR", "THB", "GBP", "CAD", "AUD"].includes(code)) {
-      return new Intl.NumberFormat(undefined, {
+      return new Intl.NumberFormat(locale, {
         style: "currency",
         currency: code,
         maximumFractionDigits: 2,
       }).format(Number(value));
     }
-    return `${Number(value).toLocaleString(undefined, { maximumFractionDigits: 2 })} ${currency || ""}`.trim();
+    return `${Number(value).toLocaleString(locale, { maximumFractionDigits: 2 })} ${currency || ""}`.trim();
   };
   const monthlyBalance = (value, currency = "USD") => {
     const amount = Number(value);
     if (value == null || !Number.isFinite(amount)) return "—";
     return `${String(currency || "USD").toUpperCase()} ${amount.toLocaleString(
-      undefined,
+      locale,
       { minimumFractionDigits: 2, maximumFractionDigits: 2 },
     )}`;
   };
@@ -330,9 +334,9 @@ export function BankStatementAnalysis({
       ).filter((entry) => entry.transactionIndex === index);
       if (auditHistory.length === 0 && audit.status) auditHistory.push(audit);
       const savedSourceCategory = audit.sourceCategory || sourceCategory;
-      const sourceCategoryLabel =
-        audit.sourceCategoryLabel ||
-        SOURCE_CATEGORIES.find(([value]) => value === savedSourceCategory)?.[1];
+      const sourceCategoryLabel = SOURCE_CATEGORIES.includes(savedSourceCategory)
+        ? t(`bankSourceCategory_${savedSourceCategory}`)
+        : audit.sourceCategoryLabel || savedSourceCategory;
       setSourceReviewResults((current) => ({
         ...current,
         [index]: {
@@ -385,38 +389,38 @@ export function BankStatementAnalysis({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h4 className="font-semibold text-slate-900">
-            Bank statement financial checks
+            {t("bankFinancialChecks")}
           </h4>
           <p className="mt-1 text-xs text-slate-600">
-            {analysis.financialRequirementStatus || "Pending review"} ·
-            authenticity is not confirmed
+            {analysis.financialRequirementStatus || t("bankPendingReview")} ·
+            {` ${t("bankAuthenticityNotConfirmed")}`}
           </p>
         </div>
         <div className="flex items-center gap-2">
           <span className="rounded-lg bg-white px-3 py-2 text-sm font-bold text-blue-900">
-            Current calculated score:{" "}
+            {t("bankCurrentCalculatedScore")}:{" "}
             {computedBankScore?.available
               ? `${Number(computedBankScore.points).toFixed(2)} / ${computedBankScore.maximum}${bankScorePercentage == null ? "" : ` (${bankScorePercentage}%)`}${computedBankScore.complete === false ? " · Partial" : ""}`
-              : `Unavailable / ${computedBankScore?.maximum ?? bankScore.maximum ?? "—"}`}
+              : `${t("evidenceUnavailable")} / ${computedBankScore?.maximum ?? bankScore.maximum ?? "—"}`}
           </span>
           <span className="rounded-lg bg-white px-3 py-2 text-sm font-bold text-blue-900">
-            Requirement Contribution:{" "}
+            {t("bankRequirementContribution")}:{" "}
             {requirementContribution?.available &&
             requirementContribution.points != null
               ? `${Number(requirementContribution.points).toFixed(2)} / ${requirementContribution.maximum}`
-              : `Unavailable / ${requirementContribution?.maximum ?? "—"}`}
+              : `${t("evidenceUnavailable")} / ${requirementContribution?.maximum ?? "—"}`}
           </span>
           <span className="rounded-lg bg-white px-3 py-2 text-sm font-bold text-blue-900">
-            Confirmed Application Points:{" "}
+            {t("bankConfirmedApplicationPoints")}:{" "}
             {requirementPointsMaximum == null
-              ? "Unavailable"
-              : `${requirementPointsEarned == null ? "Not Yet Earned" : requirementPointsEarned} / ${requirementPointsMaximum}`}
+              ? t("evidenceUnavailable")
+              : `${requirementPointsEarned == null ? t("bankNotYetEarned") : requirementPointsEarned} / ${requirementPointsMaximum}`}
           </span>
           <span className="rounded-lg bg-white px-3 py-2 text-sm font-bold text-emerald-800">
-            Confirmed Bank Score:{" "}
+            {t("bankConfirmedScore")}:{" "}
             {confirmedBankScore.status === "CONFIRMED"
               ? `${confirmedBankScore.points} / ${confirmedBankScore.maximum}`
-              : "Not Yet Confirmed"}
+              : t("bankNotYetConfirmed")}
           </span>
           <button
             type="button"
@@ -424,7 +428,7 @@ export function BankStatementAnalysis({
             onClick={() => setShowDetails((value) => !value)}
             className="rounded-lg border border-blue-300 bg-white px-3 py-2 text-sm font-semibold text-blue-800 hover:bg-blue-50"
           >
-            {showDetails ? "Hide details" : "View detailed analysis"}
+            {showDetails ? t("bankHideDetails") : t("bankViewDetailedAnalysis")}
           </button>
         </div>
       </div>
@@ -433,10 +437,8 @@ export function BankStatementAnalysis({
           {computedBankScore?.available &&
             computedBankScore.complete === false && (
               <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                Partial score: {computedBankScore.availableMaximumPoints ?? 0}{" "}
-                of {computedBankScore.maximum ?? "—"} component points have
-                calculable evidence. Unavailable components remain pending and
-                are not assigned zero points.
+                {t("bankPartialScore")}: {computedBankScore.availableMaximumPoints ?? 0}{" "}
+                {t("bankPartialScoreExplanation", { maximum: computedBankScore.maximum ?? "—" })}
               </p>
             )}
           <div className="grid gap-3 rounded-lg bg-white p-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
@@ -485,7 +487,7 @@ export function BankStatementAnalysis({
           {computedBankScore?.components?.length > 0 && (
             <details className="rounded-lg bg-white p-3 text-xs">
               <summary className="cursor-pointer font-semibold text-slate-800">
-                Evidence details
+                {t("bankEvidenceDetails")}
               </summary>
               <ul className="mt-2 space-y-3">
                 {computedBankScore.components.map((component) => (
@@ -509,18 +511,18 @@ export function BankStatementAnalysis({
               <div className="rounded-lg bg-white p-3 text-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h5 className="font-semibold text-slate-800">
-                    Bank assessment
+                    {t("bankAssessment")}
                   </h5>
                   <span className="rounded-md bg-slate-100 px-2 py-1 text-xs font-bold text-slate-700">
                     {["NEEDS_REVIEW", "INSUFFICIENT_DATA", "MANUAL_REVIEW"].includes(
                       String(bankScore.assessment || "").toUpperCase(),
                     )
-                      ? "Pending review"
-                      : bankScore.assessment || "Pending review"}
+                      ? t("bankPendingReview")
+                      : bankScore.assessment || t("bankPendingReview")}
                   </span>
                 </div>
                 <p className="mt-1 text-xs text-slate-600">
-                  {bankScore.assessmentNote || "Human review is required."}
+                  {bankScore.assessmentNote || t("bankHumanReviewRequired")}
                 </p>
                 <div className="mt-3 grid gap-2 sm:grid-cols-2">
                   {[
@@ -545,7 +547,7 @@ export function BankStatementAnalysis({
                   {analysis.ocrConfidence == null
                     ? "Unavailable"
                     : `${Math.round(Number(analysis.ocrConfidence) * 100)}%`}
-                  {" · "}Balance reconciliation:{" "}
+                  {" · "}{t("bankBalanceReconciliation")}:{" "}
                   {analysis.balanceReconciliationStatus ||
                     analysis.reconciliation?.status ||
                     "NOT_AVAILABLE"}
@@ -554,8 +556,8 @@ export function BankStatementAnalysis({
                   Confirmed Bank Score:{" "}
                   {confirmedBankScore?.status === "CONFIRMED"
                     ? `${Number(confirmedBankScore.points).toFixed(2)} / ${confirmedBankScore.maximum}`
-                    : "Not Yet Confirmed"}{" "}
-                  · Pending reviews:{" "}
+                    : t("bankNotYetConfirmed")}{" "}
+                  · {t("bankPendingReviews")}:{" "}
                   {bankScore.pendingTransactionReviews ?? "—"} ·
                 </p>
                 {bankScore.sourceReviewDeductionAudit && (
@@ -609,12 +611,10 @@ export function BankStatementAnalysis({
             )}
           <section className="space-y-3 rounded-lg bg-white p-3">
             <h5 className="text-sm font-semibold text-slate-800">
-              Source Reviews
+              {t("bankSourceReviews")}
             </h5>
             <p className="text-xs text-slate-600">
-              Source review is separate from the financial assessment and
-              authenticity verification. An unverified source is not a fraud
-              finding.
+              {t("bankSourceReviewDescription")}
             </p>
             {sourceReviewError && (
               <p role="alert" className="text-sm text-red-700">
@@ -628,7 +628,7 @@ export function BankStatementAnalysis({
             )}
             {reviewableTransactions.length === 0 && (
               <p className="text-xs text-slate-600">
-                No transactions currently require a staff source review.
+                {t("bankNoSourceReviews")}
               </p>
             )}
             {reviewableTransactions.map((transaction) => {
@@ -737,7 +737,7 @@ export function BankStatementAnalysis({
                     <p className="mt-1">Review status: {reviewStatus}</p>
                     {sourceReviewFlags.length > 0 && (
                       <div className="mt-1 grid gap-1">
-                        <strong>Informational flags</strong>
+                        <strong>{t("bankInformationalFlags")}</strong>
                         {sourceReviewFlags.map((flag) => (
                           <span
                             key={flag.flagType}
@@ -831,10 +831,10 @@ export function BankStatementAnalysis({
                               )
                             }
                           >
-                            <option value="">ជ្រើសរើសប្រភេទប្រភពប្រាក់</option>
-                            {SOURCE_CATEGORIES.map(([value, label]) => (
+                            <option value="">{t("bankSelectSourceCategory")}</option>
+                            {SOURCE_CATEGORIES.map((value) => (
                               <option key={value} value={value}>
-                                {label}
+                                {t(`bankSourceCategory_${value}`)}
                               </option>
                             ))}
                           </select>
@@ -855,13 +855,12 @@ export function BankStatementAnalysis({
                                 event.target.value,
                               )
                             }
-                            placeholder="បញ្ចូលកំណត់ចំណាំ ឬភស្តុតាងដែលបានពិនិត្យ…"
+                            placeholder={t("bankReviewNotePlaceholder")}
                           />
                         </label>
                         {noteRequired && !reviewNote && (
                           <p role="status" className="text-sm text-red-700">
-                            A Staff Review Note is required when “Other /
-                            ផ្សេងៗ” is selected.
+                            {t("bankStaffReviewNoteRequired")}
                           </p>
                         )}
                         <div className="flex flex-wrap gap-2">
@@ -885,7 +884,7 @@ export function BankStatementAnalysis({
                               reviewTransaction(transaction, "CONFIRM_SOURCE")
                             }
                           >
-                            Confirm source
+                            {t("bankConfirmSource")}
                           </button>
                           <button
                             type="button"
@@ -905,7 +904,7 @@ export function BankStatementAnalysis({
                               )
                             }
                           >
-                            Source unverified
+                            {t("bankSourceUnverified")}
                           </button>
                           <span aria-live="polite">
                             {sourceReviewSavingRows[index]
@@ -935,7 +934,7 @@ export function BankStatementAnalysis({
                     {reviewHistory.length > 0 && (
                       <details className="mt-3">
                         <summary className="cursor-pointer font-semibold">
-                          Review history ({reviewHistory.length})
+                          {t("bankReviewHistoryCount", { count: reviewHistory.length })}
                         </summary>
                         <ol className="mt-2 list-decimal space-y-2 pl-5">
                           {reviewHistory.map((entry, historyIndex) => (
@@ -972,7 +971,7 @@ export function BankStatementAnalysis({
             {analysis.sourceReviewAudit?.length > 0 && (
               <details>
                 <summary className="cursor-pointer font-semibold">
-                  Transaction review audit history
+                  {t("bankTransactionReviewAuditHistory")}
                 </summary>
                 <pre className="mt-2 max-h-64 overflow-auto text-xs">
                   {JSON.stringify(analysis.sourceReviewAudit, null, 2)}
@@ -983,7 +982,7 @@ export function BankStatementAnalysis({
           {additionalBalanceFlags.length > 0 && (
             <section className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs">
               <h5 className="font-semibold text-red-800">
-                Low transaction balances · informational
+                {t("bankLowTransactionBalancesInfo")}
               </h5>
               <ul className="mt-2 grid gap-2 sm:grid-cols-2">
                 {additionalBalanceFlags.map((flag) => (
@@ -1008,7 +1007,7 @@ export function BankStatementAnalysis({
                       {flag.page ? ` · Page ${flag.page}` : ""}
                     </p>
                     <p className="mt-1 text-slate-600">
-                      Informational only · no score deduction
+                      {t("bankInformationalNoDeduction")}
                     </p>
                   </li>
                 ))}
@@ -1035,7 +1034,7 @@ export function BankStatementAnalysis({
           </div>
           <div className="rounded-lg bg-white p-3 text-sm">
             <h5 className="font-semibold text-slate-800">
-              OCR and statement period
+              {t("bankOcrStatementPeriod")}
             </h5>
             <p className="mt-1 text-xs text-slate-600">
               {analysis.ocrProcessingSummary?.status || "NOT_AVAILABLE"} ·{" "}
@@ -1049,7 +1048,7 @@ export function BankStatementAnalysis({
             {hasRequiredBalance && (
               <p className="mt-1 text-xs text-slate-600">
                 Required minimum balance: USD{" "}
-                {requiredBalanceUsd.toLocaleString("en-US")}
+                {requiredBalanceUsd.toLocaleString(locale)}
               </p>
             )}
             {observedStatementPeriod && (
@@ -1073,18 +1072,18 @@ export function BankStatementAnalysis({
           </div>
           <div className="overflow-x-hidden rounded-lg bg-white p-3">
             <h5 className="text-sm font-semibold text-slate-800">
-              Monthly financial summary
+              {t("bankMonthlyFinancialSummary")}
             </h5>
             <table className="mt-2 w-full table-fixed text-left text-xs">
               <thead className="text-slate-500">
                 <tr>
-                  <th className="w-[10%] py-1 pr-3">Month</th>
-                  <th className="w-[12%] py-1 pr-3">Credits</th>
-                  <th className="w-[12%] py-1 pr-3">Debits</th>
-                  <th className="w-[12%] py-1 pr-3">Transactions</th>
-                  <th className="w-[21%] py-1 pr-3">Closing balance</th>
-                  <th className="w-[17%] py-1 pr-3">Evidence status</th>
-                  <th className="w-[16%] py-1">Source</th>
+                  <th className="w-[10%] py-1 pr-3">{t("bankMonth")}</th>
+                  <th className="w-[12%] py-1 pr-3">{t("bankCredits")}</th>
+                  <th className="w-[12%] py-1 pr-3">{t("bankDebits")}</th>
+                  <th className="w-[12%] py-1 pr-3">{t("bankTransactions")}</th>
+                  <th className="w-[21%] py-1 pr-3">{t("bankClosingBalance")}</th>
+                  <th className="w-[17%] py-1 pr-3">{t("bankEvidenceStatus")}</th>
+                  <th className="w-[16%] py-1">{t("bankSource")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -1121,7 +1120,7 @@ export function BankStatementAnalysis({
                           {minimumBalanceStatus === "BELOW_MINIMUM" ? (
                             <>
                               <p className="font-semibold text-red-700">
-                                Below minimum · manual review
+                                {t("bankBelowMinimumManualReview")}
                               </p>
                               <p className="mt-1 font-medium text-red-700">
                                 Closing balance:{" "}
@@ -1153,7 +1152,7 @@ export function BankStatementAnalysis({
                 ) : (
                   <tr>
                     <td colSpan="7" className="py-2 text-slate-500">
-                      No monthly evidence is available.
+                      {t("bankMonthlyEvidenceUnavailable")}
                     </td>
                   </tr>
                 )}
@@ -1162,7 +1161,7 @@ export function BankStatementAnalysis({
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="rounded-lg bg-white p-3 text-xs">
-              <h5 className="font-semibold">Balance reconciliation</h5>
+              <h5 className="font-semibold">{t("bankBalanceReconciliation")}</h5>
               <p className="mt-1">
                 {analysis.reconciliation?.status || "NOT_AVAILABLE"}
               </p>
@@ -1174,10 +1173,9 @@ export function BankStatementAnalysis({
               </p>
             </div>
             <div className="rounded-lg bg-white p-3 text-xs">
-              <h5 className="font-semibold">Account holder evidence</h5>
+              <h5 className="font-semibold">{t("bankAccountHolderEvidence")}</h5>
               <p className="mt-1">
-                The extracted name is retained for audit. It is not compared
-                with the applicant name or treated as proof of legal ownership.
+                {t("bankAccountHolderPrivacyNote")}
               </p>
               <p className="mt-1">
                 {analysis.accountHolderCheck?.status || "Pending review"} ·{" "}
@@ -1188,7 +1186,7 @@ export function BankStatementAnalysis({
           </div>
           {analysis.sourceOfFundsAnalysis && (
             <div className="rounded-lg bg-white p-3 text-xs">
-              <h5 className="font-semibold">Source of funds</h5>
+              <h5 className="font-semibold">{t("bankSourceOfFunds")}</h5>
               <p className="mt-1">
                 {analysis.sourceOfFundsAnalysis.status || "Pending review"}
               </p>
@@ -1197,7 +1195,7 @@ export function BankStatementAnalysis({
           )}
           {analysis.reviewFlags?.length > 0 && (
             <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs">
-              <h5 className="font-semibold text-amber-900">Review flags</h5>
+              <h5 className="font-semibold text-amber-900">{t("bankReviewFlags")}</h5>
               <ul className="mt-1 list-disc pl-5">
                 {analysis.reviewFlags.map((flag, index) => (
                   <li key={`${flag.code}-${index}`}>{flag.reason}</li>
@@ -1208,7 +1206,7 @@ export function BankStatementAnalysis({
           {(transactions.length > 0 || invalid.length > 0) && (
             <details className="rounded-lg bg-white p-3">
               <summary className="cursor-pointer text-sm font-semibold">
-                Transaction history
+                {t("bankTransactionHistory")}
               </summary>
               <div className="mt-3 grid gap-2 sm:grid-cols-3">
                 <input
@@ -1218,7 +1216,7 @@ export function BankStatementAnalysis({
                     setQuery(event.target.value);
                     setPage(0);
                   }}
-                  placeholder="Search transactions"
+                  placeholder={t("bankSearchTransactions")}
                   className="rounded-lg border px-3 py-2 text-sm"
                 />
                 <input
@@ -1228,7 +1226,7 @@ export function BankStatementAnalysis({
                     setFromDate(event.target.value);
                     setPage(0);
                   }}
-                  aria-label="From date"
+                  aria-label={t("bankFromDate")}
                   className="rounded-lg border px-3 py-2 text-sm"
                 />
                 <input
@@ -1238,7 +1236,7 @@ export function BankStatementAnalysis({
                     setToDate(event.target.value);
                     setPage(0);
                   }}
-                  aria-label="To date"
+                  aria-label={t("bankToDate")}
                   className="rounded-lg border px-3 py-2 text-sm"
                 />
                 <select
@@ -1249,24 +1247,24 @@ export function BankStatementAnalysis({
                   }}
                   className="rounded-lg border px-3 py-2 text-sm"
                 >
-                  <option value="all">All directions</option>
-                  <option value="debit">Debit</option>
-                  <option value="credit">Credit</option>
+                  <option value="all">{t("bankAllDirections")}</option>
+                  <option value="debit">{t("bankDebit")}</option>
+                  <option value="credit">{t("bankCredit")}</option>
                 </select>
               </div>
               <div className="mt-3 max-h-72 overflow-x-hidden overflow-y-auto">
                 <table className="w-full table-fixed text-left text-xs">
                   <thead className="text-slate-500">
                     <tr>
-                      <th className="w-[10%] py-1 pr-2">Date</th>
-                      <th className="w-[26%] py-1 pr-2">Description</th>
-                      <th className="w-[9%] py-1 pr-2">Debit</th>
-                      <th className="w-[9%] py-1 pr-2">Credit</th>
-                      <th className="w-[10%] py-1 pr-2">Balance</th>
-                      <th className="w-[7%] py-1 pr-2">Currency</th>
-                      <th className="w-[6%] py-1 pr-2">Page</th>
-                      <th className="w-[11%] py-1 pr-2">Status</th>
-                      <th className="w-[12%] py-1">Evidence</th>
+                      <th className="w-[10%] py-1 pr-2">{t("bankDate")}</th>
+                      <th className="w-[26%] py-1 pr-2">{t("bankDescription")}</th>
+                      <th className="w-[9%] py-1 pr-2">{t("bankDebit")}</th>
+                      <th className="w-[9%] py-1 pr-2">{t("bankCredit")}</th>
+                      <th className="w-[10%] py-1 pr-2">{t("bankBalance")}</th>
+                      <th className="w-[7%] py-1 pr-2">{t("bankCurrency")}</th>
+                      <th className="w-[6%] py-1 pr-2">{t("bankPage")}</th>
+                      <th className="w-[11%] py-1 pr-2">{t("bankStatus")}</th>
+                      <th className="w-[12%] py-1">{t("bankEvidence")}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1309,7 +1307,7 @@ export function BankStatementAnalysis({
                     {!visible.length && (
                       <tr>
                         <td colSpan="9" className="py-3 text-slate-500">
-                          No matching transactions.
+                          {t("bankNoMatchingTransactions")}
                         </td>
                       </tr>
                     )}
@@ -1329,7 +1327,7 @@ export function BankStatementAnalysis({
                     onClick={() => setPage(currentPage - 1)}
                     className="rounded border px-3 py-1 disabled:opacity-40"
                   >
-                    Previous
+                    {t("previousPage")}
                   </button>
                   <button
                     type="button"
@@ -1337,7 +1335,7 @@ export function BankStatementAnalysis({
                     onClick={() => setPage(currentPage + 1)}
                     className="rounded border px-3 py-1 disabled:opacity-40"
                   >
-                    Next
+                    {t("nextPage")}
                   </button>
                 </div>
               </div>

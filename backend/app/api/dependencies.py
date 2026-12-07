@@ -8,7 +8,7 @@ from pymongo.asynchronous.database import AsyncDatabase
 from ..core.config import settings
 from ..core.errors import APIError
 
-VALID_ROLES = frozenset({"ADMIN", "STAFF", "CUSTOMER"})
+VALID_ROLES = frozenset({"ADMIN", "STAFF"})
 logger = logging.getLogger(__name__)
 
 

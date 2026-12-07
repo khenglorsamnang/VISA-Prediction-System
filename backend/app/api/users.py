@@ -10,14 +10,12 @@ from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.errors import PyMongoError
 
 from ..core.errors import APIError
-from .dependencies import get_mongo_database, require_roles
+from .dependencies import VALID_ROLES, get_mongo_database, require_roles
 from .mongo_helpers import id_query, public_document
+from .settings import record_activity
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
-VALID_ROLES = {"ADMIN", "STAFF", "CUSTOMER"}
-
-
 @router.get("/")
 @router.get("")
 async def list_users(
@@ -41,7 +39,7 @@ async def update_user(
 ) -> JSONResponse:
     changes: dict[str, Any] = {}
     if "role" in payload:
-        role = str(payload["role"]).upper()
+        role = str(payload["role"]).strip().upper()
         if role not in VALID_ROLES:
             return JSONResponse(status_code=400, content={"message": "Invalid user role"})
         changes["role"] = role
@@ -60,8 +58,23 @@ async def update_user(
         user = await collection.find_one(id_query(user_id))
         if not user:
             return JSONResponse(status_code=404, content={"message": "User not found"})
+        if (
+            "role" not in changes
+            and str(user.get("role", "")).strip().upper() not in VALID_ROLES
+            and changes.get("status", user.get("status")) == "ACTIVE"
+        ):
+            return JSONResponse(
+                status_code=400,
+                content={"message": "Assign Admin or Staff before activating this account"},
+            )
         await collection.update_one({"_id": user["_id"]}, {"$set": changes})
         user.update(changes)
+        await record_activity(
+            database,
+            principal,
+            "Updated user role or account status",
+            "Users & Permissions",
+        )
     except PyMongoError as error:
         logger.exception("Could not update user: %s", error.__class__.__name__)
         raise APIError(503, "User changes could not be saved") from error

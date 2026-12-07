@@ -12,6 +12,10 @@ import UsersPage from "./UsersPage";
 import i18n from "i18next";
 import { initReactI18next, useTranslation } from "react-i18next";
 import LoginPage from "./LoginPage";
+import {
+  ForgotPasswordPage,
+  ResetPasswordPage,
+} from "./PasswordRecoveryPage";
 import FirstRunSetup from "../components/FirstRunSetup";
 import DashboardPage from "./DashboardPage";
 import ApplicationsPage from "./ApplicationsPage";
@@ -27,13 +31,12 @@ import {
 import {
   BriefcaseBusiness,
   ChevronDown,
-  FileText,
+  FileCheck,
   LayoutDashboard,
   Menu,
   Settings,
   ShieldCheck,
-  UserRound,
-  X,
+  Users,
   UploadCloud,
   FolderCog,
 } from "lucide-react";
@@ -54,34 +57,52 @@ const resources = {
       averageReadiness: "Average Readiness Score",
       recentApplications: "Recent Applications",
       applicant: "Applicant",
-      visaType: "Visa Type",
+      visaType: "VISA Type",
       readiness: "Readiness",
       created: "Created",
       applicationDate: "Application Date",
+      destination: "Destination",
       viewReport: "View report",
       noApplications: "No applications yet",
-      visaTypeDistribution: "Visa Type Distribution",
+      visaTypeDistribution: "VISA Type Distribution",
       readinessTrend: "Readiness Score Trend",
       applicationTrend: "Application Trend",
       email: "Email",
       password: "Password",
       login: "Login",
       register: "Register",
+      registrationPendingApproval:
+        "Registration submitted. An administrator must activate your Staff account before you can sign in.",
+      selectRole: "Select a role",
+      unassignedRole: "Unassigned",
       welcomeBack: "Welcome back",
       signInToContinue: "Sign in to continue to your agency workspace",
+      loginVisualEyebrow: "Agency workspace",
+      loginVisualTitle: "VISA journeys, made clearer.",
+      loginVisualCopy:
+        "Bring applications, documents, and verification together in one trusted workspace.",
+      loginVisualFootnote: "A secure home for every VISA application.",
+      loginSecurityNote: "Secure sign-in. Access is managed by your administrator.",
+      loginFooter: "Global Eagle Agency Workspace",
+      loginPreferences: "Login preferences",
+      requestAccess: "Request access",
+      requestAccessDescription:
+        "Submit your details for administrator approval to access the workspace.",
+      signingIn: "Signing in...",
+      submittingRequest: "Submitting request...",
       overview: "Overview",
       dashboard: "Dashboard",
-      visaApplicationsTitle: "Visa Applications",
-      visaDashboard: "Visa dashboard",
+      visaApplicationsTitle: "VISA Applications",
+      visaDashboard: "VISA dashboard",
       applicationsAndVerification: "Applications and document verification",
       dashboardDescription:
-        "Track readiness, review uploaded documents and manage every visa application in one place.",
+        "Track readiness, review uploaded documents and manage every VISA application in one place.",
       newApplication: "New Application",
       loading: "Loading...",
       applicationPipeline:
         "Application pipeline · where each application stands",
       personalInfo: "Personal Info",
-      visaAndTravel: "Visa & Travel",
+      visaAndTravel: "VISA & Travel",
       reviewAndSubmit: "Review & Submit",
       applicantsCount: "{{count}} applicants",
       configuredApplications: "{{count}} applications",
@@ -90,8 +111,8 @@ const resources = {
       documentReadinessByApplication: "Document readiness by application",
       searchApplications: "Search applicant or application number",
       filterByStatus: "Filter by status",
-      filterByVisaType: "Filter by visa type",
-      allVisaTypes: "All visa types",
+      filterByVisaType: "Filter by VISA type",
+      allVisaTypes: "All VISA types",
       applicationsShown: "application(s)",
       latestApplicationsNote: "Latest applications",
       needsAttention: "Needs attention",
@@ -106,9 +127,9 @@ const resources = {
       applicationsBelowReadiness:
         "{{count}} applications are below 50% complete",
       readinessDisclaimer:
-        "Readiness measures document completeness only. It is not a visa approval prediction.",
+        "Readiness measures document completeness only. It is not a VISA approval prediction.",
       customers: "Customers",
-      applications: "Visa Applications",
+      applications: "VISA Applications",
       documents: "Documents",
       verification: "AI Verification",
       requirements: "Requirements Management",
@@ -137,9 +158,9 @@ const resources = {
       reportNoData: "No document verification data for this period",
       reportDocumentTypes: "Document types",
       reportDocumentTypesDescription: "Uploaded documents in this period",
-      reportDecisionNoteTitle: "Verification is not a visa decision",
+      reportDecisionNoteTitle: "Verification is not a VISA decision",
       reportDecisionNote:
-        "Document checks support staff review. They do not prove identity or authenticity and do not determine visa approval.",
+        "Document checks support staff review. They do not prove identity or authenticity and do not determine VISA approval.",
       reportViewApplications: "View applications",
       reportRecentTitle: "Recent application reports",
       reportRecentDescription:
@@ -152,6 +173,14 @@ const resources = {
       reportUpdated: "Last activity",
       reportNoMatchingRows: "No application reports match these filters.",
       reportShowingRows: "Showing {{count}} report(s)",
+      reportApplicationId: "Application ID",
+      reportDeleteAction: "Remove report",
+      reportDeleteConfirmTitle: "Remove application report?",
+      reportDeleteError: "The application report could not be deleted.",
+      reportDeleteSuccess: "Application report {{application}} removed.",
+      reportDeleteWarning:
+        "This marks the application as cancelled and removes it from reports. Linked documents are retained.",
+      reportLoading: "Loading verification reports…",
       users: "User Management",
       userManagementDescription: "View every registered account and update its role or status.",
       allUsers: "All users",
@@ -172,9 +201,12 @@ const resources = {
       search: "Search",
       notifications: "Notifications",
       language: "Language",
+      languageEnglish: "English",
+      languageKhmer: "Khmer",
+      chooseLanguage: "Choose language",
       logout: "Logout",
       totalCustomers: "Total Customers",
-      totalVisaApplications: "Total Visa Applications",
+      totalVisaApplications: "Total VISA Applications",
       totalDocuments: "Total Documents",
       verifiedDocuments: "Verified Documents",
       pendingDocuments: "Pending Documents",
@@ -182,11 +214,11 @@ const resources = {
       failedDocuments: "Failed Documents",
       avgCompleteness: "Avg. Completeness",
       recentActivities: "Recent Activities",
-      applicationStatus: "Visa Status Distribution",
+      applicationStatus: "VISA Status Distribution",
       verificationStatistics: "Document Verification",
       destinationStatistics: "Destination Country Statistics",
       completenessTrend: "Document Completeness Trends",
-      monthlyApplications: "Monthly Visa Applications",
+      monthlyApplications: "Monthly VISA Applications",
       status: "Status",
       recordFound: "Record(s)",
       addCustomer: "Add customer",
@@ -214,34 +246,62 @@ const resources = {
       enabled: "Enabled",
       adminRole: "Admin",
       staffRole: "Staff",
-      customerRole: "Customer",
       authorizedProfile: "Authorized access profile",
-      aiPoweredVisa: "AI-powered visa document intelligence",
+      aiPoweredVisa: "AI-powered VISA document intelligence",
       visaHeroLead: "AI-Powered",
-      visaHeroFocus: "Visa",
+      visaHeroFocus: "VISA",
       visaHeroSecondLine: "Document Intelligence",
       account: "Account",
       switchToLight: "Switch to light mode",
       switchToDark: "Switch to dark mode",
+      light: "Light",
+      dark: "Dark",
+      openNavigation: "Open navigation",
+      agencyWorkspace: "Agency workspace",
+      preferenceCouldNotBeSaved: "Preference could not be saved.",
       secureWorkflow: "Secure workflow",
       workflowDescription:
         "Document OCR, verification, scoring, and compliance-ready reporting.",
       alreadyHaveAccount: "Already have an account?",
-      needAccount: "Need an account?",
+      needAccount: "Need workspace access?",
       loginFailed: "Login failed",
       rememberMe: "Remember me",
       forgotPassword: "Forgot password?",
       passwordResetUnavailable:
         "Password reset is not configured. Please contact your administrator.",
+      forgotPasswordHeading: "Forgot Your Password?",
+      forgotPasswordDescription:
+        "Enter your registered email address and we'll send you a password reset link.",
+      sendResetLink: "Send Reset Link",
+      sendingResetLink: "Sending reset link…",
+      backToLogin: "Back to Login",
+      passwordResetInstructionsSent:
+        "If an account exists for this email, reset instructions may be delivered shortly. If you don't receive an email, please contact your administrator.",
+      resetPasswordHeading: "Reset Your Password",
+      resetPasswordDescription: "Choose a new password for your account.",
+      newPassword: "New Password",
+      confirmNewPassword: "Confirm New Password",
+      passwordResetPasswordRules:
+        "Use at least 8 characters. For a stronger password, choose a longer, unique phrase.",
+      passwordMismatch: "The passwords do not match.",
+      passwordResetSuccess: "Your password has been reset. You can now sign in.",
+      passwordResetInvalid:
+        "This reset link is invalid, expired, or has already been used. Request a new link.",
+      passwordResetRequestFailed:
+        "We couldn't process your request. Please try again later.",
+      passwordResetRateLimited:
+        "Too many attempts. Please wait a while and try again.",
+      resetPasswordButton: "Reset Password",
+      resettingPassword: "Resetting password…",
       socialSignInUnavailable: "Or continue with",
       socialProviderSetupRequired:
         "Social sign-in requires provider OAuth setup.",
       showPassword: "Show password",
       hidePassword: "Hide password",
-      newVisaApplication: "New visa application",
+      newVisaApplication: "New VISA application",
       applicantDetailsChecklist: "Applicant details and document checklist",
       requirementsFromAdmin:
-        "Requirements come from Admin configuration for the selected visa type.",
+        "Requirements come from Admin configuration for the selected VISA type.",
       selectVisaCode: "Select VISA Type Code",
       applicantInformation: "Applicant Information",
       useExistingCustomer: "Use existing customer (optional)",
@@ -253,7 +313,7 @@ const resources = {
       passportNumberTitle: "Passport Number",
       dateOfBirthTitle: "Date of Birth",
       addressTitle: "Address",
-      visaDocumentChecklist: "Visa Document Checklist",
+      visaDocumentChecklist: "VISA Document Checklist",
       documentReview: "Document review",
       previewDocument: "Preview document",
       fileNameLabel: "Filename",
@@ -273,7 +333,7 @@ const resources = {
       requiredDocumentCompletion: "Required document completion",
       loadingRequirements: "Loading configured requirements…",
       noVisaRequirements:
-        "No document requirements are configured for this visa type. An Admin must configure them before an application can be created.",
+        "No document requirements are configured for this VISA type. An Admin must configure them before an application can be created.",
       required: "Required",
       optional: "Optional",
       maximum: "Maximum",
@@ -315,7 +375,7 @@ const resources = {
       pointsToPercentage: "{{earned}} / {{total}} points → {{percentage}}%",
       startAnotherApplication: "Start another application",
       creatingApplication: "Creating application…",
-      createVisaApplication: "Create Visa Application",
+      createVisaApplication: "Create VISA Application",
       createAndVerifyApplication: "Create application & verify",
       continueToReviewAndVerify: "Continue",
       retryFailedUploads: "Retry failed uploads",
@@ -387,7 +447,7 @@ const resources = {
       verificationOutcome: "Requirement assessment result",
       readinessScore: "Document completeness score",
       noApprovalPrediction:
-        "Document check only · not an authenticity or visa decision.",
+        "Document check only · not an authenticity or VISA decision.",
       uploadStatusExplanation:
         "Ordinary documents earn configured points when uploaded. Bank Statements use separate OCR, source review, and scoring.",
       automatedDocumentCheckExplanation:
@@ -439,7 +499,7 @@ const resources = {
       configurationWorkspace: "CONFIGURATION WORKSPACE",
       visaRequirementsTitle: "VISA Requirements",
       manageVisaPrograms:
-        "Manage visa programs and their document requirements in one place.",
+        "Manage VISA programs and their document requirements in one place.",
       createVisaCode: "Create VISA code",
       visaRequirementSummary: "VISA requirement summary",
       totalVisaCodes: "Total VISA codes",
@@ -451,7 +511,7 @@ const resources = {
       editVisaRequirements: "Edit VISA requirements",
       createVisaRequirements: "Create VISA requirements",
       configureTravelDetails:
-        "Configure the travel details and requirements for a visa program.",
+        "Configure the travel details and requirements for a VISA program.",
       cancelEdit: "Cancel edit",
       country: "Country",
       selectCountry: "Select a country",
@@ -464,7 +524,7 @@ const resources = {
       newCountryVisaChecklistSave:
         "New country, VISA code, and checklist save together.",
       travelPurpose: "Travel purpose",
-      visaDuration: "Visa duration",
+      visaDuration: "VISA duration",
       allowedStay: "Allowed stay",
       days: "days",
       entryType: "Entry type",
@@ -483,20 +543,20 @@ const resources = {
       addRequirement: "Add requirement",
       additionalNotes: "Additional notes",
       optionalInternalGuidance:
-        "Optional internal guidance for this visa program",
+        "Optional internal guidance for this VISA program",
       reset: "Reset",
       saving: "Saving…",
       saveChanges: "Save changes",
       createVisaRequirementsButton: "Create VISA requirements",
       visaCodeDirectory: "VISA code directory",
       browseManagePrograms:
-        "Browse, filter, and manage configured visa programs.",
+        "Browse, filter, and manage configured VISA programs.",
       records: "records",
       searchVisaCountry: "Search VISA code or country",
       clearSearch: "Clear search",
       filterCountry: "Filter by country",
       allCountries: "All countries",
-      filterVisaType: "Filter by visa type",
+      filterVisaType: "Filter by VISA type",
       allPurposes: "All purposes",
       filterVisaStatus: "Filter by VISA status",
       activeOnly: "Active only",
@@ -533,7 +593,7 @@ const resources = {
       requirementChangeHistory: "Requirement change history",
       visaProgramDetails: "VISA PROGRAM DETAILS",
       closeDetails: "Close details",
-      visaLabel: "visa",
+      visaLabel: "VISA",
       configuredRequirements: "Configured requirements",
       items: "items",
       noActiveRequirements: "No active document requirements are configured.",
@@ -575,13 +635,13 @@ const resources = {
       someUploadsFailed:
         "Some documents could not be uploaded. Correct the errors and retry.",
       applicationCreatedFilesUploaded:
-        "Visa application created and documents uploaded.",
+        "VISA application created and documents uploaded.",
       documentsUploaded: "Documents uploaded.",
       adminMustConfigure:
-        "An Admin must configure document requirements for this visa type first.",
+        "An Admin must configure document requirements for this VISA type first.",
       attachAllCheckedDocuments:
         "Select and attach a file for every required document and every checked optional document.",
-      unableCreateVisaApplication: "Unable to create the visa application",
+      unableCreateVisaApplication: "Unable to create the VISA application",
       unableCreateCustomer: "Unable to create customer",
       unableReplaceDocument: "Unable to replace document",
       unableRemoveDocument: "Unable to remove document",
@@ -589,7 +649,7 @@ const resources = {
       oneFile: "One file",
       validPassportPlaceholder: "e.g. Valid passport",
       exampleKhm: "e.g. KHM",
-      visaClass: "Visa class",
+      visaClass: "VISA class",
       effectiveDate: "Effective date",
       officialSourceUrl: "Official source URL",
       selectValidDetails: "Select valid details to generate a code",
@@ -598,7 +658,7 @@ const resources = {
       actionsFor: "Actions for",
       viewRequirementHistory: "View history for",
       visaRequirementsCreated: "VISA requirements created.",
-      unableLoadVisaRequirements: "Unable to load visa requirements.",
+      unableLoadVisaRequirements: "Unable to load VISA requirements.",
       unableDuplicateVisa: "Unable to duplicate VISA code.",
       visaStatusUpdated: "VISA status updated.",
       unableUpdateVisaStatus: "Unable to update VISA status.",
@@ -667,7 +727,7 @@ const resources = {
       travelStartDate: "Travel start date",
       returnDate: "Return date",
       japanTravelDatesRequired:
-        "Travel start and return dates are required for this Japan visa.",
+        "Travel start and return dates are required for this Japan VISA.",
       dateComponentsOutOfRange:
         "Day must be 01–31 and month must be 01–12.",
       invalidCalendarDate: "Enter a real calendar date.",
@@ -697,7 +757,7 @@ const resources = {
       employmentDocuments: "Employment documents",
       familyDocuments: "Family documents",
       otherDocuments: "Other documents",
-      visaCategory: "Visa category",
+      visaCategory: "VISA category",
       verificationSummary: "Verification summary",
       missingRequiredDocuments: "Missing required documents",
       editDocuments: "Edit documents",
@@ -709,6 +769,717 @@ const resources = {
       submitApplication: "Submit application",
       submittingApplication: "Submitting application…",
       applicationSubmitted: "Application submitted successfully.",
+      firstRunTitle: "Set up your agency workspace",
+      firstRunDescription:
+        "Create the first administrator for this new local installation. No default password or sample client data is included.",
+      firstRunName: "Your name",
+      administratorEmail: "Administrator email",
+      passwordMinimum: "Password (at least 12 characters)",
+      confirmPassword: "Confirm password",
+      creatingWorkspace: "Creating workspace…",
+      createAdministratorContinue: "Create administrator and continue",
+      firstRunPrivacyNote:
+        "This setup is available only on the local computer while the user database is empty. Documents and client records are added by your agency after setup.",
+      scoringMode: "Scoring mode",
+      fixedPointsAfterVerification: "Fixed points after verification",
+      variableQualityRange: "Variable quality range",
+      minimumEarnedPoints: "Minimum earned points",
+      fixedAllocation: "Fixed allocation",
+      qualityScorer: "Quality scorer",
+      fixedVerification: "Fixed verification",
+      abaStatementReader: "ABA statement reader (1–10)",
+      reviewedQualityRubric: "Reviewed quality rubric",
+      alternativeSlotGroup: "Alternative slot group",
+      alternativeGroupPlaceholder: "e.g. employment-or-business",
+      sourceKind: "Source kind",
+      internalAgencyPolicy: "Internal agency policy",
+      officiallySourcedRule: "Officially sourced rule",
+      ruleSourceReference: "Rule source URL / reference",
+      sourceReferencePlaceholder: "Source reference, if applicable",
+      requiredForFinalEvidenceAssessment:
+        "Required for final evidence assessment",
+      rubricApplicabilityEvidenceRules:
+        "Rubric, applicability and evidence rules",
+      qualityRubricJson: "Quality rubric JSON",
+      applicabilityRuleJson: "Applicability rule JSON",
+      evidenceRulesJson: "Evidence rules JSON",
+      scoringProfileExplanation:
+        "The points field above is this slot's maximum. Alternatives share one budget. Dynamic manual scorers need a versioned rubric before publication; bank scoring uses the reader's reconciled final score. Unknown evidence earns no confirmed points.",
+      evidenceUnavailable: "Unavailable",
+      evidenceTimeUnavailable: "Time unavailable",
+      evidenceAssessmentHistory: "Assessment history",
+      evidenceNoAssessmentHistory:
+        "No reassessments or rubric reviews have been recorded for this application.",
+      evidenceHistoryDescription:
+        "Read-only comparisons from recorded assessments. Times use Asia/Phnom_Penh. Reconstructed figures are labeled and do not establish what the historical evidence contained.",
+      evidencePreviousPolicyReconstructed:
+        "Previous policy with current evidence (reconstructed)",
+      evidenceSavedPreviousAssessment: "Saved previous assessment",
+      evidencePreviousAssessmentUnavailable:
+        "Previous assessment unavailable",
+      evidencePolicyReassessment: "Policy reassessment",
+      evidenceReview: "Evidence review",
+      evidencePoints: "points",
+      evidenceReason: "Reason",
+      evidenceNoReasonRecorded: "No reason recorded",
+      evidenceReviewer: "Reviewer",
+      evidenceNotRecorded: "Not recorded",
+      evidenceReconstructedWarning:
+        "Reconstructed comparison — not a historical result.",
+      evidenceReconstructedNote:
+        "No saved previous assessment existed. These figures use the previous policy and current evidence.",
+      evidencePreviousUnavailableNote:
+        "No saved prior assessment is available. Previous points are unknown, not zero.",
+      evidenceAssessmentComparison: "Assessment comparison",
+      evidenceComparison: "Comparison",
+      evidenceRecordedNewAssessment: "Recorded new assessment",
+      evidencePolicyVersion: "Policy version",
+      evidencePolicyReference: "Policy reference",
+      evidenceConfirmedPoints: "Confirmed evidence points",
+      evidenceNotInPreviousProfile: "Not in previous profile",
+      evidenceNotInNewAssessment: "Not in new assessment",
+      evidenceQualityReviewDescription:
+        "A quality review records evidence strength. The document must separately be verified before these points become confirmed.",
+      evidenceDocument: "Evidence document",
+      evidenceChooseUploadedDocument: "Choose an uploaded document",
+      evidenceRubricLevel: "Rubric level",
+      evidenceChooseLevel: "Choose the evidenced level",
+      evidenceQuality: "quality",
+      evidenceReasonAndReferences: "Reason and source references",
+      evidenceRecordReview: "Record rubric review",
+      evidenceCanonicalAssessment: "Canonical evidence assessment",
+      evidenceDocumentAssessment: "Document assessment",
+      evidenceScoreAndReviewStatus: "Evidence score and review status",
+      evidenceDocumentScore: "Document score",
+      evidencePercentageUnavailable: "Percentage unavailable",
+      evidenceReviewRequired: "Review required",
+      evidenceLegacyAssessment: "Legacy assessment",
+      evidencePossibleAfterReview:
+        "Possible after review: {{lower}}–{{upper}} points.",
+      evidenceEstimatedVisaApprovalProbability:
+        "Estimated VISA approval probability",
+      evidenceAssessmentOutOfDate: "Assessment is out of date.",
+      evidenceNoValidatedEstimate: "No validated estimate available.",
+      evidenceModelVersion: "Model {{version}}",
+      evidenceItemsNeedReview: "{{count}} item(s) need review",
+      evidenceAssessmentGate: "Assessment gate",
+      evidenceScoringBreakdown: "Scoring breakdown · {{count}} requirements",
+      evidenceRequirementsConfiguration: "Requirements configuration",
+      evidenceLegacySnapshot: "Legacy snapshot",
+      evidenceNormalizedScore: "Normalized evidence score",
+      evidencePointsLedger: "Evidence points ledger",
+      evidenceRequirement: "Requirement",
+      evidenceMode: "Mode",
+      evidenceMaximum: "Maximum",
+      evidenceStatus: "Status",
+      evidenceRequired: "Required",
+      evidenceOptional: "Optional",
+      evidenceLegacy: "Legacy",
+      evidenceUnknown: "Unknown",
+      evidenceReviewQualityRubric: "Review quality rubric",
+      evidenceExportAssessment: "Export assessment",
+      evidenceExportFormat: "Export {{format}}",
+      evidenceRefreshAssessment: "Refresh assessment and verification",
+      evidenceRecalculateTitle:
+        "Recalculate using current Requirements Management configuration",
+      evidenceRecalculateDescription:
+        "This explicitly replaces the application's saved requirement snapshot, records an audit entry, and invalidates dependent predictions. Other applications keep their original snapshots.",
+      evidenceRecalculationReason: "Recalculation reason",
+      evidenceRecalculateAction: "Recalculate from current requirements",
+      evidenceExportError:
+        "Could not export this authorized assessment. Refresh and try again.",
+      verificationApplicantPhotoValidation: "Applicant photo validation",
+      verificationAutomated: "Automated verification",
+      verificationPhotoOcrNotUsed:
+        "OCR confidence is not used for photo checks",
+      verificationOcrConfidence: "OCR confidence",
+      verificationRisk: "Risk",
+      verificationChecked: "Checked",
+      verificationAuthenticityNotEstablished:
+        "Authenticity was not established.",
+      verificationPassedChecks: "Passed checks",
+      verificationUnresolvedChecks: "Unresolved checks",
+      verificationNone: "None",
+      bankSourceCategory_SALARY: "Salary",
+      bankSourceCategory_BUSINESS_INCOME: "Business income",
+      bankSourceCategory_FAMILY_SUPPORT: "Family support",
+      bankSourceCategory_PERSONAL_SAVINGS: "Personal savings",
+      bankSourceCategory_OTHER: "Other",
+      bankSourceCategory_UNKNOWN: "Unknown source",
+      bankAbaStatementReader: "ABA statement reader",
+      bankLoadingStatementAnalysis: "Loading the local statement analysis…",
+      bankStatementReview: "Bank statement review",
+      bankSourceReviews: "Source reviews",
+      bankFilterSourceReviewTransactions: "Filter source review transactions",
+      bankSourceFilter_all: "All",
+      "bankSourceFilter_money-in": "Money in",
+      "bankSourceFilter_money-out": "Money out",
+      bankSourceFilter_balance: "Balance",
+      verificationLabelVerified: "Verified",
+      verificationLabelRejected: "Rejected",
+      verificationLabelMissing: "Missing",
+      verificationLabelUploaded: "Uploaded",
+      verificationLabelPendingReview: "Pending review",
+      verificationLabelProcessing: "Processing",
+      verificationAdditionalDocument: "Additional document",
+      verificationApplicantLabel: "Applicant",
+      verificationAccountHolder: "Account holder",
+      verificationDocumentStatus: "Document status",
+      verificationUploadedEvidenceOnly:
+        "Uploaded as evidence only; document contents are not analyzed.",
+      verificationExtractedFields: "Extracted fields",
+      verificationResultsTitle: "Verification results",
+      applicationAssessmentTitle: "Application assessment",
+      verificationVisaTypeUnavailable: "VISA type unavailable",
+      verificationLoadingApplicantPhoto: "Loading applicant photo…",
+      verificationPrintSavePdf: "Print / Save PDF",
+      verificationTotalDocuments: "Total documents",
+      verificationDocumentsUploaded: "{{count}} documents uploaded",
+      verificationScoreTitle: "Verification score",
+      verificationEvidenceCompleteness:
+        "Evidence completeness · {{earned}} / {{maximum}} configured points",
+      verificationPendingReview: "Pending review",
+      verificationNeedsAttention: "Needs attention",
+      verificationRejectedDocuments: "Rejected documents",
+      verificationPercentOfBankStatements:
+        "{{percent}}% of Bank Statements",
+      verificationBankStatementsOnly: "Bank Statements only",
+      verificationSubmissionCompleteness: "Submission completeness",
+      verificationRequiredSubmitted: "{{submitted}}/{{total}} required submitted",
+      verificationUploadCountOnlyDisclaimer:
+        "Upload count only; verification and requirement results are separate.",
+      verificationRequirementUploadStatus: "Requirement upload status",
+      verificationRequirementUploadDescription:
+        "Ordinary documents are assessed by upload completeness and configured requirement points only.",
+      verificationDocument: "Document",
+      verificationUploadedFilename: "Uploaded filename",
+      verificationConfiguredPoints: "Configured points",
+      verificationEarnedPoints: "Earned points",
+      verificationFilenameUnavailable: "Filename unavailable",
+      verificationNoApplicableRequirements:
+        "No applicable document requirements are available.",
+      verificationDocumentReviewDetails:
+        "Document upload and Bank Statement review details",
+      verificationNoDocumentsUploaded: "No documents uploaded.",
+      verificationLoadingDocument: "Loading document…",
+      verificationClosePreview: "Close preview",
+      verificationInvoiceAriaLabel: "VISA service invoice",
+      bankAbaStatementReview: "ABA statement strength and source review",
+      bankSourceAmount: "Source amount {{number}}",
+      bankVerificationAndSourceReview:
+        "Bank statement verification and transaction source review",
+      bankStatementVerification: "Bank statement verification",
+      bankPeriodScoreComponents: "Period score components",
+      bankConfirmedScore: "Confirmed score",
+      bankSourceReviewResult: "Source review result",
+      bankSourceReviewStatus: "Source / review status",
+      bankNotQueuedForReview: "Not queued for staff review",
+      bankTransactionDescription: "Transaction description",
+      bankOriginalAmount: "Original amount",
+      bankReferenceNumber: "Reference #",
+      bankTransactionSearchPlaceholder: "Date, description, reference",
+      bankAbaTransactions: "ABA transactions",
+      bankDate: "Date",
+      bankDescription: "Description",
+      bankMoneyIn: "Money in",
+      bankMoneyOut: "Money out",
+      bankPostedBalance: "Posted balance",
+      bankFlags: "Flags",
+      bankSource: "Source",
+      bankPreviousTransactionPage: "Previous transaction page",
+      bankNextTransactionPage: "Next transaction page",
+      bankPreviousSourceReviewPage: "Previous source review page",
+      bankNextSourceReviewPage: "Next source review page",
+      bankNoMatchingTransactions: "No matching transactions.",
+      bankFinancialChecks: "Bank statement financial checks",
+      bankPendingReview: "Pending review",
+      bankAuthenticityNotConfirmed: "authenticity is not confirmed",
+      bankCurrentCalculatedScore: "Current calculated score",
+      bankRequirementContribution: "Requirement contribution",
+      bankConfirmedApplicationPoints: "Confirmed application points",
+      bankNotYetEarned: "Not yet earned",
+      bankNotYetConfirmed: "Not yet confirmed",
+      bankHideDetails: "Hide details",
+      bankViewDetailedAnalysis: "View detailed analysis",
+      bankPartialScore: "Partial score",
+      bankPartialScoreExplanation:
+        "of {{maximum}} component points have calculable evidence. Unavailable components remain pending and are not assigned zero points.",
+      bankEvidenceDetails: "Evidence details",
+      bankAssessment: "Bank assessment",
+      bankHumanReviewRequired: "Human review is required.",
+      bankBalanceReconciliation: "Balance reconciliation",
+      bankPendingReviews: "Pending reviews",
+      bankSourceReviewDescription:
+        "Source review is separate from the financial assessment and authenticity verification. An unverified source is not a fraud finding.",
+      bankNoSourceReviews:
+        "No transactions currently require a staff source review.",
+      bankConfirmSource: "Confirm source",
+      bankSourceUnverified: "Source unverified",
+      bankTransaction: "Transaction",
+      bankSourceReviewTransactions: "Source review transactions",
+      bankTransactionFlags: "Transaction flags",
+      bankTransactionDate: "Transaction date",
+      bankUsdEquivalent: "USD equivalent",
+      bankSourceCategoryLabel: "Source category",
+      bankStaffReviewNote: "Staff Review Note",
+      bankSourceReviewPagination: "Source review pagination",
+      bankCarriedForwardClose: "Carried-forward close",
+      bankOpeningBalancePageOne: "Opening balance · page 1",
+      bankInformationalFlags: "Informational flags",
+      bankSelectSourceCategory: "Select a source category",
+      bankReviewNotePlaceholder: "Enter the review note or evidence checked…",
+      bankMonth: "Month",
+      bankCredits: "Credits",
+      bankDebits: "Debits",
+      bankTransactions: "Transactions",
+      bankClosingBalance: "Closing balance",
+      bankEvidenceStatus: "Evidence status",
+      bankAccountHolderEvidence: "Account holder evidence",
+      bankSourceOfFunds: "Source of funds",
+      bankReviewFlags: "Review flags",
+      bankSearchTransactions: "Search transactions",
+      bankFromDate: "From date",
+      bankToDate: "To date",
+      bankAllDirections: "All directions",
+      bankDebit: "Debit",
+      bankCredit: "Credit",
+      bankBalance: "Balance",
+      bankCurrency: "Currency",
+      bankPage: "Page",
+      bankStatus: "Status",
+      bankEvidence: "Evidence",
+      bankReviewPagination:
+        "Showing {{start}}–{{end}} of {{filtered}} matching transactions · {{total}} total",
+      bankPageOf: "Page {{current}} of {{total}}",
+      settingsWorkspaceControlCenter: "WORKSPACE CONTROL CENTER",
+      settingsHeaderDescription: "Manage your agency workspace, account, and system preferences.",
+      settingsAgencyWorkspace: "AGENCY WORKSPACE",
+      settingsSectionsAria: "Settings sections",
+      settingsNavCaption: "SETTINGS",
+      settingsNeedAssistance: "Need assistance?",
+      settingsContactAdmin: "Contact your workspace administrator for access or configuration support.",
+      settingsWorkspace: "Workspace",
+      settingsAdministrator: "Administrator",
+      settingsStaffAccess: "Staff access",
+      settingsPersonalSettings: "Personal settings",
+      settingsLoading: "Loading saved settings…",
+      settingsGeneral: "General",
+      settingsAgencyProfile: "Agency Profile",
+      settingsAccountProfile: "Account & Profile",
+      settingsUsersPermissions: "Users & Permissions",
+      settingsSecurity: "Security",
+      settingsNotifications: "Notifications",
+      settingsAppearancePreferences: "Appearance & Preferences",
+      settingsSystemConfiguration: "System Configuration",
+      settingsDataBackup: "Data & Backup",
+      settingsActivityLogs: "Activity Logs",
+      settingsWorkspaceDefaults: "Workspace defaults",
+      settingsWorkspaceDefaultsDescription: "Set the default name, language, date format, and time zone for this workspace.",
+      settingsApplicationName: "Application name",
+      settingsAppNamePlaceholder: "GLOBAL EAGLE VISA Prediction System",
+      settingsApplicationNameHint: "Displayed in workspace headings and generated exports.",
+      settingsDefaultLanguage: "Default language",
+      settingsDefaultDateFormat: "Default date format",
+      settingsTimeZone: "Time zone",
+      settingsResetToDefaults: "Reset to defaults",
+      settingsSaveChanges: "Save changes",
+      settingsSaving: "Saving…",
+      settingsResetConfirm: "Reset general settings to their defaults?",
+      settingsGeneralSaved: "General settings saved.",
+      settingsAgencySaved: "Agency profile saved.",
+      settingsGeneralReset: "General settings reset.",
+      settingsAgencyInformation: "Agency information",
+      settingsAgencyInformationDescription: "Maintain the official contact details and branding shown across the workspace.",
+      settingsAgencyLogo: "Agency logo",
+      settingsImageLimit: "PNG, JPEG or WebP · up to 2 MB",
+      settingsUploadLogo: "Upload logo",
+      settingsAgencyName: "Agency name",
+      settingsOfficialEmail: "Official email",
+      settingsBusinessPhone: "Business phone",
+      settingsWebsite: "Website",
+      settingsBusinessAddress: "Business address",
+      settingsBusinessDescription: "Business description",
+      settingsOfficialAgencyNamePlaceholder: "Official agency name",
+      settingsAddressPlaceholder: "Street, city, country",
+      settingsAgencyDescriptionPlaceholder: "A short description of the agency",
+      settingsAgencyChangesNote: "Changes are saved to the shared agency profile.",
+      settingsYourProfile: "Your profile",
+      settingsYourProfileDescription: "Update the account details visible to your workspace team.",
+      settingsProfilePicture: "Profile picture",
+      settingsUploadPicture: "Upload picture",
+      settingsFullName: "Full name",
+      settingsEmailAddress: "Email address",
+      settingsPhoneNumber: "Phone number",
+      settingsSecuritySeparate: "Password changes are managed separately in Security.",
+      settingsUserManagement: "User management",
+      settingsUserManagementDescription: "Manage workspace accounts, roles, and account status in the existing user directory.",
+      settingsUsersPermissionsTitle: "Users & permissions",
+      settingsUserManagementDescriptionDetails: "Role assignment and account activation are handled by User Management. Available roles follow this installation's existing authorization model.",
+      settingsConnectedUserDirectory: "Connected to existing user directory",
+      settingsOpenUserManagement: "Open User Management",
+      settingsWorkspaceRoles: "This workspace supports Admin and Staff roles.",
+      settingsAccountSecurity: "Account security",
+      settingsAccountSecurityDescription: "Change your password and review the security capabilities currently available.",
+      settingsChangePassword: "Change password",
+      settingsCurrentPassword: "Current password",
+      settingsNewPassword: "New password",
+      settingsPasswordHint: "Use at least 8 characters. Your password is never returned by the API.",
+      settingsSessionsNotRevoked: "Existing bearer sessions are not revoked by a password change.",
+      settingsPasswordHashing: "Password hashing",
+      settingsBcryptHashes: "Passwords are stored as bcrypt hashes.",
+      settingsEnabled: "Enabled",
+      settingsTwoFactor: "Two-factor authentication",
+      settingsNoTwoFactorProvider: "No 2FA provider is configured for this installation.",
+      settingsActiveSessionManagement: "Active session management",
+      settingsStatelessJwt: "Authentication uses stateless JWTs without a session revocation store.",
+      settingsNotAvailable: "Not available",
+      settingsNotificationPreferences: "Notification preferences",
+      settingsNotificationPreferencesDescription: "Choose which in-app notification categories you want enabled for your account.",
+      settingsNotificationAvailability: "Preferences are saved to your account. This installation has no email delivery provider or in-app event inbox, so toggles do not send or suppress notifications yet.",
+      settingsAccountLevelPreferences: "These are account-level preferences.",
+      settingsNewVisaApplications: "New VISA applications",
+      settingsNewVisaApplicationsDescription: "A new application is submitted.",
+      settingsNewDocumentUploads: "New document uploads",
+      settingsNewDocumentUploadsDescription: "A document is added to an application.",
+      settingsVerificationCompleted: "Verification completed",
+      settingsVerificationCompletedDescription: "A document verification completes.",
+      settingsApplicationStatusChanges: "Application status changes",
+      settingsApplicationStatusChangesDescription: "An application's status changes.",
+      settingsVerificationFailures: "Verification failures",
+      settingsVerificationFailuresDescription: "A verification needs staff attention.",
+      settingsSystemAlerts: "System alerts",
+      settingsSystemAlertsDescription: "Important workspace service alerts.",
+      settingsAppearanceDescription: "Set how the workspace looks and how dates and times are presented for your account.",
+      settingsLanguage: "Language",
+      settingsTheme: "Theme",
+      settingsLight: "Light",
+      settingsDark: "Dark",
+      settingsDarkWorkspace: "Dark workspace",
+      settingsLightWorkspace: "Light workspace",
+      settingsThemeImmediate: "Theme changes immediately and is saved to your account.",
+      settingsLanguageThemeSaved: "Language and theme update across the workspace when saved.",
+      settingsSystemDescription: "Live, read-only view of configured local services and upload limits.",
+      settingsSystemLoadFailed: "System configuration could not be loaded.",
+      settingsDatabase: "Database",
+      settingsOcrService: "OCR service",
+      settingsLocalOcr: "Local OCR",
+      settingsLocalOcrService: "Local OCR service",
+      settingsVerification: "Verification",
+      settingsRequirementsBased: "Requirements-based",
+      settingsOcrUploadConfiguration: "OCR & upload configuration",
+      settingsOcrProvider: "OCR provider",
+      settingsOcrLanguages: "OCR languages",
+      settingsMaximumUploadSize: "Maximum upload size",
+      settingsProcessingTimeout: "Processing timeout",
+      settingsSeconds: "{{count}} seconds",
+      settingsPdfPageLimit: "PDF page limit",
+      settingsNoGlobalLimit: "No global limit reported",
+      settingsAllowedTypes: "Allowed types",
+      settingsNotReported: "Not reported",
+      settingsReadOnlyConfiguration: "OCR and verification settings are read-only here. The local PaddleOCR + Tesseract pipeline and Requirements Management remain the system of record; no cloud OCR or alternate scoring configuration is exposed.",
+      settingsDataBackupDescription: "Create a verified logical MongoDB archive or export a copy of application data.",
+      settingsMongoConnection: "MongoDB connection",
+      settingsCredentialsHidden: "Connection strings and credentials are not displayed.",
+      settingsCreateDatabaseBackup: "Create database backup",
+      settingsBackupDescription: "Archive current MongoDB collections to protected local backup storage.",
+      settingsWorking: "Working…",
+      settingsCreateBackup: "Create backup",
+      settingsExportApplicationData: "Export application data",
+      settingsExportDescription: "Download a ZIP archive of the current application collections.",
+      settingsExportData: "Export data",
+      settingsBackupHistory: "Backup history",
+      settingsLastSuccessfulBackup: "Last successful backup: {{date}}",
+      settingsUnavailable: "Not available",
+      settingsNoSuccessfulBackups: "No successful backups have been recorded.",
+      settingsCompleted: "Completed",
+      settingsRecords: "Records",
+      settingsStatus: "Status",
+      settingsDownload: "Download",
+      settingsBackupPrivacy: "Backups are logical snapshots written to this server's private local storage, not an off-site disaster-recovery copy. Protect and replicate that storage separately.",
+      settingsActivityDescriptionAdmin: "Recorded settings and permission changes from the application audit log.",
+      settingsActivityDescriptionPersonal: "Your recorded settings and account changes.",
+      settingsNoActivity: "No activity records have been recorded.",
+      settingsUser: "User",
+      settingsAction: "Action",
+      settingsModule: "Module",
+      settingsDateTime: "Date & time",
+      settingsResult: "Result",
+      settingsAuditHistoryNote: "Only events recorded after audit logging was enabled are shown. Historical activity is not reconstructed.",
+      settingsPreferenceSavedTheme: "Theme preference saved.",
+      settingsPreferenceSavedLanguage: "Language preference saved.",
+      settingsPreferencesSaved: "Your preferences have been saved.",
+      settingsProfileUpdated: "Your profile has been updated.",
+      settingsPasswordChanged: "Password changed.",
+      settingsBackupCompleted: "Backup completed: {{count}} records archived.",
+      settingsDownloadReady: "Your download is ready.",
+      settingsErrorPreferencesLoad: "Could not load preferences.",
+      settingsErrorActivityLoad: "Could not load activity.",
+      settingsErrorAgencyLoad: "Could not load agency settings.",
+      settingsErrorSystemLoad: "Could not load system status.",
+      settingsErrorBackupsLoad: "Could not load backup history.",
+      settingsErrorPreferenceSave: "Preference could not be saved.",
+      settingsErrorSettingsSave: "Settings could not be saved.",
+      settingsErrorSettingsReset: "Settings could not be reset.",
+      settingsErrorPreferencesSave: "Preferences could not be saved.",
+      settingsErrorProfileSave: "Profile could not be saved.",
+      settingsErrorPasswordChange: "Password could not be changed.",
+      settingsErrorBackup: "The backup did not complete.",
+      settingsErrorDownload: "The download could not be created.",
+      settingsErrorImageFormat: "Choose a PNG, JPEG, or WebP image.",
+      settingsErrorImageSize: "Images must be smaller than 2 MB.",
+      settingsErrorImageRead: "The selected image could not be read.",
+      settingsErrorImageInvalid: "The image data is invalid.",
+      settingsErrorImageContent: "The image content does not match its file type.",
+      settingsErrorLanguage: "Language must be en or kh.",
+      settingsErrorDateFormat: "Unsupported date format.",
+      settingsErrorTimeZone: "Unknown time zone.",
+      settingsErrorPhone: "Enter a valid phone number.",
+      settingsErrorEmail: "Enter a valid email address.",
+      settingsErrorWebsite: "Website must start with http:// or https://.",
+      settingsErrorTheme: "Theme must be light or dark.",
+      settingsErrorUnavailable: "Settings are unavailable.",
+      settingsErrorNoSettings: "No settings were provided.",
+      settingsErrorGeneralReset: "General settings could not be reset.",
+      settingsErrorUserNotFound: "User not found.",
+      settingsErrorNoProfileFields: "No profile fields were provided.",
+      settingsErrorNameEmpty: "Name cannot be empty.",
+      settingsErrorEmailInUse: "Email address is already in use.",
+      settingsErrorCurrentPassword: "Current password is incorrect.",
+      settingsErrorChooseDifferentPassword: "Choose a different password.",
+      settingsErrorDatabaseBackup: "Database backup failed.",
+      settingsErrorBackupHistory: "Backup history is unavailable.",
+      settingsErrorBackupUnavailable: "Backup is unavailable.",
+      settingsErrorBackupNotFound: "Backup not found.",
+      settingsErrorBackupFileNotFound: "Backup file not found.",
+      settingsErrorExport: "Application data export failed.",
+      settingsErrorActivityHistory: "Activity history is unavailable.",
+      settingsErrorNetwork: "Could not connect to the server. Check your connection and try again.",
+      settingsStatusConnected: "Connected",
+      settingsStatusDisconnected: "Disconnected",
+      settingsStatusHealthy: "Healthy",
+      settingsStatusConfigured: "Configured",
+      settingsStatusUnavailable: "Unavailable",
+      settingsStatusSuccess: "Success",
+      settingsStatusCompleted: "Completed",
+      settingsStatusFailed: "Failed",
+      settingsStatusInProgress: "In progress",
+      settingsTimezonePhnomPenh: "Asia / Phnom Penh",
+      settingsTimezoneBangkok: "Asia / Bangkok",
+      settingsTimezoneSingapore: "Asia / Singapore",
+      settingsTimezoneNewYork: "America / New York",
+      visaReadinessAnalysis: "VISA Readiness Analysis",
+      readinessScoreDisclaimer: "This score measures document readiness only. It does not predict or guarantee a visa decision.",
+      documentReadinessScore: "Document Readiness Score",
+      runAnalysisToCalculateReadiness: "Run an analysis to calculate readiness",
+      noAnalysisResultsForApplication: "No analysis results for this application yet.",
+      analysisRecommendations: "Recommendations",
+      analyzing: "Analyzing…",
+      justificationNotApplicable: "Justification if not applicable",
+      checkingSession: "Checking your session…",
+      closeNavigation: "Close navigation",
+      primaryNavigation: "Primary navigation",
+      verificationAnalysisFailed: "Unable to run document analysis.",
+      applicationStatusSubmitted: "SUBMITTED",
+      documentVerificationProgress: "Document verification progress",
+      additionalDocuments: "Additional Documents",
+      additionalDocumentsDescription: "Add supporting files that are not listed above.",
+      addDocument: "Add Document",
+      documentName: "Document Name",
+      enterDocumentName: "Enter document name",
+      uploadFile: "Upload File",
+      dragDropFilesPrompt: "Drag and drop files here, or choose a file.",
+      noFilesUploadedYet: "No files uploaded yet.",
+      stepNumber: "Step {{number}}",
+      additionalApplicantInformation: "Additional applicant information",
+      selectAnOption: "Select an option",
+      overallDocumentProgress: "Overall document progress",
+      employmentType: "Employment type",
+      selectEmploymentTypes: "Select all employment types that apply.",
+      selectEmploymentTypeForDocuments: "Select an employment type to view applicable documents.",
+      back: "Back",
+      continue: "Continue",
+      applicationSteps: "Application steps",
+      requiredDocumentsProgress: "{{completed}}/{{total}} required documents · {{percent}}%",
+      requiredDocumentsCompleted: "Required documents completed: {{completed}}/{{total}} · Remaining: {{remaining}}",
+      documentCategoryPersonal: "Personal Documents",
+      documentCategoryEmployment: "Employment Documents",
+      documentCategoryFamily: "Family Documents",
+      documentCategoryOther: "Other Documents",
+      employmentSubcategoryEmployee: "Employee",
+      employmentSubcategoryCompany: "Company Owner",
+      employmentSubcategoryBusinessOwner: "Business Owner",
+      verificationDocumentList: "Document list",
+      uploadedFilesVerificationState: "Uploaded files and their current verification state",
+      documentPreview: "Document preview",
+      imagePreviewCouldNotLoad: "Image preview could not be loaded.",
+      previewUnavailableFileType: "Preview is not available for this file type.",
+      reportDetails: "Report details",
+      reportDate: "Date",
+      reportId: "Report ID",
+      reviewedBy: "Reviewed by",
+      receiptLabel: "Receipt",
+      reportVerificationStatus: "Verification status",
+      reportSubmissionCompleteness: "Document submission completeness",
+      pendingReview: "Pending review",
+      rejectedDocuments: "Rejected documents",
+      submittedRequiredDocuments: "Submitted required documents",
+      bankOcrExtractionReview: "OCR / extraction review",
+      bankRecognitionReviewWarning: "This recognition issue requires staff review; by itself it is not a fraud finding or an authenticity failure.",
+      bankInspectMapColumns: "Inspect page {{page}} and map its extracted amount columns.",
+      bankReviewReason: "Review reason",
+      bankConfirmPageMapping: "Confirm page {{page}} column mapping",
+      bankAdditionalVerificationItems_one: "{{count}} additional verification item",
+      bankAdditionalVerificationItems_other: "{{count}} additional verification items",
+      bankAdditionalVerificationItems: "{{count}} additional verification items",
+      bankUnresolvedEvidenceItems_one: "{{count}} unresolved evidence item",
+      bankUnresolvedEvidenceItems_other: "{{count}} unresolved evidence items",
+      bankUnresolvedEvidenceItems: "{{count}} unresolved evidence items",
+      bankVerifyStatement: "Verify Bank Statement",
+      bankStatementVerified: "This Bank Statement has been verified.",
+      bankVerificationReadinessUnavailable: "Verification readiness is unavailable. Refresh the statement and try again.",
+      bankFinalizeReady: "All flagged transactions have saved decisions. You can finalize this statement.",
+      bankFlaggedNeedDecision_one: "{{count}} flagged transaction still needs a saved decision.",
+      bankFlaggedNeedDecision_other: "{{count}} flagged transactions still need a saved decision.",
+      bankFlaggedNeedDecision: "{{count}} flagged transactions still need a saved decision.",
+      bankResolveRemainingItems: "Resolve the remaining verification items to enable finalization.",
+      bankVerificationNotEligible: "Bank statement verification is not currently eligible.",
+      bankConfirm: "Confirm",
+      bankViewAllTransactions: "View in All",
+      bankLimitedHistoryWarning: "Limited history: this reader score is provisional. Standard bank confirmation requires at least 60 complete days.",
+      bankScoreWithheldWarning: "Score withheld while financial evidence remains unresolved. Displayed metrics are unverified.",
+      bankColumn: "column",
+      statementSourcePage: "Statement source page {{page}}",
+      verifying: "Verifying…",
+      bankStaffReviewNoteRequired: "A Staff Review Note is required when “Other / Others” is selected.",
+      bankTransactionReviewAuditHistory: "Transaction review audit history",
+      bankLowTransactionBalancesInfo: "Low transaction balances · informational",
+      bankInformationalNoDeduction: "Informational only · no score deduction",
+      bankOcrStatementPeriod: "OCR and statement period",
+      bankMonthlyFinancialSummary: "Monthly financial summary",
+      bankBelowMinimumManualReview: "Below minimum · manual review",
+      bankMonthlyEvidenceUnavailable: "No monthly evidence is available.",
+      bankAccountHolderPrivacyNote: "The extracted name is retained for audit. It is not compared with the applicant name or treated as proof of legal ownership.",
+      bankTransactionHistory: "Transaction history",
+      bankColumnMapping: "Column",
+      bankReviewHistoryCount: "Review history ({{count}})",
+      reqUnableLoadCountries: "Unable to load countries",
+      reqUnableLoadRequirements: "Unable to load requirements",
+      reqUnableLoadVisaTypes: "Unable to load VISA types",
+      reqCountryUpdated: "Country updated",
+      reqCountryCreated: "Country created",
+      reqUnableSaveCountry: "Unable to save country",
+      reqUnableUpdateCountryStatus: "Unable to update country status",
+      reqVisaTypeSaved: "VISA type saved · {{code}}",
+      reqUnableSaveVisaType: "Unable to save VISA type",
+      reqVisaTypeUpdated: "VISA type updated",
+      reqUnableArchiveVisaType: "Unable to archive VISA type",
+      reqVisaTypeDeleted: "VISA type deleted",
+      reqUnableDeleteVisaType: "Unable to delete VISA type",
+      reqDuplicatedRequirements: "Duplicated with {{count}} independent requirements",
+      reqUnableDuplicateVisaType: "Unable to duplicate VISA type",
+      reqSelectActiveVisaType: "Select an active VISA type before saving a requirement",
+      reqRequirementUpdated: "Requirement updated",
+      reqRequirementAdded: "Requirement added",
+      reqUnableSaveRequirement: "Unable to save requirement",
+      reqConfirmDeleteRequirement: "Delete or archive {{name}}?",
+      reqRequirementRemoved: "Requirement removed",
+      reqUnableDeleteRequirement: "Unable to delete requirement",
+      reqUnableLoadHistory: "Unable to load version history",
+      reqCountryManagement: "Country Management",
+      reqIsoCountryCode: "ISO country code",
+      reqFlagEmoji: "Flag emoji",
+      reqCountryFlag: "Country flag",
+      reqSaveCountry: "Save Country",
+      reqAddCountry: "Add Country",
+      reqVisaTypeManagement: "VISA Type Management",
+      reqDaysAllowedStay: "Days Allowed Stay",
+      reqVisaClassOrStatus: "VISA class or status code",
+      reqApplicantNationality: "Applicant nationality",
+      reqApplicantNationalityExample: "Applicant nationality (KHM)",
+      reqOfficialSourceOptional: "Official source URL (optional)",
+      reqSaveVisaType: "Save VISA Type",
+      reqCreateVisaTypeGenerateId: "Create VISA Type & Generate ID",
+      reqLoadingVisaTypes: "Loading VISA types…",
+      reqEditRequirement: "Edit Requirement",
+      reqAddRequirement: "Add Requirement",
+      reqSelectVisaTypeAbove: "Select a VISA type above",
+      reqArchivedVisaTypeCannotReceiveRequirements: "Archived VISA types cannot receive new requirements. Activate it first.",
+      reqAllowedFormats: "Allowed formats",
+      reqAllowedFormatsCommaSeparated: "Allowed formats, comma separated",
+      reqDisplayOrder: "Display order",
+      reqRequirementStatus: "Requirement status",
+      reqOfficialRequirementSource: "Official requirement source",
+      reqAllowMultipleFiles: "Allow multiple files",
+      reqApplicantPhotoRules: "Applicant photo rules",
+      reqMinimumWidthPixels: "Minimum width (pixels)",
+      reqMinimumHeightPixels: "Minimum height (pixels)",
+      reqMinimumClarityScore: "Minimum clarity score",
+      reqMinimumBrightness: "Minimum brightness (0-255)",
+      reqMaximumBrightness: "Maximum brightness (0-255)",
+      reqFaceCenterTolerance: "Face center tolerance (0-0.5)",
+      reqMinimumFaceHeightRatio: "Minimum face height ratio (0-1)",
+      reqAlwaysRequireManualReview: "Always require manual review",
+      reqFaceDetectionDisclaimer: "Face detection checks photo layout only; it does not confirm identity or authenticity.",
+      reqSaveRequirement: "Save Requirement",
+      reqNoRequirementsConfigured: "No requirements configured for this VISA type yet.",
+      reqRequirementVersionHistory: "Requirement Version History",
+      reqDeleteVisaTypeQuestion: "Delete VISA type?",
+      reqAboutToDelete: "You are about to delete",
+      reqReferencedTypesArchived: "Referenced types are safely archived instead of permanently deleted.",
+      reqMultipleFiles: "Multiple files",
+      reqOneFile: "One file",
+      reqSelectDocumentSection: "Select a document section",
+      reqSelectEmploymentSubcategory: "Select an employment subcategory",
+      reqMaximumBankFiles: "Maximum Bank Statement files (1-3)",
+      reqTransactionReviewThresholds: "Transaction Review Thresholds",
+      reqTransactionReviewHelp: "Money In and Money Out are flagged at or above their threshold; balances are flagged below theirs. Leave any field blank to use that threshold's system default. These settings apply only to this VISA code.",
+      reqMoneyInThreshold: "Money In Threshold (USD)",
+      reqMoneyOutThreshold: "Money Out Threshold (USD)",
+      reqLowBalanceThreshold: "Low Balance Threshold (USD)",
+      reqActive: "Active",
+      reqInactive: "Inactive",
+      reqRequired: "Required",
+      reqOptional: "Optional",
+      reqSavedSnapshotDescription: "Changes apply to new applications. Existing cases keep their saved scoring snapshot until explicitly recalculated.",
+      reqActiveMaximumPoints: "Active maximum points",
+      reqRemainingPoints: "Remaining: {{points}}",
+      reqVisaProgramDirectory: "VISA program directory",
+      reqSearchCountries: "Search countries",
+      reqBankStatement: "Bank Statement",
+      reqNoSectionSelected: "No section selected",
+      bankUnavailable: "Unavailable",
+      bankDateUnavailable: "Date unavailable",
+      bankTransactionActivity: "Transaction activity",
+      bankBalanceUnavailable: "Balance unavailable",
+      bankAnalysisUnavailable: "ABA analysis is not yet available. Complete document processing or retry.",
+      bankTransactionUnavailable: "This transaction is no longer available in the All view. Refresh the transaction list and try again.",
+      bankVerificationFailed: "Bank Statement verification could not be completed.",
+      bankApplicationScore: "Application score",
+      bankOverallVerification: "Overall verification",
+      bankMissingRequiredDocuments: "Missing required documents",
+      bankComponentEndingBalance: "Ending Balance",
+      bankComponentStartingBalance: "Starting Balance",
+      bankComponentTransactionHistory: "Transaction History",
+      bankComponentTransactionPeriod: "Transaction Period",
+      bankCalculatedFinancialScore: "Bank Financial Score (calculated)",
+      bankUnavailableScore: "Unavailable / {{maximum}}",
+      reqDeactivate: "Deactivate",
+      reqWorking: "Working…",
+      reqRequirementCount: "{{count}} requirements",
+      reqRefreshing: "Refreshing…",
+      reqDocumentSection: "Document section",
+      reqEmploymentSubcategory: "Employment subcategory",
+      reqDocumentCategoryType: "Document category / type",
+      reqIso2Example: "ISO-2 (JP)",
+      reqConditional: "Conditional",
+      reqApplicable: "Applicable",
+      reqSource: "Source",
+      reqNotProvided: "Not provided",
+      reqNotSpecified: "Not specified",
+      reqFormat: "Format",
+      reqDisabled: "Disabled",
+      reqHistory: "History",
+      reqAdministrator: "Administrator",
     },
   },
   kh: {
@@ -718,20 +1489,37 @@ const resources = {
       password: "ពាក្យសម្ងាត់",
       login: "ចូលប្រើ",
       register: "ចុះឈ្មោះ",
+      registrationPendingApproval:
+        "បានផ្ញើសំណើចុះឈ្មោះ។ អ្នកគ្រប់គ្រងត្រូវបើកដំណើរការគណនីបុគ្គលិករបស់អ្នក មុនពេលចូលប្រើ។",
+      selectRole: "ជ្រើសរើសតួនាទី",
+      unassignedRole: "មិនទាន់កំណត់",
       welcomeBack: "សូមស្វាគមន៍",
       signInToContinue: "ចូលប្រើដើម្បីបន្តទៅកាន់ផ្ទាំងការងាររបស់ភ្នាក់ងារអ្នក",
+      loginVisualEyebrow: "ផ្ទាំងការងារភ្នាក់ងារ",
+      loginVisualTitle: "ដំណើរការVISAកាន់តែច្បាស់ និងងាយស្រួល។",
+      loginVisualCopy:
+        "គ្រប់គ្រងពាក្យស្នើសុំ ឯកសារ និងការផ្ទៀងផ្ទាត់នៅកន្លែងតែមួយប្រកបដោយទំនុកចិត្ត។",
+      loginVisualFootnote: "កន្លែងមានសុវត្ថិភាពសម្រាប់រាល់ពាក្យស្នើសុំVISA។",
+      loginSecurityNote: "ការចូលប្រើមានសុវត្ថិភាព និងគ្រប់គ្រងដោយអ្នកគ្រប់គ្រង។",
+      loginFooter: "ផ្ទាំងការងារភ្នាក់ងារ Global Eagle",
+      loginPreferences: "ការកំណត់ចំណូលចិត្តពេលចូល",
+      requestAccess: "ស្នើសុំចូលប្រើ",
+      requestAccessDescription:
+        "ផ្ញើព័ត៌មានរបស់អ្នកដើម្បីឱ្យអ្នកគ្រប់គ្រងអនុម័តការចូលប្រើផ្ទាំងការងារ។",
+      signingIn: "កំពុងចូលប្រើ...",
+      submittingRequest: "កំពុងផ្ញើសំណើ...",
       overview: "ទិដ្ឋភាពទូទៅ",
       dashboard: "ផ្ទាំងគ្រប់គ្រង",
-      visaApplicationsTitle: "ពាក្យសុំទិដ្ឋាការ",
-      visaDashboard: "ផ្ទាំងគ្រប់គ្រងទិដ្ឋាការ",
+      visaApplicationsTitle: "ពាក្យសុំVISA",
+      visaDashboard: "ផ្ទាំងគ្រប់គ្រងVISA",
       applicationsAndVerification: "ពាក្យសុំ និងការផ្ទៀងផ្ទាត់ឯកសារ",
       dashboardDescription:
-        "តាមដានភាពរួចរាល់ ពិនិត្យឯកសារដែលបានផ្ទុកឡើង និងគ្រប់គ្រងពាក្យសុំទិដ្ឋាការទាំងអស់នៅកន្លែងតែមួយ។",
+        "តាមដានភាពរួចរាល់ ពិនិត្យឯកសារដែលបានផ្ទុកឡើង និងគ្រប់គ្រងពាក្យសុំVISAទាំងអស់នៅកន្លែងតែមួយ។",
       newApplication: "ពាក្យសុំថ្មី",
       loading: "កំពុងផ្ទុក...",
       applicationPipeline: "ដំណើរការពាក្យសុំ · ស្ថានភាពពាក្យសុំនីមួយៗ",
       personalInfo: "ព័ត៌មានផ្ទាល់ខ្លួន",
-      visaAndTravel: "ទិដ្ឋាការ និងការធ្វើដំណើរ",
+      visaAndTravel: "VISA និងការធ្វើដំណើរ",
       reviewAndSubmit: "ពិនិត្យ និងដាក់ស្នើ",
       applicantsCount: "អ្នកដាក់ពាក្យ {{count}} នាក់",
       configuredApplications: "ពាក្យសុំ {{count}}",
@@ -740,8 +1528,8 @@ const resources = {
       documentReadinessByApplication: "ភាពរួចរាល់ឯកសារតាមពាក្យសុំ",
       searchApplications: "ស្វែងរកអ្នកដាក់ពាក្យ ឬលេខពាក្យសុំ",
       filterByStatus: "តម្រងតាមស្ថានភាព",
-      filterByVisaType: "តម្រងតាមប្រភេទទិដ្ឋាការ",
-      allVisaTypes: "គ្រប់ប្រភេទទិដ្ឋាការ",
+      filterByVisaType: "តម្រងតាមប្រភេទVISA",
+      allVisaTypes: "គ្រប់ប្រភេទVISA",
       applicationsShown: "ពាក្យសុំ",
       latestApplicationsNote: "ពាក្យសុំថ្មីៗ",
       needsAttention: "ត្រូវយកចិត្តទុកដាក់",
@@ -754,9 +1542,9 @@ const resources = {
       lowReadiness: "ភាពរួចរាល់ទាប",
       applicationsBelowReadiness: "ពាក្យសុំ {{count}} មានឯកសារបំពេញតិចជាង ៥០%",
       readinessDisclaimer:
-        "ភាពរួចរាល់វាស់តែភាពពេញលេញនៃឯកសារប៉ុណ្ណោះ។ វាមិនមែនជាការព្យាករណ៍ការអនុម័តទិដ្ឋាការទេ។",
+        "ភាពរួចរាល់វាស់តែភាពពេញលេញនៃឯកសារប៉ុណ្ណោះ។ វាមិនមែនជាការព្យាករណ៍ការអនុម័តVISAទេ។",
       customers: "អតិថិជន",
-      applications: "ពាក្យសុំ Visa",
+      applications: "ពាក្យសុំ VISA",
       documents: "ឯកសារ",
       verification: "ការពិនិត្យ AI",
       requirements: "ការគ្រប់គ្រងតម្រូវការ",
@@ -785,9 +1573,9 @@ const resources = {
       reportNoData: "គ្មានទិន្នន័យផ្ទៀងផ្ទាត់ឯកសារក្នុងរយៈពេលនេះទេ",
       reportDocumentTypes: "ប្រភេទឯកសារ",
       reportDocumentTypesDescription: "ឯកសារដែលបានផ្ទុកក្នុងរយៈពេលនេះ",
-      reportDecisionNoteTitle: "ការផ្ទៀងផ្ទាត់មិនមែនជាការសម្រេចទិដ្ឋាការទេ",
+      reportDecisionNoteTitle: "ការផ្ទៀងផ្ទាត់មិនមែនជាការសម្រេចVISAទេ",
       reportDecisionNote:
-        "ការត្រួតពិនិត្យឯកសារជួយដល់បុគ្គលិកពិនិត្យប៉ុណ្ណោះ។ វាមិនបញ្ជាក់អត្តសញ្ញាណ ឬភាពពិតប្រាកដ និងមិនកំណត់ការអនុម័តទិដ្ឋាការទេ។",
+        "ការត្រួតពិនិត្យឯកសារជួយដល់បុគ្គលិកពិនិត្យប៉ុណ្ណោះ។ វាមិនបញ្ជាក់អត្តសញ្ញាណ ឬភាពពិតប្រាកដ និងមិនកំណត់ការអនុម័តVISAទេ។",
       reportViewApplications: "មើលពាក្យសុំ",
       reportRecentTitle: "របាយការណ៍ពាក្យសុំថ្មីៗ",
       reportRecentDescription:
@@ -800,6 +1588,14 @@ const resources = {
       reportUpdated: "សកម្មភាពចុងក្រោយ",
       reportNoMatchingRows: "គ្មានរបាយការណ៍ពាក្យសុំដែលត្រូវនឹងតម្រងទេ។",
       reportShowingRows: "បង្ហាញរបាយការណ៍ {{count}}",
+      reportApplicationId: "Application ID",
+      reportDeleteAction: "លុបរបាយការណ៍",
+      reportDeleteConfirmTitle: "លុបរបាយការណ៍ពាក្យសុំនេះមែនទេ?",
+      reportDeleteError: "មិនអាចលុបរបាយការណ៍ពាក្យសុំបានទេ។",
+      reportDeleteSuccess: "បានលុបរបាយការណ៍ពាក្យសុំ {{application}}។",
+      reportDeleteWarning:
+        "សកម្មភាពនេះនឹងសម្គាល់ពាក្យសុំថាបានលុបចោល និងដកវាចេញពីរបាយការណ៍។ ឯកសារដែលភ្ជាប់នៅតែរក្សាទុក។",
+      reportLoading: "កំពុងផ្ទុករបាយការណ៍ផ្ទៀងផ្ទាត់…",
       users: "អ្នកប្រើ",
       userManagementDescription: "មើលគណនីដែលបានចុះឈ្មោះទាំងអស់ និងកែប្រែតួនាទី ឬស្ថានភាព។",
       allUsers: "អ្នកប្រើទាំងអស់",
@@ -820,9 +1616,12 @@ const resources = {
       search: "ស្វែងរក",
       notifications: "ការជូនដំណឹង",
       language: "ភាសា",
+      languageEnglish: "English",
+      languageKhmer: "ខ្មែរ",
+      chooseLanguage: "ជ្រើសរើសភាសា",
       logout: "ចាកចេញ",
       totalCustomers: "អតិថិជនសរុប",
-      totalVisaApplications: "ពាក្យសុំ Visa សរុប",
+      totalVisaApplications: "ពាក្យសុំ VISA សរុប",
       totalDocuments: "ឯកសារ Total",
       verifiedDocuments: "ឯកសារដែលបានផ្ទៀងផ្ទាត់",
       pendingDocuments: "ឯកសារដែលកំពុងរង់ចាំ",
@@ -830,11 +1629,11 @@ const resources = {
       failedDocuments: "ឯកសារដែលបរាជ័យ",
       avgCompleteness: "មធ្យមភាគដែលបំពេញ",
       recentActivities: "សកម្មភាពថ្មីៗ",
-      applicationStatus: "ការបែងចែកស្ថានភាពទិដ្ឋាការ",
+      applicationStatus: "ការបែងចែកស្ថានភាពVISA",
       verificationStatistics: "ស្ថិតិការពិនិត្យឯកសារ",
       destinationStatistics: "ស្ថិតិប្រទេសគោលដៅ",
       completenessTrend: "លំនាំភាពបំពេញ",
-      monthlyApplications: "ពាក្យសុំ Visa តាមខែ",
+      monthlyApplications: "ពាក្យសុំ VISA តាមខែ",
       status: "ស្ថានភាព",
       recordFound: "កំណត់ត្រា",
       addCustomer: "បន្ថែមអតិថិជន",
@@ -858,13 +1657,14 @@ const resources = {
       averageReadiness: "ពិន្ទុត្រៀមខ្លួនជាមធ្យម",
       recentApplications: "ពាក្យសុំថ្មីៗ",
       applicant: "អ្នកដាក់ពាក្យ",
-      visaType: "ប្រភេទទិដ្ឋាការ",
+      visaType: "ប្រភេទVISA",
       readiness: "ភាពត្រៀមខ្លួន",
       created: "បានបង្កើត",
       applicationDate: "កាលបរិច្ឆេទពាក្យសុំ",
+      destination: "គោលដៅ",
       viewReport: "មើលរបាយការណ៍",
       noApplications: "មិនទាន់មានពាក្យសុំទេ",
-      visaTypeDistribution: "ការបែងចែកតាមប្រភេទទិដ្ឋាការ",
+      visaTypeDistribution: "ការបែងចែកតាមប្រភេទVISA",
       readinessTrend: "និន្នាការពិន្ទុត្រៀមខ្លួន",
       applicationTrend: "និន្នាការពាក្យសុំ",
       applicationReadinessSummary: "សង្ខេបភាពត្រៀមខ្លួននៃពាក្យសុំ",
@@ -881,35 +1681,64 @@ const resources = {
       enabled: "បានបើក",
       adminRole: "អ្នកគ្រប់គ្រង",
       staffRole: "បុគ្គលិក",
-      customerRole: "អតិថិជន",
       authorizedProfile: "កម្រងសិទ្ធិចូលប្រើ",
-      aiPoweredVisa: "ប្រព័ន្ធឆ្លាតវៃឯកសារទិដ្ឋាការដោយ AI",
+      aiPoweredVisa: "ប្រព័ន្ធឆ្លាតវៃឯកសារVISAដោយ AI",
       visaHeroLead: "ប្រព័ន្ធ AI",
-      visaHeroFocus: "ទិដ្ឋាការ",
+      visaHeroFocus: "VISA",
       visaHeroSecondLine: "ឆ្លាតវៃឯកសារ",
       account: "គណនី",
       switchToLight: "ប្ដូរទៅរបៀបភ្លឺ",
       switchToDark: "ប្ដូរទៅរបៀបងងឹត",
+      light: "ភ្លឺ",
+      dark: "ងងឹត",
+      openNavigation: "បើកម៉ឺនុយ",
+      agencyWorkspace: "កន្លែងធ្វើការភ្នាក់ងារ",
+      preferenceCouldNotBeSaved: "មិនអាចរក្សាទុកចំណូលចិត្តបានទេ។",
       secureWorkflow: "ដំណើរការប្រកបដោយសុវត្ថិភាព",
       workflowDescription:
         "OCR ឯកសារ ការផ្ទៀងផ្ទាត់ ការដាក់ពិន្ទុ និងរបាយការណ៍តាមស្តង់ដារ។",
       alreadyHaveAccount: "មានគណនីរួចហើយឬ?",
-      needAccount: "ត្រូវការបង្កើតគណនីឬ?",
+      needAccount: "ត្រូវការចូលប្រើផ្ទាំងការងារឬ?",
       loginFailed: "ការចូលប្រើបានបរាជ័យ",
       rememberMe: "ចងចាំខ្ញុំ",
       forgotPassword: "ភ្លេចពាក្យសម្ងាត់?",
       passwordResetUnavailable:
         "មិនទាន់មានការកំណត់ស្តារពាក្យសម្ងាត់ទេ។ សូមទាក់ទងអ្នកគ្រប់គ្រង។",
+      forgotPasswordHeading: "ភ្លេចពាក្យសម្ងាត់មែនទេ?",
+      forgotPasswordDescription:
+        "បញ្ចូលអាសយដ្ឋានអ៊ីមែលដែលបានចុះឈ្មោះ ដើម្បីទទួលបានតំណកំណត់ពាក្យសម្ងាត់ឡើងវិញ។",
+      sendResetLink: "ផ្ញើតំណកំណត់ឡើងវិញ",
+      sendingResetLink: "កំពុងផ្ញើតំណ...",
+      backToLogin: "ត្រឡប់ទៅទំព័រចូល",
+      passwordResetInstructionsSent:
+        "ប្រសិនបើអ៊ីមែលនេះភ្ជាប់នឹងគណនីមួយ អ្នកអាចទទួលបានការណែនាំក្នុងពេលឆាប់ៗនេះ។ ប្រសិនបើមិនទទួលបាន សូមទាក់ទងអ្នកគ្រប់គ្រង។",
+      resetPasswordHeading: "កំណត់ពាក្យសម្ងាត់ឡើងវិញ",
+      resetPasswordDescription: "ជ្រើសរើសពាក្យសម្ងាត់ថ្មីសម្រាប់គណនីរបស់អ្នក។",
+      newPassword: "ពាក្យសម្ងាត់ថ្មី",
+      confirmNewPassword: "បញ្ជាក់ពាក្យសម្ងាត់ថ្មី",
+      passwordResetPasswordRules:
+        "ប្រើយ៉ាងតិច ៨ តួអក្សរ។ ពាក្យសម្ងាត់វែង និងមិនធ្លាប់ប្រើមានសុវត្ថិភាពជាង។",
+      passwordMismatch: "ពាក្យសម្ងាត់ទាំងពីរមិនដូចគ្នាទេ។",
+      passwordResetSuccess:
+        "ពាក្យសម្ងាត់ត្រូវបានកំណត់ឡើងវិញ។ ឥឡូវនេះអ្នកអាចចូលបាន។",
+      passwordResetInvalid:
+        "តំណនេះមិនត្រឹមត្រូវ ផុតកំណត់ ឬត្រូវបានប្រើរួចហើយ។ សូមស្នើសុំតំណថ្មី។",
+      passwordResetRequestFailed:
+        "មិនអាចដំណើរការសំណើបានទេ។ សូមព្យាយាមម្ដងទៀតនៅពេលក្រោយ។",
+      passwordResetRateLimited:
+        "មានការព្យាយាមច្រើនពេក។ សូមរង់ចាំបន្តិចហើយព្យាយាមម្ដងទៀត។",
+      resetPasswordButton: "កំណត់ពាក្យសម្ងាត់ឡើងវិញ",
+      resettingPassword: "កំពុងកំណត់ពាក្យសម្ងាត់...",
       socialSignInUnavailable: "ឬបន្តជាមួយ",
       socialProviderSetupRequired:
         "ការចូលតាមគណនីសង្គមត្រូវការកំណត់ OAuth provider ជាមុន។",
       showPassword: "បង្ហាញពាក្យសម្ងាត់",
       hidePassword: "លាក់ពាក្យសម្ងាត់",
-      newVisaApplication: "ពាក្យសុំទិដ្ឋាការថ្មី",
+      newVisaApplication: "ពាក្យសុំVISAថ្មី",
       applicantDetailsChecklist: "ព័ត៌មានអ្នកដាក់ពាក្យ និងបញ្ជីឯកសារ",
       requirementsFromAdmin:
-        "តម្រូវការត្រូវបានកំណត់ដោយអ្នកគ្រប់គ្រងសម្រាប់ប្រភេទទិដ្ឋាការដែលបានជ្រើសរើស។",
-      selectVisaCode: "ជ្រើសរើសកូដប្រភេទទិដ្ឋាការ",
+        "តម្រូវការត្រូវបានកំណត់ដោយអ្នកគ្រប់គ្រងសម្រាប់ប្រភេទVISAដែលបានជ្រើសរើស។",
+      selectVisaCode: "ជ្រើសរើសកូដប្រភេទVISA",
       applicantInformation: "ព័ត៌មានអ្នកដាក់ពាក្យ",
       useExistingCustomer: "ប្រើអតិថិជនដែលមានស្រាប់ (មិនចាំបាច់)",
       enterNewApplicant: "បញ្ចូលអ្នកដាក់ពាក្យថ្មី",
@@ -920,7 +1749,7 @@ const resources = {
       passportNumberTitle: "លេខលិខិតឆ្លងដែន",
       dateOfBirthTitle: "ថ្ងៃខែឆ្នាំកំណើត",
       addressTitle: "អាសយដ្ឋាន",
-      visaDocumentChecklist: "បញ្ជីឯកសារទិដ្ឋាការ",
+      visaDocumentChecklist: "បញ្ជីឯកសារVISA",
       documentReview: "ពិនិត្យឯកសារ",
       previewDocument: "មើលឯកសារជាមុន",
       fileNameLabel: "ឈ្មោះឯកសារ",
@@ -940,7 +1769,7 @@ const resources = {
       requiredDocumentCompletion: "ការបំពេញឯកសារចាំបាច់",
       loadingRequirements: "កំពុងផ្ទុកតម្រូវការដែលបានកំណត់…",
       noVisaRequirements:
-        "មិនទាន់មានតម្រូវការឯកសារសម្រាប់ប្រភេទទិដ្ឋាការនេះទេ។ អ្នកគ្រប់គ្រងត្រូវកំណត់តម្រូវការមុននឹងបង្កើតពាក្យសុំ។",
+        "មិនទាន់មានតម្រូវការឯកសារសម្រាប់ប្រភេទVISAនេះទេ។ អ្នកគ្រប់គ្រងត្រូវកំណត់តម្រូវការមុននឹងបង្កើតពាក្យសុំ។",
       required: "ចាំបាច់",
       optional: "ស្រេចចិត្ត",
       maximum: "អតិបរមា",
@@ -982,7 +1811,7 @@ const resources = {
       pointsToPercentage: "{{earned}} / {{total}} ពិន្ទុ → {{percentage}}%",
       startAnotherApplication: "ចាប់ផ្តើមពាក្យសុំថ្មី",
       creatingApplication: "កំពុងបង្កើតពាក្យសុំ…",
-      createVisaApplication: "បង្កើតពាក្យសុំទិដ្ឋាការ",
+      createVisaApplication: "បង្កើតពាក្យសុំVISA",
       createAndVerifyApplication: "បង្កើតពាក្យសុំ និងផ្ទៀងផ្ទាត់",
       continueToReviewAndVerify: "បន្ត",
       retryFailedUploads: "ព្យាយាមផ្ទុកឯកសារដែលបរាជ័យម្តងទៀត",
@@ -1054,7 +1883,7 @@ const resources = {
       verificationOutcome: "លទ្ធផលវាយតម្លៃតម្រូវការ",
       readinessScore: "ពិន្ទុភាពពេញលេញឯកសារ",
       noApprovalPrediction:
-        "ពិនិត្យឯកសារប៉ុណ្ណោះ · មិនមែនការបញ្ជាក់ភាពពិត ឬសម្រេចទិដ្ឋាការទេ។",
+        "ពិនិត្យឯកសារប៉ុណ្ណោះ · មិនមែនការបញ្ជាក់ភាពពិត ឬសម្រេចVISAទេ។",
       uploadStatusExplanation:
         "ឯកសារធម្មតាទទួលពិន្ទុតាមការកំណត់នៅពេលបានផ្ទុកឡើង។ របាយការណ៍ធនាគារប្រើ OCR ការត្រួតពិនិត្យប្រភព និងការគណនាពិន្ទុដាច់ដោយឡែក។",
       automatedDocumentCheckExplanation:
@@ -1103,21 +1932,21 @@ const resources = {
       mb: "មេកាបៃ",
       reasonForRejection: "មូលហេតុនៃការបដិសេធ/ស្នើសុំផ្ទុកឡើងវិញ៖",
       configurationWorkspace: "កន្លែងកំណត់រចនាសម្ព័ន្ធ",
-      visaRequirementsTitle: "តម្រូវការទិដ្ឋាការ",
+      visaRequirementsTitle: "តម្រូវការVISA",
       manageVisaPrograms:
-        "គ្រប់គ្រងកម្មវិធីទិដ្ឋាការ និងតម្រូវការឯកសារនៅកន្លែងតែមួយ។",
-      createVisaCode: "បង្កើតកូដទិដ្ឋាការ",
-      visaRequirementSummary: "សង្ខេបតម្រូវការទិដ្ឋាការ",
-      totalVisaCodes: "កូដទិដ្ឋាការសរុប",
+        "គ្រប់គ្រងកម្មវិធីVISA និងតម្រូវការឯកសារនៅកន្លែងតែមួយ។",
+      createVisaCode: "បង្កើតកូដVISA",
+      visaRequirementSummary: "សង្ខេបតម្រូវការVISA",
+      totalVisaCodes: "កូដVISAសរុប",
       activePrograms: "កម្មវិធីកំពុងដំណើរការ",
       countries: "ប្រទេស",
       configuredDestinations: "គោលដៅដែលបានកំណត់",
       requirementsCountLabel: "តម្រូវការ",
       acrossActivePrograms: "ក្នុងកម្មវិធីសកម្ម",
-      editVisaRequirements: "កែសម្រួលតម្រូវការទិដ្ឋាការ",
-      createVisaRequirements: "បង្កើតតម្រូវការទិដ្ឋាការ",
+      editVisaRequirements: "កែសម្រួលតម្រូវការVISA",
+      createVisaRequirements: "បង្កើតតម្រូវការVISA",
       configureTravelDetails:
-        "កំណត់ព័ត៌មានការធ្វើដំណើរ និងតម្រូវការសម្រាប់កម្មវិធីទិដ្ឋាការ។",
+        "កំណត់ព័ត៌មានការធ្វើដំណើរ និងតម្រូវការសម្រាប់កម្មវិធីVISA។",
       cancelEdit: "បោះបង់ការកែសម្រួល",
       country: "ប្រទេស",
       selectCountry: "ជ្រើសរើសប្រទេស",
@@ -1128,14 +1957,14 @@ const resources = {
       countryNationalityCode: "កូដសញ្ជាតិប្រទេស",
       reusedCountry: "ប្រើកូដ ISO នេះរួចហើយ ហើយនឹងត្រូវបានប្រើឡើងវិញ។",
       newCountryVisaChecklistSave:
-        "ប្រទេសថ្មី កូដទិដ្ឋាការ និងបញ្ជីឯកសារ នឹងរក្សាទុករួមគ្នា។",
+        "ប្រទេសថ្មី កូដVISA និងបញ្ជីឯកសារ នឹងរក្សាទុករួមគ្នា។",
       travelPurpose: "គោលបំណងធ្វើដំណើរ",
-      visaDuration: "រយៈពេលទិដ្ឋាការ",
+      visaDuration: "រយៈពេលVISA",
       allowedStay: "រយៈពេលអនុញ្ញាតស្នាក់នៅ",
       days: "ថ្ងៃ",
       entryType: "ប្រភេទចូល",
       nationalityCode: "កូដសញ្ជាតិ",
-      generatedVisaCode: "កូដទិដ្ឋាការដែលបានបង្កើត",
+      generatedVisaCode: "កូដVISAដែលបានបង្កើត",
       documentRequirements: "តម្រូវការឯកសារ",
       verifiedPolicyOnly:
         "សូមបន្ថែមតែតម្រូវការដែលបានផ្ទៀងផ្ទាត់តាមគោលការណ៍របស់ភ្នាក់ងារអ្នកប៉ុណ្ណោះ។",
@@ -1149,29 +1978,29 @@ const resources = {
       addRequirement: "បន្ថែមតម្រូវការ",
       additionalNotes: "កំណត់ចំណាំបន្ថែម",
       optionalInternalGuidance:
-        "ការណែនាំផ្ទៃក្នុងស្រេចចិត្តសម្រាប់កម្មវិធីទិដ្ឋាការនេះ",
+        "ការណែនាំផ្ទៃក្នុងស្រេចចិត្តសម្រាប់កម្មវិធីVISAនេះ",
       reset: "សម្អាត",
       saving: "កំពុងរក្សាទុក…",
       saveChanges: "រក្សាទុកការផ្លាស់ប្តូរ",
-      createVisaRequirementsButton: "បង្កើតតម្រូវការទិដ្ឋាការ",
-      visaCodeDirectory: "បញ្ជីកូដទិដ្ឋាការ",
+      createVisaRequirementsButton: "បង្កើតតម្រូវការVISA",
+      visaCodeDirectory: "បញ្ជីកូដVISA",
       browseManagePrograms:
-        "ស្វែងរក ត្រង និងគ្រប់គ្រងកម្មវិធីទិដ្ឋាការដែលបានកំណត់។",
+        "ស្វែងរក ត្រង និងគ្រប់គ្រងកម្មវិធីVISAដែលបានកំណត់។",
       records: "កំណត់ត្រា",
-      searchVisaCountry: "ស្វែងរកកូដទិដ្ឋាការ ឬប្រទេស",
+      searchVisaCountry: "ស្វែងរកកូដVISA ឬប្រទេស",
       clearSearch: "សម្អាតការស្វែងរក",
       filterCountry: "ត្រងតាមប្រទេស",
       allCountries: "ប្រទេសទាំងអស់",
-      filterVisaType: "ត្រងតាមប្រភេទទិដ្ឋាការ",
+      filterVisaType: "ត្រងតាមប្រភេទVISA",
       allPurposes: "គោលបំណងទាំងអស់",
-      filterVisaStatus: "ត្រងតាមស្ថានភាពទិដ្ឋាការ",
+      filterVisaStatus: "ត្រងតាមស្ថានភាពVISA",
       activeOnly: "សកម្មប៉ុណ្ណោះ",
       allStatuses: "ស្ថានភាពទាំងអស់",
       archivedOnly: "បានទុកក្នុងប័ណ្ណសារប៉ុណ្ណោះ",
       sortByUpdated: "តម្រៀបតាមថ្ងៃកែប្រែ",
       latestUpdated: "កែប្រែថ្មីៗ",
-      loadingVisaCodes: "កំពុងផ្ទុកកូដទិដ្ឋាការ",
-      visaCode: "កូដទិដ្ឋាការ",
+      loadingVisaCodes: "កំពុងផ្ទុកកូដVISA",
+      visaCode: "កូដVISA",
       countryColumn: "ប្រទេស",
       travelPurposeColumn: "គោលបំណងធ្វើដំណើរ",
       requirementsColumn: "តម្រូវការ",
@@ -1190,16 +2019,16 @@ const resources = {
       page: "ទំព័រ",
       previousPage: "ទំព័រមុន",
       nextPage: "ទំព័របន្ទាប់",
-      noMatchingVisaCodes: "រកមិនឃើញកូដទិដ្ឋាការដែលត្រូវគ្នា",
-      noVisaCodesConfigured: "មិនទាន់មានកូដទិដ្ឋាការទេ",
+      noMatchingVisaCodes: "រកមិនឃើញកូដVISAដែលត្រូវគ្នា",
+      noVisaCodesConfigured: "មិនទាន់មានកូដVISAទេ",
       tryDifferentSearch: "សាកល្បងស្វែងរកផ្សេង ឬសម្អាតតម្រងដែលបានជ្រើសរើស។",
       createProfileDirectory:
-        "បង្កើតទម្រង់តម្រូវការទិដ្ឋាការ ដើម្បីបង្ហាញក្នុងបញ្ជីនេះ។",
+        "បង្កើតទម្រង់តម្រូវការVISA ដើម្បីបង្ហាញក្នុងបញ្ជីនេះ។",
       clearFilters: "សម្អាតតម្រង",
       requirementChangeHistory: "ប្រវត្តិការផ្លាស់ប្តូរតម្រូវការ",
-      visaProgramDetails: "ព័ត៌មានលម្អិតកម្មវិធីទិដ្ឋាការ",
+      visaProgramDetails: "ព័ត៌មានលម្អិតកម្មវិធីVISA",
       closeDetails: "បិទព័ត៌មានលម្អិត",
-      visaLabel: "ទិដ្ឋាការ",
+      visaLabel: "VISA",
       configuredRequirements: "តម្រូវការដែលបានកំណត់",
       items: "ធាតុ",
       noActiveRequirements: "មិនទាន់មានតម្រូវការឯកសារសកម្មទេ។",
@@ -1207,17 +2036,17 @@ const resources = {
       createdDate: "បានបង្កើត",
       updatedDate: "បានកែប្រែ",
       effective: "មានប្រសិទ្ធភាព",
-      deleteVisaConfirm: "លុបកូដទិដ្ឋាការនេះ?",
+      deleteVisaConfirm: "លុបកូដVISAនេះ?",
       deleteVisaExplanation:
         "និងតម្រូវការដែលបានកំណត់នឹងត្រូវលុប ប្រសិនបើមានសុវត្ថិភាព។ កំណត់ត្រាដែលប្រវត្តិពាក្យសុំយោងនឹងត្រូវទុកក្នុងប័ណ្ណសារជំនួសវិញ។",
       cancel: "បោះបង់",
       deleting: "កំពុងលុប…",
       confirmDelete: "បញ្ជាក់ការលុប",
-      visaRequirementsUpdated: "បានកែប្រែតម្រូវការទិដ្ឋាការ។",
+      visaRequirementsUpdated: "បានកែប្រែតម្រូវការVISA។",
       archivedVisaRestored:
-        "បានស្ដារកូដទិដ្ឋាការពីប័ណ្ណសារ និងកែប្រែតម្រូវការ។",
+        "បានស្ដារកូដVISAពីប័ណ្ណសារ និងកែប្រែតម្រូវការ។",
       existingVisaRequirementsUpdated:
-        "បានកែប្រែតម្រូវការទិដ្ឋាការដែលមានស្រាប់។",
+        "បានកែប្រែតម្រូវការVISAដែលមានស្រាប់។",
       dismissNotification: "បិទការជូនដំណឹង",
       removeRequirement: "លុបតម្រូវការ",
       recordsShown: "កំពុងបង្ហាញ",
@@ -1242,13 +2071,13 @@ const resources = {
       someUploadsFailed:
         "ឯកសារមួយចំនួនមិនអាចផ្ទុកឡើងបានទេ។ សូមកែបញ្ហា ហើយព្យាយាមម្តងទៀត។",
       applicationCreatedFilesUploaded:
-        "បានបង្កើតពាក្យសុំទិដ្ឋាការ និងផ្ទុកឯកសារឡើងរួចរាល់។",
+        "បានបង្កើតពាក្យសុំVISA និងផ្ទុកឯកសារឡើងរួចរាល់។",
       documentsUploaded: "បានផ្ទុកឯកសារឡើងរួចរាល់។",
       adminMustConfigure:
-        "អ្នកគ្រប់គ្រងត្រូវកំណត់តម្រូវការឯកសារសម្រាប់ប្រភេទទិដ្ឋាការនេះជាមុន។",
+        "អ្នកគ្រប់គ្រងត្រូវកំណត់តម្រូវការឯកសារសម្រាប់ប្រភេទVISAនេះជាមុន។",
       attachAllCheckedDocuments:
         "សូមជ្រើសរើស និងភ្ជាប់ឯកសារចាំបាច់ទាំងអស់ និងឯកសារស្រេចចិត្តដែលបានធីក។",
-      unableCreateVisaApplication: "មិនអាចបង្កើតពាក្យសុំទិដ្ឋាការបានទេ",
+      unableCreateVisaApplication: "មិនអាចបង្កើតពាក្យសុំVISAបានទេ",
       unableCreateCustomer: "មិនអាចបង្កើតអតិថិជនបានទេ",
       unableReplaceDocument: "មិនអាចជំនួសឯកសារបានទេ",
       unableRemoveDocument: "មិនអាចលុបឯកសារបានទេ",
@@ -1256,7 +2085,7 @@ const resources = {
       oneFile: "ឯកសារមួយ",
       validPassportPlaceholder: "ឧ. លិខិតឆ្លងដែនមានសុពលភាព",
       exampleKhm: "ឧ. KHM",
-      visaClass: "ថ្នាក់ទិដ្ឋាការ",
+      visaClass: "ថ្នាក់VISA",
       effectiveDate: "ថ្ងៃចាប់ផ្តើមមានប្រសិទ្ធភាព",
       officialSourceUrl: "តំណប្រភពផ្លូវការ",
       selectValidDetails: "ជ្រើសរើសព័ត៌មានត្រឹមត្រូវដើម្បីបង្កើតកូដ",
@@ -1264,13 +2093,13 @@ const resources = {
       entryLabel: "ចូល",
       actionsFor: "សកម្មភាពសម្រាប់",
       viewRequirementHistory: "មើលប្រវត្តិរបស់",
-      visaRequirementsCreated: "បានបង្កើតតម្រូវការទិដ្ឋាការ។",
-      unableLoadVisaRequirements: "មិនអាចផ្ទុកតម្រូវការទិដ្ឋាការបានទេ។",
-      unableDuplicateVisa: "មិនអាចចម្លងកូដទិដ្ឋាការបានទេ។",
-      visaStatusUpdated: "បានកែប្រែស្ថានភាពទិដ្ឋាការ។",
-      unableUpdateVisaStatus: "មិនអាចកែប្រែស្ថានភាពទិដ្ឋាការបានទេ។",
-      visaCodeDeleted: "បានលុបកូដទិដ្ឋាការ។",
-      unableDeleteVisa: "មិនអាចលុបកូដទិដ្ឋាការបានទេ។",
+      visaRequirementsCreated: "បានបង្កើតតម្រូវការVISA។",
+      unableLoadVisaRequirements: "មិនអាចផ្ទុកតម្រូវការVISAបានទេ។",
+      unableDuplicateVisa: "មិនអាចចម្លងកូដVISAបានទេ។",
+      visaStatusUpdated: "បានកែប្រែស្ថានភាពVISA។",
+      unableUpdateVisaStatus: "មិនអាចកែប្រែស្ថានភាពVISAបានទេ។",
+      visaCodeDeleted: "បានលុបកូដVISA។",
+      unableDeleteVisa: "មិនអាចលុបកូដVISAបានទេ។",
       unableLoadHistory: "មិនអាចផ្ទុកប្រវត្តិតម្រូវការបានទេ។",
       unableRetry: "សូមព្យាយាមម្តងទៀត។",
       tourist: "ទេសចរណ៍",
@@ -1309,7 +2138,7 @@ const resources = {
       invalidAcceptedFormats:
         "“{{name}}” ត្រូវប្រើទម្រង់ PDF, JPG, JPEG ឬ PNG។",
       activateVisaBeforeEdit:
-        "សូមធ្វើឲ្យកូដទិដ្ឋាការនេះសកម្ម មុនពេលកែសម្រួលតម្រូវការ។",
+        "សូមធ្វើឲ្យកូដVISAនេះសកម្ម មុនពេលកែសម្រួលតម្រូវការ។",
       validCountryAndIso:
         "សូមបញ្ចូលឈ្មោះប្រទេស និងកូដ ISO ពីរតួអក្សរដែលត្រឹមត្រូវ។",
       chooseCountryBeforeSave: "សូមជ្រើសរើសប្រទេសមុនពេលរក្សាទុក។",
@@ -1321,19 +2150,19 @@ const resources = {
       chooseActiveCountry:
         "សូមជ្រើសរើសប្រទេសសកម្មដែលត្រឹមត្រូវ មុនពេលរក្សាទុក។",
       partialRequirementsUpdate:
-        "បានរក្សាទុកកូដទិដ្ឋាការ {{code}} ប៉ុន្តែបានកែប្រែតម្រូវការមិនទាន់ពេញលេញ។ {{error}}",
+        "បានរក្សាទុកកូដVISA {{code}} ប៉ុន្តែបានកែប្រែតម្រូវការមិនទាន់ពេញលេញ។ {{error}}",
       reviewRequirementsRetry: "សូមពិនិត្យតម្រូវការ ហើយព្យាយាមម្តងទៀត។",
       countrySavedVisaFailed:
-        "បានរក្សាទុកប្រទេស {{country}} ប៉ុន្តែមិនអាចបញ្ចប់កូដទិដ្ឋាការ {{code}} បានទេ។ សូមផ្ទុកទំព័រឡើងវិញដើម្បីព្យាយាមម្តងទៀត។ {{error}}",
+        "បានរក្សាទុកប្រទេស {{country}} ប៉ុន្តែមិនអាចបញ្ចប់កូដVISA {{code}} បានទេ។ សូមផ្ទុកទំព័រឡើងវិញដើម្បីព្យាយាមម្តងទៀត។ {{error}}",
       countrySavedFormFailed:
-        "បានរក្សាទុកប្រទេស {{country}} ប៉ុន្តែមិនអាចបញ្ចប់ទម្រង់ទិដ្ឋាការបានទេ។ {{error}}",
+        "បានរក្សាទុកប្រទេស {{country}} ប៉ុន្តែមិនអាចបញ្ចប់ទម្រង់VISAបានទេ។ {{error}}",
       pleaseRetry: "សូមព្យាយាមម្តងទៀត។",
-      unableSaveVisaRequirements: "មិនអាចរក្សាទុកតម្រូវការទិដ្ឋាការបានទេ។",
+      unableSaveVisaRequirements: "មិនអាចរក្សាទុកតម្រូវការVISAបានទេ។",
       createdVisaCode: "បានបង្កើត {{code}}។",
       travelStartDate: "ថ្ងៃចាប់ផ្តើមធ្វើដំណើរ",
       returnDate: "ថ្ងៃត្រឡប់",
       japanTravelDatesRequired:
-        "ត្រូវបញ្ចូលថ្ងៃចាប់ផ្តើម និងថ្ងៃត្រឡប់សម្រាប់ទិដ្ឋាការជប៉ុននេះ។",
+        "ត្រូវបញ្ចូលថ្ងៃចាប់ផ្តើម និងថ្ងៃត្រឡប់សម្រាប់VISAជប៉ុននេះ។",
       dateComponentsOutOfRange:
         "ថ្ងៃត្រូវនៅចន្លោះ ០១–៣១ ហើយខែត្រូវនៅចន្លោះ ០១–១២។",
       invalidCalendarDate: "សូមបញ្ចូលកាលបរិច្ឆេទត្រឹមត្រូវ។",
@@ -1362,7 +2191,7 @@ const resources = {
       employmentDocuments: "ឯកសារការងារ",
       familyDocuments: "ឯកសារគ្រួសារ",
       otherDocuments: "ឯកសារផ្សេងៗ",
-      visaCategory: "ប្រភេទទិដ្ឋាការ",
+      visaCategory: "ប្រភេទVISA",
       verificationSummary: "សេចក្តីសង្ខេបការផ្ទៀងផ្ទាត់",
       missingRequiredDocuments: "ខ្វះឯកសារចាំបាច់",
       editDocuments: "កែសម្រួលឯកសារ",
@@ -1374,31 +2203,849 @@ const resources = {
       submitApplication: "ដាក់ស្នើពាក្យសុំ",
       submittingApplication: "កំពុងដាក់ស្នើពាក្យសុំ…",
       applicationSubmitted: "បានដាក់ស្នើពាក្យសុំដោយជោគជ័យ។",
+      firstRunTitle: "រៀបចំកន្លែងធ្វើការរបស់ភ្នាក់ងារ",
+      firstRunDescription:
+        "បង្កើតអ្នកគ្រប់គ្រងដំបូងសម្រាប់ការដំឡើងថ្មីនេះ។ មិនមានពាក្យសម្ងាត់លំនាំដើម ឬទិន្នន័យអតិថិជនគំរូទេ។",
+      firstRunName: "ឈ្មោះរបស់អ្នក",
+      administratorEmail: "អ៊ីមែលអ្នកគ្រប់គ្រង",
+      passwordMinimum: "ពាក្យសម្ងាត់ (យ៉ាងតិច ១២ តួអក្សរ)",
+      confirmPassword: "បញ្ជាក់ពាក្យសម្ងាត់",
+      creatingWorkspace: "កំពុងបង្កើតកន្លែងធ្វើការ…",
+      createAdministratorContinue: "បង្កើតអ្នកគ្រប់គ្រង និងបន្ត",
+      firstRunPrivacyNote:
+        "ការរៀបចំនេះអាចធ្វើបានតែនៅលើកុំព្យូទ័រនេះ ខណៈពេលមូលដ្ឋានទិន្នន័យអ្នកប្រើនៅទទេ។ ភ្នាក់ងាររបស់អ្នកអាចបន្ថែមឯកសារ និងកំណត់ត្រាអតិថិជនបន្ទាប់ពីរៀបចំរួច។",
+      scoringMode: "របៀបដាក់ពិន្ទុ",
+      fixedPointsAfterVerification: "ពិន្ទុថេរបន្ទាប់ពីផ្ទៀងផ្ទាត់",
+      variableQualityRange: "ជួរគុណភាពអាចប្រែប្រួល",
+      minimumEarnedPoints: "ពិន្ទុអប្បបរមាដែលទទួលបាន",
+      fixedAllocation: "ការបែងចែកពិន្ទុថេរ",
+      qualityScorer: "វិធីដាក់ពិន្ទុគុណភាព",
+      fixedVerification: "ផ្ទៀងផ្ទាត់ដោយពិន្ទុថេរ",
+      abaStatementReader: "កម្មវិធីអានរបាយការណ៍ ABA (១–១០)",
+      reviewedQualityRubric: "តារាងវាយតម្លៃគុណភាពដែលបានពិនិត្យ",
+      alternativeSlotGroup: "ក្រុមតម្រូវការជំនួស",
+      alternativeGroupPlaceholder: "ឧ. employment-or-business",
+      sourceKind: "ប្រភេទប្រភព",
+      internalAgencyPolicy: "គោលការណ៍ផ្ទៃក្នុងរបស់ភ្នាក់ងារ",
+      officiallySourcedRule: "លក្ខខណ្ឌមានប្រភពផ្លូវការ",
+      ruleSourceReference: "តំណ ឬឯកសារយោងប្រភពលក្ខខណ្ឌ",
+      sourceReferencePlaceholder: "ឯកសារយោងប្រភព (បើមាន)",
+      requiredForFinalEvidenceAssessment:
+        "ត្រូវការសម្រាប់ការវាយតម្លៃភស្តុតាងចុងក្រោយ",
+      rubricApplicabilityEvidenceRules:
+        "តារាងវាយតម្លៃ លក្ខខណ្ឌអនុវត្ត និងច្បាប់ភស្តុតាង",
+      qualityRubricJson: "JSON តារាងវាយតម្លៃគុណភាព",
+      applicabilityRuleJson: "JSON លក្ខខណ្ឌអនុវត្ត",
+      evidenceRulesJson: "JSON ច្បាប់ភស្តុតាង",
+      scoringProfileExplanation:
+        "វាលពិន្ទុខាងលើជាពិន្ទុអតិបរមារបស់ធាតុនេះ។ ជម្រើសជំនួសចែករំលែកថវិកាពិន្ទុតែមួយ។ អ្នកវាយតម្លៃដោយដៃត្រូវការតារាងវាយតម្លៃមានកំណែមុនបោះពុម្ពផ្សាយ។ ការដាក់ពិន្ទុរបាយការណ៍ធនាគារប្រើពិន្ទុចុងក្រោយដែលបានផ្ទៀងផ្ទាត់សមតុល្យ។ ភស្តុតាងមិនស្គាល់មិនទទួលបានពិន្ទុដែលបានបញ្ជាក់ទេ។",
+      evidenceUnavailable: "មិនមានទិន្នន័យ",
+      evidenceTimeUnavailable: "មិនមានម៉ោង",
+      evidenceAssessmentHistory: "ប្រវត្តិការវាយតម្លៃ",
+      evidenceNoAssessmentHistory:
+        "មិនមានការវាយតម្លៃឡើងវិញ ឬការពិនិត្យតារាងពិន្ទុសម្រាប់ពាក្យស្នើសុំនេះទេ។",
+      evidenceHistoryDescription:
+        "ការប្រៀបធៀបសម្រាប់មើលប៉ុណ្ណោះពីលទ្ធផលដែលបានកត់ត្រា។ ម៉ោងប្រើតំបន់ Asia/Phnom_Penh។ លទ្ធផលដែលបានស្ថាបនាឡើងវិញត្រូវបានសម្គាល់ ហើយមិនបញ្ជាក់អំពីភស្តុតាងប្រវត្តិសាស្ត្រទេ។",
+      evidencePreviousPolicyReconstructed:
+        "គោលការណ៍មុនជាមួយភស្តុតាងបច្ចុប្បន្ន (ស្ថាបនាឡើងវិញ)",
+      evidenceSavedPreviousAssessment: "ការវាយតម្លៃមុនដែលបានរក្សាទុក",
+      evidencePreviousAssessmentUnavailable:
+        "មិនមានការវាយតម្លៃមុន",
+      evidencePolicyReassessment: "ការវាយតម្លៃគោលការណ៍ឡើងវិញ",
+      evidenceReview: "ការពិនិត្យភស្តុតាង",
+      evidencePoints: "ពិន្ទុ",
+      evidenceReason: "មូលហេតុ",
+      evidenceNoReasonRecorded: "មិនបានកត់ត្រាមូលហេតុ",
+      evidenceReviewer: "អ្នកពិនិត្យ",
+      evidenceNotRecorded: "មិនបានកត់ត្រា",
+      evidenceReconstructedWarning:
+        "ការប្រៀបធៀបដែលបានស្ថាបនាឡើងវិញ — មិនមែនជាលទ្ធផលប្រវត្តិសាស្ត្រទេ។",
+      evidenceReconstructedNote:
+        "មិនមានការវាយតម្លៃមុនដែលបានរក្សាទុកទេ។ តួលេខទាំងនេះប្រើគោលការណ៍មុន និងភស្តុតាងបច្ចុប្បន្ន។",
+      evidencePreviousUnavailableNote:
+        "មិនមានការវាយតម្លៃមុនដែលបានរក្សាទុកទេ។ ពិន្ទុមុនមិនត្រូវបានដឹង មិនមែនសូន្យទេ។",
+      evidenceAssessmentComparison: "ការប្រៀបធៀបការវាយតម្លៃ",
+      evidenceComparison: "ការប្រៀបធៀប",
+      evidenceRecordedNewAssessment: "ការវាយតម្លៃថ្មីដែលបានកត់ត្រា",
+      evidencePolicyVersion: "កំណែគោលការណ៍",
+      evidencePolicyReference: "ឯកសារយោងគោលការណ៍",
+      evidenceConfirmedPoints: "ពិន្ទុភស្តុតាងដែលបានបញ្ជាក់",
+      evidenceNotInPreviousProfile: "មិនមានក្នុងទម្រង់មុន",
+      evidenceNotInNewAssessment: "មិនមានក្នុងការវាយតម្លៃថ្មី",
+      evidenceQualityReviewDescription:
+        "ការពិនិត្យគុណភាពកត់ត្រាភាពរឹងមាំនៃភស្តុតាង។ ឯកសារត្រូវតែបានផ្ទៀងផ្ទាត់ដាច់ដោយឡែក មុនពេលពិន្ទុទាំងនេះត្រូវបានបញ្ជាក់។",
+      evidenceDocument: "ឯកសារភស្តុតាង",
+      evidenceChooseUploadedDocument: "ជ្រើសរើសឯកសារដែលបានផ្ទុកឡើង",
+      evidenceRubricLevel: "កម្រិតតារាងវាយតម្លៃ",
+      evidenceChooseLevel: "ជ្រើសរើសកម្រិតដែលមានភស្តុតាងគាំទ្រ",
+      evidenceQuality: "គុណភាព",
+      evidenceReasonAndReferences: "មូលហេតុ និងឯកសារយោងប្រភព",
+      evidenceRecordReview: "កត់ត្រាការពិនិត្យតារាងវាយតម្លៃ",
+      evidenceCanonicalAssessment: "ការវាយតម្លៃភស្តុតាងផ្លូវការ",
+      evidenceDocumentAssessment: "ការវាយតម្លៃឯកសារ",
+      evidenceScoreAndReviewStatus: "ពិន្ទុភស្តុតាង និងស្ថានភាពពិនិត្យ",
+      evidenceDocumentScore: "ពិន្ទុឯកសារ",
+      evidencePercentageUnavailable: "មិនមានភាគរយ",
+      evidenceReviewRequired: "ត្រូវការពិនិត្យ",
+      evidenceLegacyAssessment: "ការវាយតម្លៃចាស់",
+      evidencePossibleAfterReview:
+        "អាចទទួលបានក្រោយពិនិត្យ៖ {{lower}}–{{upper}} ពិន្ទុ។",
+      evidenceEstimatedVisaApprovalProbability:
+        "ប្រូបាប៊ីលីតេប៉ាន់ស្មាននៃការអនុម័ត VISA",
+      evidenceAssessmentOutOfDate: "ការវាយតម្លៃហួសសុពលភាពហើយ។",
+      evidenceNoValidatedEstimate: "មិនមានការប៉ាន់ស្មានដែលបានផ្ទៀងផ្ទាត់ទេ។",
+      evidenceModelVersion: "ម៉ូដែល {{version}}",
+      evidenceItemsNeedReview: "ធាតុ {{count}} ត្រូវការពិនិត្យ",
+      evidenceAssessmentGate: "លក្ខខណ្ឌវាយតម្លៃ",
+      evidenceScoringBreakdown: "ការបែងចែកពិន្ទុ · តម្រូវការ {{count}}",
+      evidenceRequirementsConfiguration: "ការកំណត់រចនាសម្ព័ន្ធតម្រូវការ",
+      evidenceLegacySnapshot: "ទិន្នន័យថតចាស់",
+      evidenceNormalizedScore: "ពិន្ទុភស្តុតាងដែលបានធ្វើឱ្យមានស្តង់ដារ",
+      evidencePointsLedger: "បញ្ជីពិន្ទុភស្តុតាង",
+      evidenceRequirement: "តម្រូវការ",
+      evidenceMode: "របៀប",
+      evidenceMaximum: "អតិបរមា",
+      evidenceStatus: "ស្ថានភាព",
+      evidenceRequired: "ចាំបាច់",
+      evidenceOptional: "ជាជម្រើស",
+      evidenceLegacy: "ចាស់",
+      evidenceUnknown: "មិនស្គាល់",
+      evidenceReviewQualityRubric: "ពិនិត្យតារាងវាយតម្លៃគុណភាព",
+      evidenceExportAssessment: "នាំចេញការវាយតម្លៃ",
+      evidenceExportFormat: "នាំចេញ {{format}}",
+      evidenceRefreshAssessment: "ធ្វើបច្ចុប្បន្នភាពការវាយតម្លៃ និងការផ្ទៀងផ្ទាត់",
+      evidenceRecalculateTitle:
+        "គណនាឡើងវិញតាមការកំណត់បច្ចុប្បន្ននៃការគ្រប់គ្រងតម្រូវការ",
+      evidenceRecalculateDescription:
+        "សកម្មភាពនេះជំនួសទិន្នន័យថតតម្រូវការដែលបានរក្សាទុក កត់ត្រាក្នុងប្រវត្តិសវនកម្ម និងធ្វើឱ្យការព្យាករណ៍ពាក់ព័ន្ធអស់សុពលភាព។ ពាក្យស្នើសុំផ្សេងទៀតរក្សាទិន្នន័យថតដើមរបស់ពួកគេ។",
+      evidenceRecalculationReason: "មូលហេតុនៃការគណនាឡើងវិញ",
+      evidenceRecalculateAction: "គណនាឡើងវិញតាមតម្រូវការបច្ចុប្បន្ន",
+      evidenceExportError:
+        "មិនអាចនាំចេញការវាយតម្លៃដែលមានសិទ្ធិនេះបានទេ។ សូមធ្វើបច្ចុប្បន្នភាពហើយសាកល្បងម្តងទៀត។",
+      verificationApplicantPhotoValidation: "ការផ្ទៀងផ្ទាត់រូបថតអ្នកដាក់ពាក្យ",
+      verificationAutomated: "ការផ្ទៀងផ្ទាត់ស្វ័យប្រវត្តិ",
+      verificationPhotoOcrNotUsed:
+        "មិនប្រើភាពជឿជាក់ OCR សម្រាប់ការត្រួតពិនិត្យរូបថតទេ",
+      verificationOcrConfidence: "ភាពជឿជាក់ OCR",
+      verificationRisk: "ហានិភ័យ",
+      verificationChecked: "បានត្រួតពិនិត្យ",
+      verificationAuthenticityNotEstablished:
+        "មិនទាន់បានបញ្ជាក់ភាពពិតប្រាកដទេ។",
+      verificationPassedChecks: "ការត្រួតពិនិត្យដែលបានឆ្លង",
+      verificationUnresolvedChecks: "ការត្រួតពិនិត្យមិនទាន់ដោះស្រាយ",
+      verificationNone: "គ្មាន",
+      bankSourceCategory_SALARY: "ប្រាក់ខែ",
+      bankSourceCategory_BUSINESS_INCOME: "ចំណូលអាជីវកម្ម",
+      bankSourceCategory_FAMILY_SUPPORT: "ជំនួយគ្រួសារ",
+      bankSourceCategory_PERSONAL_SAVINGS: "ប្រាក់សន្សំផ្ទាល់ខ្លួន",
+      bankSourceCategory_OTHER: "ផ្សេងៗ",
+      bankSourceCategory_UNKNOWN: "ប្រភពមិនស្គាល់",
+      bankAbaStatementReader: "កម្មវិធីអានរបាយការណ៍ ABA",
+      bankLoadingStatementAnalysis: "កំពុងផ្ទុកការវិភាគរបាយការណ៍មូលដ្ឋាន…",
+      bankStatementReview: "ការពិនិត្យរបាយការណ៍ធនាគារ",
+      bankSourceReviews: "ការពិនិត្យប្រភព",
+      bankFilterSourceReviewTransactions: "តម្រងប្រតិបត្តិការសម្រាប់ពិនិត្យប្រភព",
+      bankSourceFilter_all: "ទាំងអស់",
+      "bankSourceFilter_money-in": "ប្រាក់ចូល",
+      "bankSourceFilter_money-out": "ប្រាក់ចេញ",
+      bankSourceFilter_balance: "សមតុល្យ",
+      verificationLabelVerified: "បានផ្ទៀងផ្ទាត់",
+      verificationLabelRejected: "បានបដិសេធ",
+      verificationLabelMissing: "ខ្វះ",
+      verificationLabelUploaded: "បានផ្ទុកឡើង",
+      verificationLabelPendingReview: "កំពុងរង់ចាំការពិនិត្យ",
+      verificationLabelProcessing: "កំពុងដំណើរការ",
+      verificationAdditionalDocument: "ឯកសារបន្ថែម",
+      verificationApplicantLabel: "អ្នកដាក់ពាក្យ",
+      verificationAccountHolder: "ម្ចាស់គណនី",
+      verificationDocumentStatus: "ស្ថានភាពឯកសារ",
+      verificationUploadedEvidenceOnly:
+        "បានផ្ទុកឡើងជាភស្តុតាងប៉ុណ្ណោះ; មិនបានវិភាគមាតិកាឯកសារទេ។",
+      verificationExtractedFields: "ទិន្នន័យដែលបានស្រង់ចេញ",
+      verificationResultsTitle: "លទ្ធផលផ្ទៀងផ្ទាត់",
+      applicationAssessmentTitle: "ការវាយតម្លៃពាក្យស្នើសុំ",
+      verificationVisaTypeUnavailable: "មិនមានប្រភេទ VISA",
+      verificationLoadingApplicantPhoto: "កំពុងផ្ទុករូបថតអ្នកដាក់ពាក្យ…",
+      verificationPrintSavePdf: "បោះពុម្ព / រក្សាទុកជា PDF",
+      verificationTotalDocuments: "ឯកសារសរុប",
+      verificationDocumentsUploaded: "បានផ្ទុកឯកសារ {{count}}",
+      verificationScoreTitle: "ពិន្ទុផ្ទៀងផ្ទាត់",
+      verificationEvidenceCompleteness:
+        "ភាពពេញលេញនៃភស្តុតាង · {{earned}} / {{maximum}} ពិន្ទុដែលបានកំណត់",
+      verificationPendingReview: "កំពុងរង់ចាំការពិនិត្យ",
+      verificationNeedsAttention: "ត្រូវការយកចិត្តទុកដាក់",
+      verificationRejectedDocuments: "ឯកសារដែលត្រូវបានបដិសេធ",
+      verificationPercentOfBankStatements:
+        "{{percent}}% នៃរបាយការណ៍ធនាគារ",
+      verificationBankStatementsOnly: "របាយការណ៍ធនាគារប៉ុណ្ណោះ",
+      verificationSubmissionCompleteness: "ភាពពេញលេញនៃការដាក់ស្នើ",
+      verificationRequiredSubmitted: "បានដាក់ស្នើចាំបាច់ {{submitted}}/{{total}}",
+      verificationUploadCountOnlyDisclaimer:
+        "រាប់តែការផ្ទុកឡើងប៉ុណ្ណោះ; លទ្ធផលផ្ទៀងផ្ទាត់ និងតម្រូវការដាច់ដោយឡែកពីគ្នា។",
+      verificationRequirementUploadStatus: "ស្ថានភាពផ្ទុកឯកសារតាមតម្រូវការ",
+      verificationRequirementUploadDescription:
+        "ឯកសារធម្មតាត្រូវបានវាយតម្លៃតែតាមភាពពេញលេញនៃការផ្ទុកឡើង និងពិន្ទុតម្រូវការដែលបានកំណត់ប៉ុណ្ណោះ។",
+      verificationDocument: "ឯកសារ",
+      verificationUploadedFilename: "ឈ្មោះឯកសារដែលបានផ្ទុកឡើង",
+      verificationConfiguredPoints: "ពិន្ទុដែលបានកំណត់",
+      verificationEarnedPoints: "ពិន្ទុដែលទទួលបាន",
+      verificationFilenameUnavailable: "មិនមានឈ្មោះឯកសារ",
+      verificationNoApplicableRequirements:
+        "មិនមានតម្រូវការឯកសារដែលអាចអនុវត្តបានទេ។",
+      verificationDocumentReviewDetails:
+        "ព័ត៌មានលម្អិតការផ្ទុកឯកសារ និងការពិនិត្យរបាយការណ៍ធនាគារ",
+      verificationNoDocumentsUploaded: "មិនទាន់មានឯកសារដែលបានផ្ទុកឡើងទេ។",
+      verificationLoadingDocument: "កំពុងផ្ទុកឯកសារ…",
+      verificationClosePreview: "បិទការមើលជាមុន",
+      verificationInvoiceAriaLabel: "វិក្កយបត្រសេវាកម្ម VISA",
+      bankAbaStatementReview:
+        "ភាពរឹងមាំនៃរបាយការណ៍ ABA និងការពិនិត្យប្រភព",
+      bankSourceAmount: "ចំនួនទឹកប្រាក់ប្រភព {{number}}",
+      bankVerificationAndSourceReview:
+        "ការផ្ទៀងផ្ទាត់របាយការណ៍ធនាគារ និងការពិនិត្យប្រភពប្រតិបត្តិការ",
+      bankStatementVerification: "ការផ្ទៀងផ្ទាត់របាយការណ៍ធនាគារ",
+      bankPeriodScoreComponents: "ធាតុផ្សំពិន្ទុតាមរយៈពេល",
+      bankConfirmedScore: "ពិន្ទុដែលបានបញ្ជាក់",
+      bankSourceReviewResult: "លទ្ធផលការពិនិត្យប្រភព",
+      bankSourceReviewStatus: "ប្រភព / ស្ថានភាពពិនិត្យ",
+      bankNotQueuedForReview: "មិនមានក្នុងជួរពិនិត្យបុគ្គលិក",
+      bankTransactionDescription: "ការពិពណ៌នាប្រតិបត្តិការ",
+      bankOriginalAmount: "ចំនួនទឹកប្រាក់ដើម",
+      bankReferenceNumber: "លេខយោង #",
+      bankTransactionSearchPlaceholder: "កាលបរិច្ឆេទ ការពិពណ៌នា លេខយោង",
+      bankAbaTransactions: "ប្រតិបត្តិការ ABA",
+      bankDate: "កាលបរិច្ឆេទ",
+      bankDescription: "ការពិពណ៌នា",
+      bankMoneyIn: "ប្រាក់ចូល",
+      bankMoneyOut: "ប្រាក់ចេញ",
+      bankPostedBalance: "សមតុល្យក្រោយកត់ត្រា",
+      bankFlags: "សញ្ញាសម្គាល់",
+      bankSource: "ប្រភព",
+      bankPreviousTransactionPage: "ទំព័រប្រតិបត្តិការមុន",
+      bankNextTransactionPage: "ទំព័រប្រតិបត្តិការបន្ទាប់",
+      bankPreviousSourceReviewPage: "ទំព័រពិនិត្យប្រភពមុន",
+      bankNextSourceReviewPage: "ទំព័រពិនិត្យប្រភពបន្ទាប់",
+      bankNoMatchingTransactions: "មិនមានប្រតិបត្តិការដែលត្រូវគ្នាទេ។",
+      bankFinancialChecks: "ការត្រួតពិនិត្យហិរញ្ញវត្ថុរបាយការណ៍ធនាគារ",
+      bankPendingReview: "កំពុងរង់ចាំការពិនិត្យ",
+      bankAuthenticityNotConfirmed: "ភាពពិតប្រាកដមិនទាន់បានបញ្ជាក់ទេ",
+      bankCurrentCalculatedScore: "ពិន្ទុដែលបានគណនាបច្ចុប្បន្ន",
+      bankRequirementContribution: "ចំណែកពិន្ទុតាមតម្រូវការ",
+      bankConfirmedApplicationPoints: "ពិន្ទុពាក្យស្នើសុំដែលបានបញ្ជាក់",
+      bankNotYetEarned: "មិនទាន់ទទួលបាន",
+      bankNotYetConfirmed: "មិនទាន់បានបញ្ជាក់",
+      bankHideDetails: "លាក់ព័ត៌មានលម្អិត",
+      bankViewDetailedAnalysis: "មើលការវិភាគលម្អិត",
+      bankPartialScore: "ពិន្ទុមួយផ្នែក",
+      bankPartialScoreExplanation:
+        "ក្នុងចំណោមពិន្ទុធាតុផ្សំ {{maximum}} អាចគណនាបានដោយមានភស្តុតាង។ ធាតុដែលមិនមានទិន្នន័យនៅតែរង់ចាំ ហើយមិនត្រូវបានកំណត់ជាសូន្យទេ។",
+      bankEvidenceDetails: "ព័ត៌មានលម្អិតភស្តុតាង",
+      bankAssessment: "ការវាយតម្លៃធនាគារ",
+      bankHumanReviewRequired: "ត្រូវការការពិនិត្យដោយមនុស្ស។",
+      bankBalanceReconciliation: "ការផ្ទៀងផ្ទាត់សមតុល្យ",
+      bankPendingReviews: "ការពិនិត្យដែលកំពុងរង់ចាំ",
+      bankSourceReviewDescription:
+        "ការពិនិត្យប្រភពដាច់ដោយឡែកពីការវាយតម្លៃហិរញ្ញវត្ថុ និងការផ្ទៀងផ្ទាត់ភាពពិតប្រាកដ។ ប្រភពដែលមិនបានផ្ទៀងផ្ទាត់មិនមែនជាការរកឃើញការក្លែងបន្លំទេ។",
+      bankNoSourceReviews:
+        "បច្ចុប្បន្នមិនមានប្រតិបត្តិការដែលត្រូវការពិនិត្យប្រភពដោយបុគ្គលិកទេ។",
+      bankConfirmSource: "បញ្ជាក់ប្រភព",
+      bankSourceUnverified: "ប្រភពមិនបានផ្ទៀងផ្ទាត់",
+      bankTransaction: "ប្រតិបត្តិការ",
+      bankSourceReviewTransactions: "ប្រតិបត្តិការពិនិត្យប្រភព",
+      bankTransactionFlags: "សញ្ញាសម្គាល់ប្រតិបត្តិការ",
+      bankTransactionDate: "កាលបរិច្ឆេទប្រតិបត្តិការ",
+      bankUsdEquivalent: "តម្លៃស្មើ USD",
+      bankSourceCategoryLabel: "ប្រភេទប្រភព",
+      bankStaffReviewNote: "កំណត់ចំណាំពិនិត្យដោយបុគ្គលិក",
+      bankSourceReviewPagination: "ការបែងចែកទំព័រពិនិត្យប្រភព",
+      bankCarriedForwardClose: "សមតុល្យបិទដែលបានផ្ទេរមក",
+      bankOpeningBalancePageOne: "សមតុល្យដើម · ទំព័រ ១",
+      bankInformationalFlags: "សញ្ញាសម្គាល់ព័ត៌មាន",
+      bankSelectSourceCategory: "ជ្រើសរើសប្រភេទប្រភពប្រាក់",
+      bankReviewNotePlaceholder:
+        "បញ្ចូលកំណត់ចំណាំ ឬភស្តុតាងដែលបានពិនិត្យ…",
+      bankMonth: "ខែ",
+      bankCredits: "ប្រាក់ចូល",
+      bankDebits: "ប្រាក់ចេញ",
+      bankTransactions: "ប្រតិបត្តិការ",
+      bankClosingBalance: "សមតុល្យបិទ",
+      bankEvidenceStatus: "ស្ថានភាពភស្តុតាង",
+      bankAccountHolderEvidence: "ភស្តុតាងម្ចាស់គណនី",
+      bankSourceOfFunds: "ប្រភពប្រាក់",
+      bankReviewFlags: "សញ្ញាសម្គាល់ការពិនិត្យ",
+      bankSearchTransactions: "ស្វែងរកប្រតិបត្តិការ",
+      bankFromDate: "ចាប់ពីកាលបរិច្ឆេទ",
+      bankToDate: "ដល់កាលបរិច្ឆេទ",
+      bankAllDirections: "គ្រប់ទិសដៅ",
+      bankDebit: "ឥណពន្ធ",
+      bankCredit: "ឥណទាន",
+      bankBalance: "សមតុល្យ",
+      bankCurrency: "រូបិយប័ណ្ណ",
+      bankPage: "ទំព័រ",
+      bankStatus: "ស្ថានភាព",
+      bankEvidence: "ភស្តុតាង",
+      bankReviewPagination:
+        "បង្ហាញ {{start}}–{{end}} ក្នុងចំណោម {{filtered}} ប្រតិបត្តិការដែលត្រូវគ្នា · សរុប {{total}}",
+      bankPageOf: "ទំព័រ {{current}} ក្នុងចំណោម {{total}}",
+      settingsWorkspaceControlCenter: "មជ្ឈមណ្ឌលគ្រប់គ្រងកន្លែងធ្វើការ",
+      settingsHeaderDescription: "គ្រប់គ្រងកន្លែងធ្វើការរបស់ភ្នាក់ងារ គណនី និងចំណូលចិត្តប្រព័ន្ធរបស់អ្នក។",
+      settingsAgencyWorkspace: "កន្លែងធ្វើការភ្នាក់ងារ",
+      settingsSectionsAria: "ផ្នែកការកំណត់",
+      settingsNavCaption: "ការកំណត់",
+      settingsNeedAssistance: "ត្រូវការជំនួយមែនទេ?",
+      settingsContactAdmin: "សូមទាក់ទងអ្នកគ្រប់គ្រងកន្លែងធ្វើការរបស់អ្នក ប្រសិនបើត្រូវការជំនួយអំពីសិទ្ធិចូលប្រើ ឬការកំណត់ប្រព័ន្ធ។",
+      settingsWorkspace: "កន្លែងធ្វើការ",
+      settingsAdministrator: "អ្នកគ្រប់គ្រងប្រព័ន្ធ",
+      settingsStaffAccess: "សិទ្ធិចូលប្រើរបស់បុគ្គលិក",
+      settingsPersonalSettings: "ការកំណត់ផ្ទាល់ខ្លួន",
+      settingsLoading: "កំពុងផ្ទុកការកំណត់ដែលបានរក្សាទុក…",
+      settingsGeneral: "ទូទៅ",
+      settingsAgencyProfile: "ព័ត៌មានភ្នាក់ងារ",
+      settingsAccountProfile: "គណនី និងប្រវត្តិរូប",
+      settingsUsersPermissions: "អ្នកប្រើប្រាស់ និងសិទ្ធិ",
+      settingsSecurity: "សុវត្ថិភាព",
+      settingsNotifications: "ការជូនដំណឹង",
+      settingsAppearancePreferences: "រូបរាង និងចំណូលចិត្ត",
+      settingsSystemConfiguration: "ការកំណត់រចនាសម្ព័ន្ធប្រព័ន្ធ",
+      settingsDataBackup: "ទិន្នន័យ និងការបម្រុងទុក",
+      settingsActivityLogs: "កំណត់ហេតុសកម្មភាព",
+      settingsWorkspaceDefaults: "ការកំណត់លំនាំដើមរបស់កន្លែងធ្វើការ",
+      settingsWorkspaceDefaultsDescription: "កំណត់ឈ្មោះ ភាសា ទម្រង់កាលបរិច្ឆេទ និងតំបន់ពេលវេលាលំនាំដើមសម្រាប់កន្លែងធ្វើការនេះ។",
+      settingsApplicationName: "ឈ្មោះកម្មវិធី",
+      settingsAppNamePlaceholder: "ប្រព័ន្ធព្យាករណ៍ GLOBAL EAGLE VISA",
+      settingsApplicationNameHint: "បង្ហាញនៅក្នុងចំណងជើងកន្លែងធ្វើការ និងឯកសារនាំចេញដែលបានបង្កើត។",
+      settingsDefaultLanguage: "ភាសាលំនាំដើម",
+      settingsDefaultDateFormat: "ទម្រង់កាលបរិច្ឆេទលំនាំដើម",
+      settingsTimeZone: "តំបន់ពេលវេលា",
+      settingsResetToDefaults: "កំណត់ត្រឡប់ទៅតម្លៃលំនាំដើម",
+      settingsSaveChanges: "រក្សាទុកការផ្លាស់ប្តូរ",
+      settingsSaving: "កំពុងរក្សាទុក…",
+      settingsResetConfirm: "កំណត់ការកំណត់ទូទៅត្រឡប់ទៅតម្លៃលំនាំដើមមែនទេ?",
+      settingsGeneralSaved: "បានរក្សាទុកការកំណត់ទូទៅ។",
+      settingsAgencySaved: "បានរក្សាទុកព័ត៌មានភ្នាក់ងារ។",
+      settingsGeneralReset: "បានកំណត់ការកំណត់ទូទៅឡើងវិញ។",
+      settingsAgencyInformation: "ព័ត៌មានភ្នាក់ងារ",
+      settingsAgencyInformationDescription: "រក្សាទុកព័ត៌មានទំនាក់ទំនងផ្លូវការ និងអត្តសញ្ញាណម៉ាកដែលបង្ហាញនៅទូទាំងកន្លែងធ្វើការ។",
+      settingsAgencyLogo: "ឡូហ្គោភ្នាក់ងារ",
+      settingsImageLimit: "PNG, JPEG ឬ WebP · ទំហំមិនលើស 2 MB",
+      settingsUploadLogo: "ផ្ទុកឡូហ្គោឡើង",
+      settingsAgencyName: "ឈ្មោះភ្នាក់ងារ",
+      settingsOfficialEmail: "អ៊ីមែលផ្លូវការ",
+      settingsBusinessPhone: "លេខទូរស័ព្ទអាជីវកម្ម",
+      settingsWebsite: "គេហទំព័រ",
+      settingsBusinessAddress: "អាសយដ្ឋានអាជីវកម្ម",
+      settingsBusinessDescription: "ការពិពណ៌នាអំពីអាជីវកម្ម",
+      settingsOfficialAgencyNamePlaceholder: "ឈ្មោះភ្នាក់ងារផ្លូវការ",
+      settingsAddressPlaceholder: "ផ្លូវ ទីក្រុង ប្រទេស",
+      settingsAgencyDescriptionPlaceholder: "ការពិពណ៌នាខ្លីអំពីភ្នាក់ងារ",
+      settingsAgencyChangesNote: "ការផ្លាស់ប្តូរត្រូវបានរក្សាទុកក្នុងព័ត៌មានភ្នាក់ងាររួម។",
+      settingsYourProfile: "ប្រវត្តិរូបរបស់អ្នក",
+      settingsYourProfileDescription: "ធ្វើបច្ចុប្បន្នភាពព័ត៌មានគណនីដែលបង្ហាញដល់ក្រុមការងាររបស់អ្នក។",
+      settingsProfilePicture: "រូបភាពប្រវត្តិរូប",
+      settingsUploadPicture: "ផ្ទុករូបភាពឡើង",
+      settingsFullName: "នាមត្រកូល និងនាមខ្លួន",
+      settingsEmailAddress: "អាសយដ្ឋានអ៊ីមែល",
+      settingsPhoneNumber: "លេខទូរស័ព្ទ",
+      settingsSecuritySeparate: "ការផ្លាស់ប្តូរពាក្យសម្ងាត់ត្រូវបានគ្រប់គ្រងដាច់ដោយឡែកនៅក្នុងផ្នែកសុវត្ថិភាព។",
+      settingsUserManagement: "ការគ្រប់គ្រងអ្នកប្រើប្រាស់",
+      settingsUserManagementDescription: "គ្រប់គ្រងគណនី តួនាទី និងស្ថានភាពគណនីរបស់កន្លែងធ្វើការនៅក្នុងបញ្ជីអ្នកប្រើប្រាស់ដែលមានស្រាប់។",
+      settingsUsersPermissionsTitle: "អ្នកប្រើប្រាស់ និងសិទ្ធិ",
+      settingsUserManagementDescriptionDetails: "ការកំណត់តួនាទី និងការបើកដំណើរការគណនីត្រូវបានគ្រប់គ្រងនៅក្នុងការគ្រប់គ្រងអ្នកប្រើប្រាស់។ តួនាទីដែលមានអាស្រ័យលើគំរូសិទ្ធិដែលមានស្រាប់របស់កម្មវិធីនេះ។",
+      settingsConnectedUserDirectory: "បានភ្ជាប់ទៅបញ្ជីអ្នកប្រើប្រាស់ដែលមានស្រាប់",
+      settingsOpenUserManagement: "បើកការគ្រប់គ្រងអ្នកប្រើប្រាស់",
+      settingsWorkspaceRoles: "កន្លែងធ្វើការនេះគាំទ្រតួនាទី Admin និង Staff។",
+      settingsAccountSecurity: "សុវត្ថិភាពគណនី",
+      settingsAccountSecurityDescription: "ផ្លាស់ប្តូរពាក្យសម្ងាត់ និងពិនិត្យសមត្ថភាពសុវត្ថិភាពដែលមាននាពេលបច្ចុប្បន្ន។",
+      settingsChangePassword: "ផ្លាស់ប្តូរពាក្យសម្ងាត់",
+      settingsCurrentPassword: "ពាក្យសម្ងាត់បច្ចុប្បន្ន",
+      settingsNewPassword: "ពាក្យសម្ងាត់ថ្មី",
+      settingsPasswordHint: "ប្រើយ៉ាងតិច 8 តួអក្សរ។ ពាក្យសម្ងាត់របស់អ្នកមិនត្រូវបានបញ្ជូនត្រឡប់មកវិញតាម API ទេ។",
+      settingsSessionsNotRevoked: "សម័យ bearer ដែលមានស្រាប់មិនត្រូវបានលុបចោលទេ នៅពេលផ្លាស់ប្តូរពាក្យសម្ងាត់។",
+      settingsPasswordHashing: "ការធ្វើ hash ពាក្យសម្ងាត់",
+      settingsBcryptHashes: "ពាក្យសម្ងាត់ត្រូវបានរក្សាទុកជាតម្លៃ hash របស់ bcrypt។",
+      settingsEnabled: "បានបើក",
+      settingsTwoFactor: "ការផ្ទៀងផ្ទាត់ពីរជំហាន",
+      settingsNoTwoFactorProvider: "មិនទាន់បានកំណត់អ្នកផ្តល់សេវា 2FA សម្រាប់កម្មវិធីនេះទេ។",
+      settingsActiveSessionManagement: "ការគ្រប់គ្រងសម័យសកម្ម",
+      settingsStatelessJwt: "ការផ្ទៀងផ្ទាត់ប្រើ JWT ដែលគ្មានស្ថានភាព ដោយមិនមានកន្លែងរក្សាទុកសម្រាប់ដកហូតសម័យទេ។",
+      settingsNotAvailable: "មិនមានទេ",
+      settingsNotificationPreferences: "ចំណូលចិត្តការជូនដំណឹង",
+      settingsNotificationPreferencesDescription: "ជ្រើសរើសប្រភេទការជូនដំណឹងក្នុងកម្មវិធីដែលអ្នកចង់បើកសម្រាប់គណនីរបស់អ្នក។",
+      settingsNotificationAvailability: "ចំណូលចិត្តត្រូវបានរក្សាទុកក្នុងគណនីរបស់អ្នក។ កម្មវិធីនេះមិនមានអ្នកផ្តល់សេវាអ៊ីមែល ឬប្រអប់សារជូនដំណឹងក្នុងកម្មវិធីទេ ដូច្នេះប៊ូតុងបិទបើកមិនទាន់អាចផ្ញើ ឬបិទការជូនដំណឹងបានឡើយ។",
+      settingsAccountLevelPreferences: "ទាំងនេះជាចំណូលចិត្តកម្រិតគណនី។",
+      settingsNewVisaApplications: "ពាក្យសុំ VISA ថ្មី",
+      settingsNewVisaApplicationsDescription: "មានការដាក់ស្នើពាក្យសុំថ្មី។",
+      settingsNewDocumentUploads: "ការផ្ទុកឯកសារថ្មី",
+      settingsNewDocumentUploadsDescription: "មានឯកសារថ្មីត្រូវបានបន្ថែមទៅក្នុងពាក្យសុំ។",
+      settingsVerificationCompleted: "ការផ្ទៀងផ្ទាត់បានបញ្ចប់",
+      settingsVerificationCompletedDescription: "ការផ្ទៀងផ្ទាត់ឯកសារមួយបានបញ្ចប់។",
+      settingsApplicationStatusChanges: "ការផ្លាស់ប្តូរស្ថានភាពពាក្យសុំ",
+      settingsApplicationStatusChangesDescription: "ស្ថានភាពពាក្យសុំមួយបានផ្លាស់ប្តូរ។",
+      settingsVerificationFailures: "ការផ្ទៀងផ្ទាត់បរាជ័យ",
+      settingsVerificationFailuresDescription: "ការផ្ទៀងផ្ទាត់មួយត្រូវការការយកចិត្តទុកដាក់ពីបុគ្គលិក។",
+      settingsSystemAlerts: "ការជូនដំណឹងប្រព័ន្ធ",
+      settingsSystemAlertsDescription: "ការជូនដំណឹងសំខាន់ៗអំពីសេវាកម្មកន្លែងធ្វើការ។",
+      settingsAppearanceDescription: "កំណត់រូបរាងកន្លែងធ្វើការ និងរបៀបបង្ហាញកាលបរិច្ឆេទ និងពេលវេលាសម្រាប់គណនីរបស់អ្នក។",
+      settingsLanguage: "ភាសា",
+      settingsTheme: "រូបរាង",
+      settingsLight: "ភ្លឺ",
+      settingsDark: "ងងឹត",
+      settingsDarkWorkspace: "កន្លែងធ្វើការរូបរាងងងឹត",
+      settingsLightWorkspace: "កន្លែងធ្វើការរូបរាងភ្លឺ",
+      settingsThemeImmediate: "រូបរាងផ្លាស់ប្តូរភ្លាមៗ ហើយត្រូវបានរក្សាទុកក្នុងគណនីរបស់អ្នក។",
+      settingsLanguageThemeSaved: "ភាសា និងរូបរាងនឹងត្រូវបានធ្វើបច្ចុប្បន្នភាពទូទាំងកន្លែងធ្វើការ នៅពេលរក្សាទុក។",
+      settingsSystemDescription: "ទិដ្ឋភាពផ្ទាល់ដែលអាចអានបានតែប៉ុណ្ណោះ អំពីសេវាកម្មមូលដ្ឋានដែលបានកំណត់ និងកម្រិតផ្ទុកឡើង។",
+      settingsSystemLoadFailed: "មិនអាចផ្ទុកការកំណត់រចនាសម្ព័ន្ធប្រព័ន្ធបានទេ។",
+      settingsDatabase: "មូលដ្ឋានទិន្នន័យ",
+      settingsOcrService: "សេវាកម្ម OCR",
+      settingsLocalOcr: "OCR មូលដ្ឋាន",
+      settingsLocalOcrService: "សេវាកម្ម OCR មូលដ្ឋាន",
+      settingsVerification: "ការផ្ទៀងផ្ទាត់",
+      settingsRequirementsBased: "ផ្អែកលើតម្រូវការ",
+      settingsOcrUploadConfiguration: "ការកំណត់ OCR និងការផ្ទុកឡើង",
+      settingsOcrProvider: "អ្នកផ្តល់សេវា OCR",
+      settingsOcrLanguages: "ភាសា OCR",
+      settingsMaximumUploadSize: "ទំហំផ្ទុកឡើងអតិបរមា",
+      settingsProcessingTimeout: "រយៈពេលអនុញ្ញាតសម្រាប់ដំណើរការ",
+      settingsSeconds: "{{count}} វិនាទី",
+      settingsPdfPageLimit: "ចំនួនទំព័រ PDF អតិបរមា",
+      settingsNoGlobalLimit: "មិនបានរាយការណ៍អំពីកម្រិតកំណត់សកលទេ",
+      settingsAllowedTypes: "ប្រភេទឯកសារដែលអនុញ្ញាត",
+      settingsNotReported: "មិនបានរាយការណ៍",
+      settingsReadOnlyConfiguration: "ការកំណត់ OCR និងការផ្ទៀងផ្ទាត់អាចអានបានតែប៉ុណ្ណោះនៅទីនេះ។ ដំណើរការ PaddleOCR + Tesseract មូលដ្ឋាន និងការគ្រប់គ្រងតម្រូវការនៅតែជាប្រភពទិន្នន័យផ្លូវការ។ មិនមាន OCR លើ cloud ឬការកំណត់ពិន្ទុជំនួសទេ។",
+      settingsDataBackupDescription: "បង្កើតច្បាប់ចម្លងបម្រុងទុក MongoDB ដែលបានផ្ទៀងផ្ទាត់ ឬនាំចេញច្បាប់ចម្លងទិន្នន័យពាក្យសុំ។",
+      settingsMongoConnection: "ការតភ្ជាប់ MongoDB",
+      settingsCredentialsHidden: "ខ្សែតភ្ជាប់ និងព័ត៌មានសម្ងាត់មិនត្រូវបានបង្ហាញទេ។",
+      settingsCreateDatabaseBackup: "បង្កើតច្បាប់ចម្លងបម្រុងទុកមូលដ្ឋានទិន្នន័យ",
+      settingsBackupDescription: "រក្សាទុកបណ្ដុំ MongoDB បច្ចុប្បន្នទៅក្នុងទីតាំងបម្រុងទុកមូលដ្ឋានដែលមានការការពារ។",
+      settingsWorking: "កំពុងដំណើរការ…",
+      settingsCreateBackup: "បង្កើតច្បាប់ចម្លងបម្រុងទុក",
+      settingsExportApplicationData: "នាំចេញទិន្នន័យពាក្យសុំ",
+      settingsExportDescription: "ទាញយកបណ្ណសារ ZIP នៃបណ្ដុំទិន្នន័យពាក្យសុំបច្ចុប្បន្ន។",
+      settingsExportData: "នាំចេញទិន្នន័យ",
+      settingsBackupHistory: "ប្រវត្តិការបម្រុងទុក",
+      settingsLastSuccessfulBackup: "ការបម្រុងទុកជោគជ័យចុងក្រោយ៖ {{date}}",
+      settingsUnavailable: "មិនអាចប្រើបាន",
+      settingsNoSuccessfulBackups: "មិនទាន់មានកំណត់ត្រាការបម្រុងទុកជោគជ័យទេ។",
+      settingsCompleted: "បានបញ្ចប់",
+      settingsRecords: "កំណត់ត្រា",
+      settingsStatus: "ស្ថានភាព",
+      settingsDownload: "ទាញយក",
+      settingsBackupPrivacy: "ច្បាប់ចម្លងបម្រុងទុកជារូបភាព snapshot តាមទិន្នន័យ ដែលរក្សាទុកក្នុងឧបករណ៍ផ្ទុកមូលដ្ឋានឯកជនរបស់ម៉ាស៊ីនមេនេះ មិនមែនជាច្បាប់ចម្លងសង្គ្រោះគ្រោះមហន្តរាយនៅទីតាំងផ្សេងទេ។ សូមការពារ និងចម្លងទិន្នន័យនេះទៅកន្លែងផ្សេងដោយឡែក។",
+      settingsActivityDescriptionAdmin: "ការកំណត់ដែលបានកត់ត្រា និងការផ្លាស់ប្តូរសិទ្ធិពីកំណត់ហេតុសវនកម្មកម្មវិធី។",
+      settingsActivityDescriptionPersonal: "ការកំណត់ និងការផ្លាស់ប្តូរគណនីរបស់អ្នកដែលបានកត់ត្រា។",
+      settingsNoActivity: "មិនទាន់មានកំណត់ត្រាសកម្មភាពទេ។",
+      settingsUser: "អ្នកប្រើប្រាស់",
+      settingsAction: "សកម្មភាព",
+      settingsModule: "ផ្នែកប្រព័ន្ធ",
+      settingsDateTime: "កាលបរិច្ឆេទ និងម៉ោង",
+      settingsResult: "លទ្ធផល",
+      settingsAuditHistoryNote: "បង្ហាញតែព្រឹត្តិការណ៍ដែលបានកត់ត្រាបន្ទាប់ពីបើកការកត់ត្រាសវនកម្មប៉ុណ្ណោះ។ ប្រវត្តិចាស់មិនត្រូវបានបង្កើតឡើងវិញទេ។",
+      settingsPreferenceSavedTheme: "បានរក្សាទុកចំណូលចិត្តរូបរាង។",
+      settingsPreferenceSavedLanguage: "បានរក្សាទុកចំណូលចិត្តភាសា។",
+      settingsPreferencesSaved: "បានរក្សាទុកចំណូលចិត្តរបស់អ្នក។",
+      settingsProfileUpdated: "បានធ្វើបច្ចុប្បន្នភាពប្រវត្តិរូបរបស់អ្នក។",
+      settingsPasswordChanged: "បានផ្លាស់ប្តូរពាក្យសម្ងាត់។",
+      settingsBackupCompleted: "បានបញ្ចប់ការបម្រុងទុក៖ បានរក្សាទុកកំណត់ត្រា {{count}}។",
+      settingsDownloadReady: "ឯកសាររបស់អ្នករួចរាល់សម្រាប់ទាញយក។",
+      settingsErrorPreferencesLoad: "មិនអាចផ្ទុកចំណូលចិត្តបានទេ។",
+      settingsErrorActivityLoad: "មិនអាចផ្ទុកសកម្មភាពបានទេ។",
+      settingsErrorAgencyLoad: "មិនអាចផ្ទុកការកំណត់ភ្នាក់ងារបានទេ។",
+      settingsErrorSystemLoad: "មិនអាចផ្ទុកស្ថានភាពប្រព័ន្ធបានទេ។",
+      settingsErrorBackupsLoad: "មិនអាចផ្ទុកប្រវត្តិការបម្រុងទុកបានទេ។",
+      settingsErrorPreferenceSave: "មិនអាចរក្សាទុកចំណូលចិត្តបានទេ។",
+      settingsErrorSettingsSave: "មិនអាចរក្សាទុកការកំណត់បានទេ។",
+      settingsErrorSettingsReset: "មិនអាចកំណត់ការកំណត់ឡើងវិញបានទេ។",
+      settingsErrorPreferencesSave: "មិនអាចរក្សាទុកចំណូលចិត្តបានទេ។",
+      settingsErrorProfileSave: "មិនអាចរក្សាទុកប្រវត្តិរូបបានទេ។",
+      settingsErrorPasswordChange: "មិនអាចផ្លាស់ប្តូរពាក្យសម្ងាត់បានទេ។",
+      settingsErrorBackup: "មិនអាចបញ្ចប់ការបម្រុងទុកបានទេ។",
+      settingsErrorDownload: "មិនអាចបង្កើតឯកសារទាញយកបានទេ។",
+      settingsErrorImageFormat: "សូមជ្រើសរើសរូបភាព PNG, JPEG ឬ WebP។",
+      settingsErrorImageSize: "រូបភាពត្រូវតែមានទំហំតូចជាង 2 MB។",
+      settingsErrorImageRead: "មិនអាចអានរូបភាពដែលបានជ្រើសរើសបានទេ។",
+      settingsErrorImageInvalid: "ទិន្នន័យរូបភាពមិនត្រឹមត្រូវទេ។",
+      settingsErrorImageContent: "មាតិកានៃរូបភាពមិនត្រូវនឹងប្រភេទឯកសាររបស់វាទេ។",
+      settingsErrorLanguage: "ភាសាត្រូវតែជា en ឬ kh។",
+      settingsErrorDateFormat: "ទម្រង់កាលបរិច្ឆេទមិនត្រូវបានគាំទ្រទេ។",
+      settingsErrorTimeZone: "មិនស្គាល់តំបន់ពេលវេលាទេ។",
+      settingsErrorPhone: "សូមបញ្ចូលលេខទូរស័ព្ទដែលត្រឹមត្រូវ។",
+      settingsErrorEmail: "សូមបញ្ចូលអាសយដ្ឋានអ៊ីមែលដែលត្រឹមត្រូវ។",
+      settingsErrorWebsite: "គេហទំព័រត្រូវចាប់ផ្តើមដោយ http:// ឬ https://។",
+      settingsErrorTheme: "រូបរាងត្រូវតែជា light ឬ dark។",
+      settingsErrorUnavailable: "មិនអាចប្រើការកំណត់បានទេ។",
+      settingsErrorNoSettings: "មិនបានផ្តល់ការកំណត់ទេ។",
+      settingsErrorGeneralReset: "មិនអាចកំណត់ការកំណត់ទូទៅឡើងវិញបានទេ។",
+      settingsErrorUserNotFound: "រកមិនឃើញអ្នកប្រើប្រាស់ទេ។",
+      settingsErrorNoProfileFields: "មិនបានផ្តល់វាលប្រវត្តិរូបទេ។",
+      settingsErrorNameEmpty: "ឈ្មោះមិនអាចទទេបានទេ។",
+      settingsErrorEmailInUse: "អាសយដ្ឋានអ៊ីមែលនេះកំពុងត្រូវបានប្រើប្រាស់។",
+      settingsErrorCurrentPassword: "ពាក្យសម្ងាត់បច្ចុប្បន្នមិនត្រឹមត្រូវទេ។",
+      settingsErrorChooseDifferentPassword: "សូមជ្រើសរើសពាក្យសម្ងាត់ផ្សេង។",
+      settingsErrorDatabaseBackup: "ការបម្រុងទុកមូលដ្ឋានទិន្នន័យបានបរាជ័យ។",
+      settingsErrorBackupHistory: "មិនអាចទាញយកប្រវត្តិការបម្រុងទុកបានទេ។",
+      settingsErrorBackupUnavailable: "មិនអាចប្រើច្បាប់ចម្លងបម្រុងទុកនេះបានទេ។",
+      settingsErrorBackupNotFound: "រកមិនឃើញច្បាប់ចម្លងបម្រុងទុកទេ។",
+      settingsErrorBackupFileNotFound: "រកមិនឃើញឯកសារបម្រុងទុកទេ។",
+      settingsErrorExport: "ការនាំចេញទិន្នន័យកម្មវិធីបានបរាជ័យ។",
+      settingsErrorActivityHistory: "មិនអាចទាញយកប្រវត្តិសកម្មភាពបានទេ។",
+      settingsErrorNetwork: "មិនអាចភ្ជាប់ទៅម៉ាស៊ីនមេបានទេ។ សូមពិនិត្យការតភ្ជាប់ ហើយព្យាយាមម្តងទៀត។",
+      settingsStatusConnected: "បានភ្ជាប់",
+      settingsStatusDisconnected: "បានផ្តាច់",
+      settingsStatusHealthy: "ដំណើរការល្អ",
+      settingsStatusConfigured: "បានកំណត់រចនាសម្ព័ន្ធ",
+      settingsStatusUnavailable: "មិនអាចប្រើបាន",
+      settingsStatusSuccess: "ជោគជ័យ",
+      settingsStatusCompleted: "បានបញ្ចប់",
+      settingsStatusFailed: "បរាជ័យ",
+      settingsStatusInProgress: "កំពុងដំណើរការ",
+      settingsTimezonePhnomPenh: "អាស៊ី / ភ្នំពេញ",
+      settingsTimezoneBangkok: "អាស៊ី / បាងកក",
+      settingsTimezoneSingapore: "អាស៊ី / សិង្ហបុរី",
+      settingsTimezoneNewYork: "អាមេរិក / ញូវយ៉ក",
+      visaReadinessAnalysis: "ការវិភាគភាពត្រៀមរួចរាល់ឯកសារពាក្យសុំ VISA",
+      readinessScoreDisclaimer: "ពិន្ទុនេះវាស់តែភាពត្រៀមរួចរាល់នៃឯកសារប៉ុណ្ណោះ។ វាមិនព្យាករណ៍ ឬធានាអំពីការសម្រេចចិត្តលើពាក្យសុំ VISA ទេ។",
+      documentReadinessScore: "ពិន្ទុភាពត្រៀមរួចរាល់ឯកសារ",
+      runAnalysisToCalculateReadiness: "ដំណើរការវិភាគដើម្បីគណនាភាពត្រៀមរួចរាល់",
+      noAnalysisResultsForApplication: "មិនទាន់មានលទ្ធផលវិភាគសម្រាប់ពាក្យសុំនេះទេ។",
+      analysisRecommendations: "អនុសាសន៍",
+      analyzing: "កំពុងវិភាគ…",
+      justificationNotApplicable: "មូលហេតុប្រសិនបើមិនអនុវត្ត",
+      checkingSession: "កំពុងពិនិត្យសម័យ…",
+      closeNavigation: "បិទការរុករក",
+      primaryNavigation: "ការរុករកចម្បង",
+      verificationAnalysisFailed: "មិនអាចដំណើរការវិភាគឯកសារបានទេ។",
+      applicationStatusSubmitted: "បានដាក់ស្នើ",
+      documentVerificationProgress: "វឌ្ឍនភាពនៃការផ្ទៀងផ្ទាត់ឯកសារ",
+      additionalDocuments: "ឯកសារបន្ថែម",
+      additionalDocumentsDescription: "បន្ថែមឯកសារគាំទ្រដែលមិនមានក្នុងបញ្ជីខាងលើ។",
+      addDocument: "បន្ថែមឯកសារ",
+      documentName: "ឈ្មោះឯកសារ",
+      enterDocumentName: "បញ្ចូលឈ្មោះឯកសារ",
+      uploadFile: "ផ្ទុកឯកសារឡើង",
+      dragDropFilesPrompt: "អូស និងទម្លាក់ឯកសារនៅទីនេះ ឬជ្រើសរើសឯកសារ។",
+      noFilesUploadedYet: "មិនទាន់មានឯកសារដែលបានផ្ទុកឡើងទេ។",
+      stepNumber: "ជំហាន {{number}}",
+      additionalApplicantInformation: "ព័ត៌មានបន្ថែមរបស់អ្នកដាក់ពាក្យ",
+      selectAnOption: "ជ្រើសរើសជម្រើសមួយ",
+      overallDocumentProgress: "វឌ្ឍនភាពឯកសារសរុប",
+      employmentType: "ប្រភេទការងារ",
+      selectEmploymentTypes: "ជ្រើសរើសប្រភេទការងារទាំងអស់ដែលអនុវត្តចំពោះអ្នក។",
+      selectEmploymentTypeForDocuments: "ជ្រើសរើសប្រភេទការងារ ដើម្បីមើលឯកសារដែលត្រូវការ។",
+      back: "ត្រឡប់ក្រោយ",
+      continue: "បន្ត",
+      applicationSteps: "ជំហាននៃពាក្យសុំ",
+      requiredDocumentsProgress: "{{completed}}/{{total}} ឯកសារដែលត្រូវការ · {{percent}}%",
+      requiredDocumentsCompleted: "ឯកសារដែលត្រូវការបានបញ្ចប់៖ {{completed}}/{{total}} · នៅសល់៖ {{remaining}}",
+      documentCategoryPersonal: "ឯកសារផ្ទាល់ខ្លួន",
+      documentCategoryEmployment: "ឯកសារការងារ",
+      documentCategoryFamily: "ឯកសារគ្រួសារ",
+      documentCategoryOther: "ឯកសារផ្សេងៗ",
+      employmentSubcategoryEmployee: "និយោជិត",
+      employmentSubcategoryCompany: "ម្ចាស់ក្រុមហ៊ុន",
+      employmentSubcategoryBusinessOwner: "ម្ចាស់អាជីវកម្ម",
+      verificationDocumentList: "បញ្ជីឯកសារ",
+      uploadedFilesVerificationState: "ឯកសារដែលបានផ្ទុកឡើង និងស្ថានភាពផ្ទៀងផ្ទាត់បច្ចុប្បន្ន",
+      documentPreview: "មើលឯកសារជាមុន",
+      imagePreviewCouldNotLoad: "មិនអាចផ្ទុកការមើលរូបភាពជាមុនបានទេ។",
+      previewUnavailableFileType: "មិនអាចមើលឯកសារប្រភេទនេះជាមុនបានទេ។",
+      reportDetails: "ព័ត៌មានលម្អិតរបាយការណ៍",
+      reportDate: "កាលបរិច្ឆេទ",
+      reportId: "លេខសម្គាល់របាយការណ៍",
+      reviewedBy: "បានពិនិត្យដោយ",
+      receiptLabel: "វិក្កយបត្រ",
+      reportVerificationStatus: "ស្ថានភាពផ្ទៀងផ្ទាត់",
+      reportSubmissionCompleteness: "ភាពពេញលេញនៃការដាក់ស្នើឯកសារ",
+      pendingReview: "កំពុងរង់ចាំការពិនិត្យ",
+      rejectedDocuments: "ឯកសារដែលត្រូវបានបដិសេធ",
+      submittedRequiredDocuments: "ឯកសារចាំបាច់ដែលបានដាក់ស្នើ",
+      bankOcrExtractionReview: "ការត្រួតពិនិត្យ OCR និងការស្រង់ទិន្នន័យ",
+      bankRecognitionReviewWarning: "បញ្ហាក្នុងការសម្គាល់នេះត្រូវការការពិនិត្យពីបុគ្គលិក។ បញ្ហានេះមិនមែនជាការរកឃើញការក្លែងបន្លំ ឬការបរាជ័យក្នុងការផ្ទៀងផ្ទាត់ភាពត្រឹមត្រូវដោយខ្លួនឯងទេ។",
+      bankInspectMapColumns: "ពិនិត្យទំព័រ {{page}} និងផ្គូផ្គងជួរឈរចំនួនទឹកប្រាក់ដែលបានស្រង់ចេញ។",
+      bankReviewReason: "មូលហេតុនៃការពិនិត្យ",
+      bankConfirmPageMapping: "បញ្ជាក់ទំព័រ {{page}} និងការផ្គូផ្គងជួរឈរ",
+      bankAdditionalVerificationItems_one: "មានធាតុផ្ទៀងផ្ទាត់បន្ថែម {{count}}",
+      bankAdditionalVerificationItems_other: "មានធាតុផ្ទៀងផ្ទាត់បន្ថែម {{count}}",
+      bankAdditionalVerificationItems: "មានធាតុផ្ទៀងផ្ទាត់បន្ថែម {{count}}",
+      bankUnresolvedEvidenceItems_one: "មានភស្តុតាងមិនទាន់ដោះស្រាយ {{count}}",
+      bankUnresolvedEvidenceItems_other: "មានភស្តុតាងមិនទាន់ដោះស្រាយ {{count}}",
+      bankUnresolvedEvidenceItems: "មានភស្តុតាងមិនទាន់ដោះស្រាយ {{count}}",
+      bankVerifyStatement: "ផ្ទៀងផ្ទាត់របាយការណ៍ធនាគារ",
+      bankStatementVerified: "របាយការណ៍ធនាគារនេះត្រូវបានផ្ទៀងផ្ទាត់ហើយ។",
+      bankVerificationReadinessUnavailable: "មិនអាចពិនិត្យភាពត្រៀមរួចរាល់សម្រាប់ការផ្ទៀងផ្ទាត់បានទេ។ សូមធ្វើបច្ចុប្បន្នភាពរបាយការណ៍ ហើយព្យាយាមម្តងទៀត។",
+      bankFinalizeReady: "ការសម្រេចចិត្តសម្រាប់ប្រតិបត្តិការដែលមានសញ្ញាសម្គាល់ទាំងអស់ត្រូវបានរក្សាទុកហើយ។ អ្នកអាចបញ្ចប់ការផ្ទៀងផ្ទាត់របាយការណ៍នេះបាន។",
+      bankFlaggedNeedDecision_one: "នៅមានប្រតិបត្តិការដែលមានសញ្ញាសម្គាល់ {{count}} ត្រូវការការសម្រេចចិត្តដែលបានរក្សាទុក។",
+      bankFlaggedNeedDecision_other: "នៅមានប្រតិបត្តិការដែលមានសញ្ញាសម្គាល់ {{count}} ត្រូវការការសម្រេចចិត្តដែលបានរក្សាទុក។",
+      bankFlaggedNeedDecision: "នៅមានប្រតិបត្តិការដែលមានសញ្ញាសម្គាល់ {{count}} ត្រូវការការសម្រេចចិត្តដែលបានរក្សាទុក។",
+      bankResolveRemainingItems: "សូមដោះស្រាយធាតុផ្ទៀងផ្ទាត់ដែលនៅសល់ ដើម្បីអាចបញ្ចប់បាន។",
+      bankVerificationNotEligible: "បច្ចុប្បន្នមិនអាចផ្ទៀងផ្ទាត់របាយការណ៍ធនាគារបានទេ។",
+      bankConfirm: "បញ្ជាក់",
+      bankViewAllTransactions: "មើលប្រតិបត្តិការទាំងអស់",
+      bankLimitedHistoryWarning: "ប្រវត្តិមានកំណត់៖ ពិន្ទុអានរបាយការណ៍នេះជាបណ្តោះអាសន្ន។ ការបញ្ជាក់ធនាគារតាមស្តង់ដារត្រូវការទិន្នន័យពេញលេញយ៉ាងតិច 60 ថ្ងៃ។",
+      bankScoreWithheldWarning: "មិនបង្ហាញពិន្ទុទេ ខណៈភស្តុតាងហិរញ្ញវត្ថុមិនទាន់ដោះស្រាយរួច។ សូចនាករដែលបង្ហាញមិនទាន់បានផ្ទៀងផ្ទាត់ទេ។",
+      bankColumn: "ជួរឈរ",
+      statementSourcePage: "ទំព័រប្រភពរបាយការណ៍ {{page}}",
+      verifying: "កំពុងផ្ទៀងផ្ទាត់…",
+      bankStaffReviewNoteRequired: "ត្រូវការកំណត់សម្គាល់ពិនិត្យរបស់បុគ្គលិក នៅពេលជ្រើសរើស «ផ្សេងៗ»។",
+      bankTransactionReviewAuditHistory: "ប្រវត្តិសវនកម្មការពិនិត្យប្រតិបត្តិការ",
+      bankLowTransactionBalancesInfo: "សមតុល្យប្រតិបត្តិការទាប · សម្រាប់ព័ត៌មាន",
+      bankInformationalNoDeduction: "សម្រាប់ព័ត៌មានប៉ុណ្ណោះ · មិនដកពិន្ទុទេ",
+      bankOcrStatementPeriod: "OCR និងរយៈពេលរបាយការណ៍",
+      bankMonthlyFinancialSummary: "សង្ខេបហិរញ្ញវត្ថុប្រចាំខែ",
+      bankBelowMinimumManualReview: "ក្រោមកម្រិតអប្បបរមា · ត្រូវការការពិនិត្យដោយបុគ្គលិក",
+      bankMonthlyEvidenceUnavailable: "មិនមានភស្តុតាងប្រចាំខែទេ។",
+      bankAccountHolderPrivacyNote: "ឈ្មោះដែលបានស្រង់ចេញត្រូវបានរក្សាទុកសម្រាប់សវនកម្ម។ វាមិនត្រូវបានប្រៀបធៀបជាមួយឈ្មោះអ្នកដាក់ពាក្យ ឬចាត់ទុកជាភស្តុតាងនៃកម្មសិទ្ធិស្របច្បាប់ទេ។",
+      bankTransactionHistory: "ប្រវត្តិប្រតិបត្តិការ",
+      bankColumnMapping: "ជួរឈរ",
+      bankReviewHistoryCount: "ប្រវត្តិពិនិត្យ ({{count}})",
+      reqUnableLoadCountries: "មិនអាចផ្ទុកប្រទេសបានទេ",
+      reqUnableLoadRequirements: "មិនអាចផ្ទុកតម្រូវការបានទេ",
+      reqUnableLoadVisaTypes: "មិនអាចផ្ទុកប្រភេទ VISA បានទេ",
+      reqCountryUpdated: "បានធ្វើបច្ចុប្បន្នភាពប្រទេស",
+      reqCountryCreated: "បានបង្កើតប្រទេស",
+      reqUnableSaveCountry: "មិនអាចរក្សាទុកប្រទេសបានទេ",
+      reqUnableUpdateCountryStatus: "មិនអាចធ្វើបច្ចុប្បន្នភាពស្ថានភាពប្រទេសបានទេ",
+      reqVisaTypeSaved: "បានរក្សាទុកប្រភេទ VISA · {{code}}",
+      reqUnableSaveVisaType: "មិនអាចរក្សាទុកប្រភេទ VISA បានទេ",
+      reqVisaTypeUpdated: "បានធ្វើបច្ចុប្បន្នភាពប្រភេទ VISA",
+      reqUnableArchiveVisaType: "មិនអាចរក្សាទុកប្រភេទ VISA ក្នុងប័ណ្ណសារបានទេ",
+      reqVisaTypeDeleted: "បានលុបប្រភេទ VISA",
+      reqUnableDeleteVisaType: "មិនអាចលុបប្រភេទ VISA បានទេ",
+      reqDuplicatedRequirements: "បានចម្លងជាមួយតម្រូវការឯករាជ្យ {{count}}",
+      reqUnableDuplicateVisaType: "មិនអាចចម្លងប្រភេទ VISA បានទេ",
+      reqSelectActiveVisaType: "សូមជ្រើសរើសប្រភេទ VISA ដែលសកម្ម មុនពេលរក្សាទុកតម្រូវការ",
+      reqRequirementUpdated: "បានធ្វើបច្ចុប្បន្នភាពតម្រូវការ",
+      reqRequirementAdded: "បានបន្ថែមតម្រូវការ",
+      reqUnableSaveRequirement: "មិនអាចរក្សាទុកតម្រូវការបានទេ",
+      reqConfirmDeleteRequirement: "លុប ឬទុក {{name}} ក្នុងប័ណ្ណសារមែនទេ?",
+      reqRequirementRemoved: "បានដកតម្រូវការ",
+      reqUnableDeleteRequirement: "មិនអាចលុបតម្រូវការបានទេ",
+      reqUnableLoadHistory: "មិនអាចផ្ទុកប្រវត្តិកំណែបានទេ",
+      reqCountryManagement: "ការគ្រប់គ្រងប្រទេស",
+      reqIsoCountryCode: "លេខកូដប្រទេស ISO",
+      reqFlagEmoji: "រូបអារម្មណ៍ទង់ជាតិ",
+      reqCountryFlag: "ទង់ជាតិប្រទេស",
+      reqSaveCountry: "រក្សាទុកប្រទេស",
+      reqAddCountry: "បន្ថែមប្រទេស",
+      reqVisaTypeManagement: "ការគ្រប់គ្រងប្រភេទ VISA",
+      reqDaysAllowedStay: "ថ្ងៃស្នាក់នៅដែលអនុញ្ញាត",
+      reqVisaClassOrStatus: "ថ្នាក់ ឬលេខកូដស្ថានភាព VISA",
+      reqApplicantNationality: "សញ្ជាតិអ្នកដាក់ពាក្យ",
+      reqApplicantNationalityExample: "សញ្ជាតិអ្នកដាក់ពាក្យ (KHM)",
+      reqOfficialSourceOptional: "តំណប្រភពផ្លូវការ (ស្រេចចិត្ត)",
+      reqSaveVisaType: "រក្សាទុកប្រភេទ VISA",
+      reqCreateVisaTypeGenerateId: "បង្កើតប្រភេទ VISA និងបង្កើត ID",
+      reqLoadingVisaTypes: "កំពុងផ្ទុកប្រភេទ VISA…",
+      reqEditRequirement: "កែសម្រួលតម្រូវការ",
+      reqAddRequirement: "បន្ថែមតម្រូវការ",
+      reqSelectVisaTypeAbove: "ជ្រើសរើសប្រភេទ VISA ខាងលើ",
+      reqArchivedVisaTypeCannotReceiveRequirements: "ប្រភេទ VISA ដែលបានទុកក្នុងប័ណ្ណសារមិនអាចទទួលតម្រូវការថ្មីបានទេ។ សូមធ្វើឱ្យវាសកម្មជាមុន។",
+      reqAllowedFormats: "ទម្រង់ឯកសារដែលអនុញ្ញាត",
+      reqAllowedFormatsCommaSeparated: "ទម្រង់ដែលអនុញ្ញាត បំបែកដោយសញ្ញាក្បៀស",
+      reqDisplayOrder: "លំដាប់បង្ហាញ",
+      reqRequirementStatus: "ស្ថានភាពតម្រូវការ",
+      reqOfficialRequirementSource: "ប្រភពផ្លូវការនៃតម្រូវការ",
+      reqAllowMultipleFiles: "អនុញ្ញាតឯកសារច្រើន",
+      reqApplicantPhotoRules: "លក្ខខណ្ឌរូបថតអ្នកដាក់ពាក្យ",
+      reqMinimumWidthPixels: "ទទឹងអប្បបរមា (ភីកសែល)",
+      reqMinimumHeightPixels: "កម្ពស់អប្បបរមា (ភីកសែល)",
+      reqMinimumClarityScore: "ពិន្ទុភាពច្បាស់អប្បបរមា",
+      reqMinimumBrightness: "ពន្លឺអប្បបរមា (0-255)",
+      reqMaximumBrightness: "ពន្លឺអតិបរមា (0-255)",
+      reqFaceCenterTolerance: "កម្រិតអនុគ្រោះទីតាំងកណ្តាលមុខ (0-0.5)",
+      reqMinimumFaceHeightRatio: "សមាមាត្រកម្ពស់មុខអប្បបរមា (0-1)",
+      reqAlwaysRequireManualReview: "តម្រូវឱ្យមានការពិនិត្យដោយបុគ្គលិកជានិច្ច",
+      reqFaceDetectionDisclaimer: "ការរកឃើញមុខពិនិត្យតែប្លង់រូបថតប៉ុណ្ណោះ មិនបញ្ជាក់អត្តសញ្ញាណ ឬភាពត្រឹមត្រូវទេ។",
+      reqSaveRequirement: "រក្សាទុកតម្រូវការ",
+      reqNoRequirementsConfigured: "មិនទាន់បានកំណត់តម្រូវការសម្រាប់ប្រភេទ VISA នេះទេ។",
+      reqRequirementVersionHistory: "ប្រវត្តិកំណែតម្រូវការ",
+      reqDeleteVisaTypeQuestion: "លុបប្រភេទ VISA មែនទេ?",
+      reqAboutToDelete: "អ្នកហៀបនឹងលុប",
+      reqReferencedTypesArchived: "ប្រភេទដែលមានការយោងនឹងត្រូវបានទុកក្នុងប័ណ្ណសារដោយសុវត្ថិភាព ជំនួសឱ្យការលុបជាអចិន្ត្រៃយ៍។",
+      reqMultipleFiles: "ឯកសារច្រើន",
+      reqOneFile: "ឯកសារមួយ",
+      reqSelectDocumentSection: "ជ្រើសរើសផ្នែកឯកសារ",
+      reqSelectEmploymentSubcategory: "ជ្រើសរើសប្រភេទរងការងារ",
+      reqMaximumBankFiles: "ចំនួនឯកសាររបាយការណ៍ធនាគារអតិបរមា (1-3)",
+      reqTransactionReviewThresholds: "កម្រិតសម្រាប់ពិនិត្យប្រតិបត្តិការ",
+      reqTransactionReviewHelp: "ប្រាក់ចូល និងប្រាក់ចេញនឹងត្រូវសម្គាល់នៅកម្រិតស្មើ ឬលើសកម្រិតកំណត់។ សមតុល្យនឹងត្រូវសម្គាល់នៅក្រោមកម្រិតនោះ។ ទុកវាលណាមួយឱ្យនៅទទេ ដើម្បីប្រើតម្លៃលំនាំដើមរបស់ប្រព័ន្ធ។ ការកំណត់ទាំងនេះអនុវត្តតែចំពោះលេខកូដ VISA នេះប៉ុណ្ណោះ។",
+      reqMoneyInThreshold: "កម្រិតប្រាក់ចូល (USD)",
+      reqMoneyOutThreshold: "កម្រិតប្រាក់ចេញ (USD)",
+      reqLowBalanceThreshold: "កម្រិតសមតុល្យទាប (USD)",
+      reqActive: "សកម្ម",
+      reqInactive: "អសកម្ម",
+      reqRequired: "ចាំបាច់",
+      reqOptional: "ស្រេចចិត្ត",
+      reqSavedSnapshotDescription: "ការផ្លាស់ប្តូរអនុវត្តចំពោះពាក្យស្នើសុំថ្មី។ ករណីដែលមានស្រាប់នឹងរក្សាទុកច្បាប់ចម្លងពិន្ទុដែលបានរក្សាទុក លុះត្រាតែមានការគណនាឡើងវិញដោយជាក់លាក់។",
+      reqActiveMaximumPoints: "ពិន្ទុអតិបរមាសម្រាប់តម្រូវការសកម្ម",
+      reqRemainingPoints: "នៅសល់៖ {{points}}",
+      reqVisaProgramDirectory: "បញ្ជីកម្មវិធី VISA",
+      reqSearchCountries: "ស្វែងរកប្រទេស",
+      reqBankStatement: "របាយការណ៍ធនាគារ",
+      reqNoSectionSelected: "មិនទាន់បានជ្រើសរើសផ្នែក",
+      bankUnavailable: "មិនមានទិន្នន័យ",
+      bankDateUnavailable: "មិនមានកាលបរិច្ឆេទ",
+      bankTransactionActivity: "សកម្មភាពប្រតិបត្តិការ",
+      bankBalanceUnavailable: "មិនមានសមតុល្យ",
+      bankAnalysisUnavailable: "ការវិភាគ ABA មិនទាន់មានទេ។ សូមបញ្ចប់ដំណើរការឯកសារ ឬព្យាយាមម្តងទៀត។",
+      bankTransactionUnavailable: "ប្រតិបត្តិការនេះលែងមាននៅក្នុងទិដ្ឋភាពទាំងអស់ទៀតហើយ។ សូមធ្វើបច្ចុប្បន្នភាពបញ្ជីប្រតិបត្តិការ ហើយព្យាយាមម្តងទៀត។",
+      bankVerificationFailed: "មិនអាចបញ្ចប់ការផ្ទៀងផ្ទាត់របាយការណ៍ធនាគារបានទេ។",
+      bankApplicationScore: "ពិន្ទុពាក្យស្នើសុំ",
+      bankOverallVerification: "ការផ្ទៀងផ្ទាត់សរុប",
+      bankMissingRequiredDocuments: "ឯកសារចាំបាច់ដែលខ្វះ",
+      bankComponentEndingBalance: "សមតុល្យចុងក្រោយ",
+      bankComponentStartingBalance: "សមតុល្យដើម",
+      bankComponentTransactionHistory: "ប្រវត្តិប្រតិបត្តិការ",
+      bankComponentTransactionPeriod: "រយៈពេលប្រតិបត្តិការ",
+      bankCalculatedFinancialScore: "ពិន្ទុហិរញ្ញវត្ថុធនាគារ (បានគណនា)",
+      bankUnavailableScore: "មិនមានទិន្នន័យ / {{maximum}}",
+      reqDeactivate: "បិទដំណើរការ",
+      reqWorking: "កំពុងដំណើរការ…",
+      reqRequirementCount: "តម្រូវការ {{count}}",
+      reqRefreshing: "កំពុងធ្វើបច្ចុប្បន្នភាព…",
+      reqDocumentSection: "ផ្នែកឯកសារ",
+      reqEmploymentSubcategory: "ប្រភេទរងការងារ",
+      reqDocumentCategoryType: "ប្រភេទ / ចំណាត់ថ្នាក់ឯកសារ",
+      reqIso2Example: "ISO-2 (JP)",
+      reqConditional: "មានលក្ខខណ្ឌ",
+      reqApplicable: "អនុវត្ត",
+      reqSource: "ប្រភព",
+      reqNotProvided: "មិនបានផ្តល់",
+      reqNotSpecified: "មិនបានបញ្ជាក់",
+      reqFormat: "ទម្រង់",
+      reqDisabled: "បានបិទ",
+      reqHistory: "ប្រវត្តិ",
+      reqAdministrator: "អ្នកគ្រប់គ្រងប្រព័ន្ធ",
     },
   },
 };
 
+const storedLanguage = localStorage.getItem("lang") === "kh" ? "kh" : "en";
+const englishTranslationKeys = Object.keys(resources.en.translation);
+const missingTranslationKeys = Object.fromEntries(
+  Object.keys(resources).map((language) => [
+    language,
+    englishTranslationKeys.filter(
+      (key) => !Object.hasOwn(resources[language].translation, key),
+    ),
+  ]),
+);
+const emptyTranslationKeys = Object.fromEntries(
+  Object.entries(resources).map(([language, resource]) => [
+    language,
+    Object.entries(resource.translation)
+      .filter(([, value]) => typeof value !== "string" || !value.trim())
+      .map(([key]) => key),
+  ]),
+);
+
+if (import.meta.env.DEV) {
+  for (const [language, keys] of Object.entries(missingTranslationKeys)) {
+    if (keys.length) {
+      console.warn(
+        `Missing ${language} translations: ${keys.join(", ")}`,
+      );
+    }
+  }
+  for (const [language, keys] of Object.entries(emptyTranslationKeys)) {
+    if (keys.length) {
+      console.warn(`Empty ${language} translations: ${keys.join(", ")}`);
+    }
+  }
+}
+
 i18n.use(initReactI18next).init({
   resources,
-  lng: localStorage.getItem("lang") || "en",
-  fallbackLng: "en",
+  lng: storedLanguage,
+  fallbackLng: false,
+  saveMissing: import.meta.env.DEV,
+  missingKeyHandler: (languages, namespace, key) => {
+    if (import.meta.env.DEV) {
+      console.warn(
+        `Missing i18n key "${key}" in namespace "${namespace}" for ${languages.join(", ")}.`,
+      );
+    }
+  },
   interpolation: { escapeValue: false },
 });
+
+const applyDocumentLanguage = (language) => {
+  document.documentElement.lang = language === "kh" ? "km" : "en";
+};
+applyDocumentLanguage(storedLanguage);
+i18n.on("languageChanged", applyDocumentLanguage);
 
 const sidebarItems = [
   { key: "dashboard", labelKey: "dashboard", icon: LayoutDashboard },
   { key: "applications", labelKey: "applications", icon: BriefcaseBusiness },
   { key: "requirements", labelKey: "requirements", icon: FolderCog },
-  { key: "reports", labelKey: "reports", icon: FileText },
-  { key: "users", labelKey: "users", icon: UserRound },
+  { key: "reports", labelKey: "reports", icon: FileCheck },
+  { key: "users", labelKey: "users", icon: Users },
   { key: "settings", labelKey: "settings", icon: Settings },
 ];
 
-function AppShell({ onLogout, profile = {} }) {
+function AppShell({ onLogout, onProfileChange, profile = {} }) {
   const { t, i18n: i18nInstance } = useTranslation();
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth >= 1024);
-  const [darkMode, setDarkMode] = useState(false);
+  const [darkMode, setDarkMode] = useState(() => localStorage.getItem("theme") === "dark");
+  const [preferences, setPreferences] = useState({
+    language: storedLanguage,
+    theme: localStorage.getItem("theme") || "light",
+    dateFormat: "YYYY-MM-DD",
+    timezone: "Asia/Phnom_Penh",
+    notifications: {},
+  });
+  const [branding, setBranding] = useState({ general: {}, agency: {} });
+  const [shellError, setShellError] = useState("");
   const isAdmin = String(profile.role || "").toUpperCase() === "ADMIN";
+  const isStaff = ["ADMIN", "STAFF"].includes(String(profile.role || "").toUpperCase());
+
+  const applyPreferences = useCallback((next) => {
+    const normalized = {
+      ...next,
+      language: next.language === "kh" ? "kh" : "en",
+    };
+    setPreferences(normalized);
+    setDarkMode(normalized.theme === "dark");
+    localStorage.setItem("theme", normalized.theme);
+    localStorage.setItem("lang", normalized.language);
+    if (i18nInstance.language !== normalized.language) {
+      void i18nInstance.changeLanguage(normalized.language);
+    }
+  }, [i18nInstance]);
+
+  const persistPreferences = useCallback(async (patch) => {
+    const next = { ...preferences, ...patch };
+    applyPreferences(next);
+    setShellError("");
+    try {
+      const response = await api.put("/settings/preferences", next);
+      applyPreferences({ ...next, ...response.data });
+    } catch (error) {
+      setShellError(error?.response?.data?.message || error?.message || t("preferenceCouldNotBeSaved"));
+    }
+  }, [applyPreferences, preferences, t]);
+
+  useEffect(() => {
+    let active = true;
+    const requests = [api.get("/settings/preferences")];
+    if (isStaff) requests.push(api.get("/settings/global"));
+    Promise.allSettled(requests).then((results) => {
+      if (!active) return;
+      const preferenceResult = results[0];
+      if (preferenceResult.status === "fulfilled") {
+        const next = preferenceResult.value.data;
+        applyPreferences(next);
+      }
+      if (isStaff && results[1].status === "fulfilled") {
+        setBranding({
+          general: results[1].value.data.general || {},
+          agency: results[1].value.data.agency || {},
+        });
+      }
+    });
+    return () => { active = false; };
+  }, [applyPreferences, isStaff]);
 
   useEffect(() => {
     const handleResize = () => {
@@ -1409,12 +3056,6 @@ function AppShell({ onLogout, profile = {} }) {
     return () => window.removeEventListener("resize", handleResize);
   }, []);
 
-  const handleLanguageToggle = () => {
-    const nextLang = i18nInstance.language === "en" ? "kh" : "en";
-    i18nInstance.changeLanguage(nextLang);
-    localStorage.setItem("lang", nextLang);
-  };
-
   return (
     <div className={`workspace-ui ${darkMode ? "theme-dark" : "theme-light"}`}>
       <div className="h-screen overflow-hidden bg-slate-100 text-slate-900">
@@ -1422,46 +3063,60 @@ function AppShell({ onLogout, profile = {} }) {
           {sidebarOpen && (
             <button
               type="button"
-              aria-label="Close navigation"
+              aria-label={t("closeNavigation")}
               className="fixed inset-0 z-30 bg-slate-950/45 lg:hidden"
               onClick={() => setSidebarOpen(false)}
             />
           )}
-          <aside data-workspace-nav
-            className={`${sidebarOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0 lg:w-24"} fixed inset-y-0 left-0 z-40 w-[min(86vw,18rem)] shrink-0 border-r border-slate-200 bg-white/95 shadow-xl backdrop-blur transition-all duration-200 lg:sticky lg:top-0 lg:z-auto lg:h-screen lg:w-72 lg:translate-x-0 lg:self-start lg:shadow-sm`}
+          <aside
+            data-workspace-nav
+            className={`workspace-sidebar fixed inset-y-0 left-0 z-40 shrink-0 transition-all duration-200 lg:sticky lg:top-0 lg:z-auto lg:h-screen lg:self-start ${
+              sidebarOpen
+                ? "is-expanded translate-x-0"
+                : "is-collapsed -translate-x-full lg:translate-x-0"
+            }`}
           >
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-4">
-              <div className="flex items-center gap-3 overflow-hidden">
+            <div className="workspace-sidebar__brand">
+              <div className="workspace-sidebar__identity">
                 <img
-                  src="/global-eagle-logo.jpg"
-                  alt="Global Eagle"
-                  className="h-10 w-10 shrink-0 rounded-lg bg-black object-contain"
+                  src={branding.agency.logoDataUrl || "/global-eagle-logo.jpg"}
+                  alt={
+                    branding.agency.name
+                      ? `${branding.agency.name} logo`
+                      : "Global Eagle logo"
+                  }
+                  className="workspace-sidebar__logo"
                 />
-                {sidebarOpen && (
-                  <div className="font-semibold text-slate-800">
-                    {t("appName")}
-                  </div>
-                )}
+                <div
+                  className={`workspace-sidebar__brand-copy ${
+                    sidebarOpen ? "is-visible" : ""
+                  }`}
+                  aria-hidden={!sidebarOpen}
+                >
+                  <strong>GLOBAL EAGLE</strong>
+                  <span>{branding.general.appName || "AGENCY WORKSPACE"}</span>
+                </div>
               </div>
-              <button
-                aria-label={sidebarOpen ? "Close navigation" : "Open navigation"}
-                className="rounded-md p-2 text-slate-500 hover:bg-slate-100 lg:hidden"
-                onClick={() => setSidebarOpen((prev) => !prev)}
-              >
-                <X className="h-5 w-5" />
-              </button>
-              <button
-                aria-label="Toggle compact navigation"
-                className="hidden rounded-md p-2 text-slate-500 hover:bg-slate-100 lg:block"
-                onClick={() => setSidebarOpen((prev) => !prev)}
-              >
-                <ChevronDown
-                  className={`h-4 w-4 transition-transform ${sidebarOpen ? "rotate-0" : "rotate-180"}`}
-                />
-              </button>
+              {sidebarOpen && (
+                <button
+                  aria-label={t("closeNavigation")}
+                  aria-controls="workspace-primary-navigation"
+                  aria-expanded={sidebarOpen}
+                  className="workspace-sidebar__collapse"
+                  onClick={() => setSidebarOpen(false)}
+                  title={t("closeNavigation")}
+                  type="button"
+                >
+                  <Menu aria-hidden="true" size={17} strokeWidth={1.9} />
+                </button>
+              )}
             </div>
 
-            <nav className="space-y-1 px-3 py-4">
+            <nav
+              aria-label={t("primaryNavigation")}
+              className="workspace-sidebar__navigation"
+              id="workspace-primary-navigation"
+            >
               {sidebarItems
                 .filter(({ key }) => key !== "users" || isAdmin)
                 .map(({ key, labelKey, icon: Icon }) => (
@@ -1469,15 +3124,29 @@ function AppShell({ onLogout, profile = {} }) {
                     key={key}
                     to={`/${key === "dashboard" ? "" : key}`}
                     end={key === "dashboard"}
+                    aria-label={t(labelKey)}
+                    title={!sidebarOpen ? t(labelKey) : undefined}
                     className={({ isActive }) =>
-                      `flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${isActive ? "bg-blue-50 text-blue-700" : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"} ${!sidebarOpen ? "justify-center px-0" : ""}`
+                      `workspace-nav-link${isActive ? " is-active" : ""}${
+                        sidebarOpen ? "" : " is-collapsed"
+                      }`
                     }
                     onClick={() => {
                       if (window.innerWidth < 1024) setSidebarOpen(false);
                     }}
                   >
-                    <Icon className="h-5 w-5" />
-                    {sidebarOpen && t(labelKey)}
+                    <Icon
+                      aria-hidden="true"
+                      className="workspace-nav-icon"
+                      size={20}
+                      strokeWidth={1.9}
+                    />
+                    <span
+                      aria-hidden={!sidebarOpen}
+                      className="workspace-nav-label"
+                    >
+                      {t(labelKey)}
+                    </span>
                   </NavLink>
                 ))}
             </nav>
@@ -1486,17 +3155,49 @@ function AppShell({ onLogout, profile = {} }) {
           <main className="h-full min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
             <header className="workspace-toolbar">
               <div className="flex items-center gap-3">
-                <button type="button" aria-label="Open navigation" className="lg:hidden" onClick={() => setSidebarOpen(true)}><Menu size={20}/></button>
-                <span className="workspace-name">Global Eagle <span>Agency workspace</span></span>
+                {!sidebarOpen && (
+                  <button
+                    type="button"
+                    aria-label={t("openNavigation")}
+                    aria-controls="workspace-primary-navigation"
+                    aria-expanded={sidebarOpen}
+                    className="workspace-mobile-menu"
+                    onClick={() => setSidebarOpen(true)}
+                  >
+                    <Menu aria-hidden="true" size={20} strokeWidth={1.9} />
+                  </button>
+                )}
+                <span
+                  className={`workspace-name${sidebarOpen ? " is-sidebar-visible" : ""}`}
+                >
+                  {branding.agency.name || "GLOBAL EAGLE"}{" "}
+                  <span>
+                    {branding.general.appName || t("agencyWorkspace")}
+                  </span>
+                </span>
               </div>
               <div className="workspace-account">
-                <button type="button" onClick={handleLanguageToggle} aria-label={t("language")}>{i18nInstance.language === "kh" ? "ខ្មែរ" : "EN"}</button>
-                <button type="button" onClick={() => setDarkMode(previous => !previous)} aria-label={darkMode ? t("switchToLight") : t("switchToDark")}>{darkMode ? "Light" : "Dark"}</button>
+                <label className="sr-only" htmlFor="workspace-language">
+                  {t("chooseLanguage")}
+                </label>
+                <select
+                  id="workspace-language"
+                  className="workspace-language-select"
+                  value={i18nInstance.language === "kh" ? "kh" : "en"}
+                  onChange={(event) =>
+                    void persistPreferences({ language: event.target.value })
+                  }
+                >
+                  <option value="kh">{t("languageKhmer")}</option>
+                  <option value="en">{t("languageEnglish")}</option>
+                </select>
+                <button type="button" onClick={() => void persistPreferences({ theme: darkMode ? "light" : "dark" })} aria-label={darkMode ? t("switchToLight") : t("switchToDark")}>{darkMode ? t("light") : t("dark")}</button>
                 <span className="workspace-user">{profile.name || t("account")}</span>
                 <button type="button" onClick={onLogout}>{t("logout")}</button>
               </div>
             </header>
 
+            {shellError && <p role="alert" className="mx-6 mt-3 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{shellError}</p>}
             <div className="workspace-content min-h-full min-w-0">
               <Routes>
                 <Route path="/" element={<DashboardPage profile={profile} />} />
@@ -1531,7 +3232,14 @@ function AppShell({ onLogout, profile = {} }) {
                 />
                 <Route
                   path="/settings"
-                  element={<SettingsPage profile={profile} />}
+                  element={
+                    <SettingsPage
+                      profile={profile}
+                      onPreferencesChange={applyPreferences}
+                      onProfileChange={onProfileChange}
+                      onGlobalSettingsChange={setBranding}
+                    />
+                  }
                 />
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>
@@ -1922,8 +3630,7 @@ function VerificationPage() {
       setHistory((current) => [response.data.verification, ...current]);
     } catch (requestError) {
       setError(
-        requestError?.response?.data?.message ||
-          "Unable to run document analysis",
+        requestError?.response?.data?.message || t("verificationAnalysisFailed"),
       );
     } finally {
       verificationInFlight.current = false;
@@ -1939,16 +3646,16 @@ function VerificationPage() {
             {t("verification")}
           </p>
           <h1 className="mt-2 text-3xl font-bold text-slate-900">
-            Visa Readiness Analysis
+          {t("visaReadinessAnalysis")}
           </h1>
         </div>
         <select
-          aria-label="Select application"
+          aria-label={t("selectApplication")}
           className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
           value={applicationId}
           onChange={(event) => setApplicationId(event.target.value)}
         >
-          <option value="">Select application</option>
+          <option value="">{t("selectApplication")}</option>
           {applications.map((application) => (
             <option key={application._id} value={application._id}>
               {application.applicationNumber} · {application.destination}
@@ -1957,10 +3664,7 @@ function VerificationPage() {
         </select>
       </div>
 
-      <p className="text-sm text-slate-500">
-        This score measures document readiness only. It does not predict or
-        guarantee a visa decision.
-      </p>
+      <p className="text-sm text-slate-500">{t("readinessScoreDisclaimer")}</p>
       {error && (
         <div
           role="alert"
@@ -2059,21 +3763,17 @@ function VerificationPage() {
               <ShieldCheck className="h-6 w-6" />
             </div>
             <div>
-              <div className="text-lg font-semibold text-slate-900">
-                Document Readiness Score
-              </div>
+              <div className="text-lg font-semibold text-slate-900">{t("documentReadinessScore")}</div>
               <div className="text-sm text-slate-500">
                 {latest
                   ? `${latest.completenessScore}% · ${latest.status}`
-                  : "Run an analysis to calculate readiness"}
+                  : t("runAnalysisToCalculateReadiness")}
               </div>
             </div>
           </div>
           <div className="rounded-xl bg-slate-50 p-4">
             {!latest?.results?.length && (
-              <div className="text-sm text-slate-500">
-                No analysis results for this application yet.
-              </div>
+              <div className="text-sm text-slate-500">{t("noAnalysisResultsForApplication")}</div>
             )}
             {latest?.results?.map((item) => (
               <div
@@ -2090,7 +3790,7 @@ function VerificationPage() {
                   <input
                     aria-label={`Reason ${item.requirementName} is not applicable`}
                     className="mt-2 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                    placeholder="Justification if not applicable"
+                    placeholder={t("justificationNotApplicable")}
                     value={naReasons[item.requirementId] || ""}
                     onChange={(event) =>
                       setNaReasons((current) => ({
@@ -2122,7 +3822,7 @@ function VerificationPage() {
               onClick={runVerification}
               className="rounded-xl bg-blue-600 px-4 py-3 font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {isRunning ? "Analyzing…" : t("requestAiCheck")}
+              {isRunning ? t("analyzing") : t("requestAiCheck")}
             </button>
             <button
               disabled={
@@ -2138,10 +3838,10 @@ function VerificationPage() {
             </button>
             <button
               disabled
-              title="PDF report generation is not available yet"
+              title={t("unavailableTitle")}
               className="rounded-xl border border-slate-200 px-4 py-3 font-medium text-slate-400 disabled:cursor-not-allowed"
             >
-              {t("exportPdf")} · Unavailable
+              {t("exportPdf")} · {t("unavailable")}
             </button>
           </div>
         </div>
@@ -2149,7 +3849,7 @@ function VerificationPage() {
 
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <h3 className="mb-4 text-lg font-semibold text-slate-900">
-          Recommendations
+          {t("analysisRecommendations")}
         </h3>
         {!latest?.results?.length ? (
           <div className="text-slate-500">{t("noData")}</div>
@@ -2178,6 +3878,7 @@ function VerificationPage() {
 }
 
 function App() {
+  const { t } = useTranslation();
   const [auth, setAuth] = useState({
     status: "checking",
     profile: null,
@@ -2267,11 +3968,18 @@ function App() {
     setAuth({ status: "authenticated", profile, error: "" });
   };
 
+  const handleProfileChange = useCallback((updatedProfile) => {
+    setAuth((current) => ({
+      ...current,
+      profile: { ...current.profile, ...updatedProfile },
+    }));
+  }, []);
+
   return (
     <BrowserRouter>
       {auth.status === "checking" ? (
         <div className="flex min-h-screen items-center justify-center text-sm text-slate-600">
-          Checking your session…
+          {t("checkingSession")}
         </div>
       ) : auth.status === "error" ? (
         <div className="flex min-h-screen flex-col items-center justify-center gap-3 p-6 text-center">
@@ -2283,13 +3991,31 @@ function App() {
             onClick={() => void restoreSession()}
             className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
           >
-            Retry
+            {t("retry")}
           </button>
         </div>
       ) : auth.status === "signed-out" ? (
-        setupRequired ? <FirstRunSetup onComplete={profile => { setSetupRequired(false); handleLogin(profile); }} /> : <LoginPage onLogin={handleLogin} />
+        setupRequired ? (
+          <FirstRunSetup
+            onComplete={(profile) => {
+              setSetupRequired(false);
+              handleLogin(profile);
+            }}
+          />
+        ) : (
+          <Routes>
+            <Route
+              path="/forgot-password"
+              element={<ForgotPasswordPage />}
+            />
+            <Route path="/reset-password" element={<ResetPasswordPage />} />
+            <Route path="/" element={<LoginPage onLogin={handleLogin} />} />
+            <Route path="/login" element={<LoginPage onLogin={handleLogin} />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        )
       ) : (
-        <AppShell profile={auth.profile} onLogout={handleLogout} />
+        <AppShell profile={auth.profile} onProfileChange={handleProfileChange} onLogout={handleLogout} />
       )}
     </BrowserRouter>
   );

@@ -229,7 +229,10 @@ def test_receipt_refinalization_preserves_immutable_history_and_tokens(entity_cl
     fresh=client.get('/api/verification/results/case',headers=_headers('STAFF')).json()
     assert fresh['receiptIsCurrent'] is True and fresh['receiptNumber']==second_number
     app['customer']='somebody-else'
-    assert client.get(f'/api/verification/receipts/{first_number}',headers=_headers('CUSTOMER')).status_code==404
+    staff_receipt = client.get(
+        f'/api/verification/receipts/{first_number}', headers=_headers('STAFF')
+    )
+    assert staff_receipt.status_code == 200
 
 
 def test_fingerprints_normalize_mongodb_utc_datetime_roundtrip():

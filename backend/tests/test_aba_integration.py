@@ -239,8 +239,8 @@ def context(monkeypatch, tmp_path):
         token=request.headers.get('authorization','')
         if not token.startswith('Bearer '):raise APIError(401,'Authentication required')
         role=token[7:]
-        if role not in {'STAFF','ADMIN','CUSTOMER'}:raise APIError(401,'Invalid role')
-        return {'id':'owner' if role=='CUSTOMER' else 'reviewer','email':'synthetic@example.test','role':role}
+        if role not in {'STAFF','ADMIN'}:raise APIError(403,'Insufficient permissions')
+        return {'id':'reviewer','email':'synthetic@example.test','role':role}
     app.dependency_overrides[get_current_principal]=principal
     @app.exception_handler(APIError)
     async def error(_request,error): return JSONResponse(status_code=error.status_code,content={'message':error.message})

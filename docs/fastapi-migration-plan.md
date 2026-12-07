@@ -38,8 +38,8 @@
 
 | Area | Existing implementation | Migration requirement / gap |
 |---|---|---|
-| Authentication | Express register/login/current-user endpoints; bcryptjs hashes; JWT; public registration creates CUSTOMER role | Preserve token claims, expiration, response shape, and role behavior. Existing user records are not persisted by the current Mongo adapter and no User model is present. Resolve user persistence before cutover. |
-| Roles and access | `authenticateToken` and per-route `requireRole`; customer-specific filtering in some controllers | Port authorization consistently and add parity tests for ADMIN, STAFF, and CUSTOMER. |
+| Authentication | Express register/login/current-user endpoints; bcryptjs hashes; JWT; legacy public registration behavior | FastAPI accepts only ADMIN and STAFF. Public registration creates an inactive STAFF account; unsupported legacy roles cannot authenticate. Existing user records are not persisted by the old Mongo adapter. |
+| Roles and access | `authenticateToken` and per-route `requireRole`; applicant-specific filtering in some controllers | Enforce authorization consistently and test ADMIN and STAFF. |
 | Dashboard | API aggregation from in-memory applications, customers, documents, verifications, and logs | Preserve response shape; define data ownership and durable source of verifications/logs before migration. |
 | Customers | Express CRUD with duplicate checks and reference-protected deletion; FastAPI CRUD added | String IDs, duplicate checks, response envelopes, and application-reference protection covered by fake-database tests. No original-database writes performed. |
 | Countries | Express CRUD, search/active filtering, deactivate-if-referenced behavior; FastAPI CRUD added | ObjectId IDs and collection names preserved; fake-database contract tests pass. No original-database writes performed. |

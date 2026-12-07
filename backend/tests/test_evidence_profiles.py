@@ -331,7 +331,7 @@ def test_profile_routes_enforce_admin_publication_and_staff_read_scope():
     from backend.app.api.dependencies import get_current_principal, get_mongo_database
     app=FastAPI()
     db=Database()
-    actor={"id":"actor","role":"CUSTOMER","email":"actor@example.invalid"}
+    actor={"id":"actor","role":"STAFF","email":"staff@example.invalid"}
     app.include_router(api.router,prefix="/api/policy-profiles")
     app.dependency_overrides[get_current_principal]=lambda:actor
     app.dependency_overrides[get_mongo_database]=lambda:db
@@ -339,15 +339,13 @@ def test_profile_routes_enforce_admin_publication_and_staff_read_scope():
     async def error_handler(_request,error):
         return JSONResponse(status_code=error.status_code,content={"message":error.message})
     with TestClient(app) as client:
-        assert client.get("/api/policy-profiles").status_code==403
-        actor["role"]="STAFF"
         assert client.get("/api/policy-profiles").status_code==200
         assert client.post("/api/policy-profiles",json={"name":"Forbidden","visaTypeId":"visa"}).status_code==403
         assert client.post("/api/policy-profiles/p/publish",json={"revision":1,"reason":"Forbidden"}).status_code==403
     assert not db["evidencepolicyprofiles"].rows
 
 
-def test_effective_profile_read_exposes_only_current_published_snapshot_to_customer():
+def test_effective_profile_read_exposes_only_current_published_snapshot_to_staff():
     from fastapi import FastAPI
     from fastapi.responses import JSONResponse
     from fastapi.testclient import TestClient
@@ -364,7 +362,7 @@ def test_effective_profile_read_exposes_only_current_published_snapshot_to_custo
     asyncio.run(seed())
     app=FastAPI()
     app.include_router(api.router,prefix="/api/policy-profiles")
-    app.dependency_overrides[get_current_principal]=lambda:{"id":"customer","role":"CUSTOMER","email":"customer@example.invalid"}
+    app.dependency_overrides[get_current_principal]=lambda:{"id":"staff","role":"STAFF","email":"staff@example.invalid"}
     app.dependency_overrides[get_mongo_database]=lambda:db
     @app.exception_handler(APIError)
     async def error_handler(_request,error):
@@ -376,8 +374,8 @@ def test_effective_profile_read_exposes_only_current_published_snapshot_to_custo
         assert profile["id"]=="current"
         assert profile["requirements"]==bank_profile()
         assert profile["status"]=="PUBLISHED"
-        assert client.get("/api/policy-profiles").status_code==403
-        assert client.get("/api/policy-profiles/future").status_code==403
+        assert client.get("/api/policy-profiles").status_code==200
+        assert client.get("/api/policy-profiles/future").status_code==200
         db["visatypes"].rows[0]["active"]=False
         assert client.get("/api/policy-profiles/effective/visa-type/visa").json()=={"profile":None}
 

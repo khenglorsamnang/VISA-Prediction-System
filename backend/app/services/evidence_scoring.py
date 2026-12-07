@@ -321,7 +321,10 @@ def calculate_evidence_assessment(requirements: list[dict[str, Any]], documents:
         maximum = number(members[0]["maximumEarnedPoints"])
         applicable = [r for r in members if _applicable(r, application) is True]
         unknown = any(_applicable(r, application) is None for r in members)
-        required = any(r.get("requiredForFinalAssessment", r.get("required", True)) for r in (applicable or members))
+        required = any(
+            bool(r.get("required", r.get("requiredForFinalAssessment", True)))
+            for r in (applicable or members)
+        )
         attached = [d for d in current if str(d.get("requirementId") or d.get("requirement") or "") in {r["requirementId"] for r in applicable}]
         reasons = []
         if not applicable:

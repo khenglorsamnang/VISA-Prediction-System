@@ -345,7 +345,7 @@ export default function ReportsPage() {
       )}
 
       <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-          <div className="flex flex-col gap-4 border-b border-slate-100 p-5 lg:flex-row lg:items-center lg:justify-between">
+          <div className="verification-reports-toolbar flex flex-col gap-4 border-b border-slate-100 p-5 lg:flex-row lg:items-center lg:justify-between">
             <div>
               <h2 className="font-semibold text-slate-900">
                 {t("reportRecentTitle")}
@@ -398,7 +398,7 @@ export default function ReportsPage() {
           </div>
 
           <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-slate-100 text-left text-sm">
+            <table className="verification-reports-table min-w-full divide-y divide-slate-100 text-left text-sm">
               <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
                 <tr>
                   <th className="px-5 py-3 font-semibold">
@@ -424,11 +424,9 @@ export default function ReportsPage() {
                   </th>
 
                   <th className="px-5 py-3 font-semibold">
-                    <span className="sr-only">{t("viewReport")}</span>
-                  </th>
-
-                  <th className="px-5 py-3 font-semibold">
-                    <span className="sr-only">Delete</span>
+                    <span className="sr-only">
+                      {t("viewReport")} {t("delete")}
+                    </span>
                   </th>
                 </tr>
               </thead>
@@ -436,7 +434,7 @@ export default function ReportsPage() {
               <tbody className="divide-y divide-slate-100">
                 {loading ? (
                   <tr>
-                    <td colSpan={9} className="px-5 py-5">
+                    <td colSpan={8} className="px-5 py-5">
                       <div
                         role="status"
                         aria-label={t("reportLoading", {
@@ -469,7 +467,7 @@ export default function ReportsPage() {
                   </tr>
                 ) : error && applications.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="px-5 py-12 text-center">
+                    <td colSpan={8} className="px-5 py-12 text-center">
                       <p role="alert" className="mb-3 text-sm text-red-700">
                         {error}
                       </p>
@@ -486,7 +484,7 @@ export default function ReportsPage() {
                 ) : reportRows.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={9}
+                      colSpan={8}
                       className="px-5 py-12 text-center text-sm text-slate-500"
                     >
                       {t("reportNoMatchingRows")}
@@ -550,27 +548,29 @@ export default function ReportsPage() {
                         {formatDate(row.date, locale)}
                       </td>
 
-                      <td className="whitespace-nowrap px-5 py-4 text-right">
-                        <Link
-                          to={`/applications/${encodeURIComponent(row.id)}/results`}
-                          className="inline-flex items-center gap-1 text-sm font-semibold text-blue-700 hover:text-blue-900"
-                        >
-                          {t("viewReport")}
-                          <ArrowRight size={14} />
-                        </Link>
-                      </td>
+                      <td className="px-3 py-3">
+                        <div className="flex items-center justify-end gap-3 whitespace-nowrap">
+                          <Link
+                            to={`/applications/${encodeURIComponent(row.id)}/results`}
+                            className="inline-flex items-center gap-1 whitespace-nowrap text-sm font-semibold text-blue-700 hover:text-blue-900"
+                          >
+                            {t("viewReport")}
+                            <ArrowRight size={14} />
+                          </Link>
 
-                      <td className="whitespace-nowrap px-5 py-4 text-right">
-                        <button
-                          type="button"
-                          onClick={() => handleDelete(row)}
-                          disabled={pendingDeleteIds.has(row.id)}
-                          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
-                        >
-                          <Trash2 size={14} aria-hidden="true" />
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(row)}
+                            disabled={pendingDeleteIds.has(row.id)}
+                            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            <Trash2 size={14} aria-hidden="true" />
 
-                          {pendingDeleteIds.has(row.id) ? "Deleting…" : "Delete"}
-                        </button>
+                            {pendingDeleteIds.has(row.id)
+                              ? t("deleting")
+                              : t("delete")}
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -579,7 +579,7 @@ export default function ReportsPage() {
             </table>
           </div>
 
-          <div className="flex items-center justify-between border-t border-slate-100 px-5 py-3 text-xs text-slate-500">
+          <div className="verification-reports-footer flex items-center justify-between border-t border-slate-100 px-5 py-3 text-xs text-slate-500">
             <span>
               {loading
                 ? t("reportLoading", { defaultValue: "Loading reports…" })

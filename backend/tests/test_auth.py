@@ -2,7 +2,10 @@ import asyncio
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+import hashlib
 import logging
+import smtplib
+from urllib.parse import parse_qs, urlsplit
 
 import bcrypt
 import jwt
@@ -25,28 +28,9 @@ class FakeUsersCollection:
     def __init__(self) -> None:
         self.documents: list[dict[str, object]] = []
 
-    async def find_one(self, query: dict[str, str]) -> dict[str, object] | None:
+    async def find_one(self, query: dict[str, object]) -> dict[str, object] | None:
         for document in self.documents:
-            matches = True
-            for key, value in query.items():
-                actual = document.get(key)
-                if isinstance(value, dict) and "$in" in value:
-                    matches = actual in value["$in"]
-                elif isinstance(value, dict) and "$regex" in value:
-                    import re
-
-                    matches = bool(
-                        re.fullmatch(
-                            str(value["$regex"]).removeprefix("^").removesuffix("$"),
-                            str(actual or ""),
-                            re.IGNORECASE,
-                        )
-                    )
-                else:
-                    matches = actual == value
-                if not matches:
-                    break
-            if matches:
+            if _matches_document(document, query):
                 return document
         return None
 
@@ -54,6 +38,115 @@ class FakeUsersCollection:
         if any(existing["_id"] == document["_id"] for existing in self.documents):
             raise DuplicateKeyError("duplicate _id")
         self.documents.append(document.copy())
+
+    async def update_one(
+        self, query: dict[str, object], update: dict[str, object]
+    ) -> "FakeUpdateResult":
+        for document in self.documents:
+            if _matches_document(document, query):
+                _apply_update(document, update)
+                return FakeUpdateResult(matched_count=1)
+        return FakeUpdateResult(matched_count=0)
+
+
+class FakeUpdateResult:
+    def __init__(self, matched_count: int) -> None:
+        self.matched_count = matched_count
+
+
+def _matches_document(
+    document: dict[str, object], query: dict[str, object]
+) -> bool:
+    for key, value in query.items():
+        actual = document.get(key)
+        if not isinstance(value, dict):
+            if actual != value:
+                return False
+            continue
+        for operator, expected in value.items():
+            if operator == "$in" and actual not in expected:
+                return False
+            if operator == "$regex":
+                import re
+
+                flags = (
+                    re.IGNORECASE
+                    if value.get("$options") == "i"
+                    else 0
+                )
+                if not re.fullmatch(str(expected), str(actual or ""), flags):
+                    return False
+            if operator == "$gt" and not (
+                actual is not None and actual > expected
+            ):
+                return False
+            if operator == "$exists" and ((key in document) is not expected):
+                return False
+    return True
+
+
+def _apply_update(
+    document: dict[str, object], update: dict[str, object]
+) -> None:
+    for key, values in update.items():
+        if key == "$set":
+            document.update(values)
+        elif key == "$unset":
+            for field in values:
+                document.pop(field, None)
+
+
+class FakePasswordResetTokensCollection:
+    def __init__(self) -> None:
+        self.documents: list[dict[str, object]] = []
+        self.indexes: list[tuple[object, dict[str, object]]] = []
+
+    async def create_index(
+        self, keys: object, **options: object
+    ) -> str:
+        self.indexes.append((keys, options))
+        return str(options.get("name", "fake-index"))
+
+    async def delete_many(self, query: dict[str, object]) -> None:
+        self.documents = [
+            document
+            for document in self.documents
+            if not _matches_document(document, query)
+        ]
+
+    async def insert_one(self, document: dict[str, object]) -> None:
+        self.documents.append({"_id": len(self.documents) + 1, **document})
+
+    async def find_one(
+        self, query: dict[str, object]
+    ) -> dict[str, object] | None:
+        return next(
+            (
+                document
+                for document in self.documents
+                if _matches_document(document, query)
+            ),
+            None,
+        )
+
+    async def update_one(
+        self, query: dict[str, object], update: dict[str, object]
+    ) -> FakeUpdateResult:
+        for document in self.documents:
+            if _matches_document(document, query):
+                _apply_update(document, update)
+                return FakeUpdateResult(matched_count=1)
+        return FakeUpdateResult(matched_count=0)
+
+    async def update_many(
+        self, query: dict[str, object], update: dict[str, object]
+    ) -> FakeUpdateResult:
+        matched_count = 0
+        for document in self.documents:
+            if _matches_document(document, query):
+                _apply_update(document, update)
+                matched_count += 1
+        return FakeUpdateResult(matched_count=matched_count)
 
 
 class FakeVisaTypesCollection:
@@ -68,11 +161,14 @@ class FakeVisaTypesCollection:
 class FakeDatabase:
     def __init__(self) -> None:
         self.users = FakeUsersCollection()
+        self.password_reset_tokens = FakePasswordResetTokensCollection()
         self.visa_types = FakeVisaTypesCollection()
 
     def __getitem__(self, collection_name: str) -> object:
         if collection_name == "users":
             return self.users
+        if collection_name == "password_reset_tokens":
+            return self.password_reset_tokens
         if collection_name == "visatypes":
             return self.visa_types
         raise AssertionError(f"Unexpected collection: {collection_name}")
@@ -107,7 +203,53 @@ def auth_client(monkeypatch) -> Iterator[tuple[TestClient, FakeDatabase]]:
     assert mongo_client.closed
 
 
-def test_registration_persists_a_customer_and_returns_compatible_token(
+def _enable_reset_email(monkeypatch) -> None:
+    monkeypatch.setattr(
+        auth_api,
+        "settings",
+        replace(
+            auth_api.settings,
+            app_public_url="https://agency.example.test",
+            password_reset_token_ttl_minutes=20,
+            smtp_host="smtp.example.test",
+            smtp_port=587,
+            smtp_username="smtp-user",
+            smtp_password="smtp-password",
+            smtp_from_email="no-reply@example.test",
+            smtp_from_name="Global Eagle",
+            smtp_starttls=True,
+            smtp_ssl=False,
+        ),
+    )
+
+
+def _active_user(
+    database: FakeDatabase,
+    *,
+    user_id: object = "staff-1",
+    email: str = "staff@example.test",
+    role: str = "STAFF",
+    password: str = "OriginalPassword123",
+) -> dict[str, object]:
+    user: dict[str, object] = {
+        "_id": user_id,
+        "name": "Test User",
+        "email": email,
+        "password": bcrypt.hashpw(
+            password.encode("utf-8"), bcrypt.gensalt()
+        ).decode("ascii"),
+        "role": role,
+        "status": "ACTIVE",
+    }
+    database.users.documents.append(user)
+    return user
+
+
+def _extract_reset_token(reset_url: str) -> str:
+    return parse_qs(urlsplit(reset_url).fragment)["token"][0]
+
+
+def test_registration_creates_inactive_staff_and_rejects_role_override(
     auth_client: tuple[TestClient, FakeDatabase],
 ) -> None:
     client, database = auth_client
@@ -117,26 +259,48 @@ def test_registration_persists_a_customer_and_returns_compatible_token(
             "name": "  Test User ",
             "email": " Test@Example.com ",
             "password": "Password123",
-            "role": "ADMIN",
         },
     )
 
-    assert response.status_code == 201
+    assert response.status_code == 202
     result = response.json()
-    assert result["message"] == "User registered successfully"
-    assert result["user"]["name"] == "Test User"
-    assert result["user"]["email"] == "test@example.com"
-    assert result["user"]["role"] == "CUSTOMER"
-    assert "password" not in result["user"]
+    assert "administrator must activate" in result["message"]
+    assert "token" not in result
+    assert "user" not in result
     stored_user = database.users.documents[0]
+    assert stored_user["name"] == "Test User"
+    assert stored_user["email"] == "test@example.com"
+    assert stored_user["role"] == "STAFF"
+    assert stored_user["status"] == "INACTIVE"
     assert bcrypt.checkpw(
         b"Password123", str(stored_user["password"]).encode("ascii")
     )
-
-    claims = jwt.decode(result["token"], TEST_JWT_SECRET, algorithms=["HS256"])
-    assert claims["id"] == stored_user["_id"]
-    assert claims["email"] == "test@example.com"
-    assert claims["role"] == "CUSTOMER"
+    assert client.post(
+        "/api/auth/login",
+        json={"email": "test@example.com", "password": "Password123"},
+    ).status_code == 403
+    stored_user["status"] = "ACTIVE"
+    staff_login = client.post(
+        "/api/auth/login",
+        json={"email": "test@example.com", "password": "Password123"},
+    )
+    assert staff_login.status_code == 200
+    claims = jwt.decode(
+        staff_login.json()["token"], TEST_JWT_SECRET, algorithms=["HS256"]
+    )
+    assert claims["role"] == "STAFF"
+    for role in ("ADMIN", "CUSTOMER"):
+        attempt = client.post(
+            "/api/auth/register",
+            json={
+                "name": "Role Override",
+                "email": f"{role.lower()}@example.com",
+                "password": "Password123",
+                "role": role,
+            },
+        )
+        assert attempt.status_code == 400
+        assert len(database.users.documents) == 1
 
 
 def test_registration_rejects_missing_fields_and_duplicate_email(
@@ -155,7 +319,7 @@ def test_registration_rejects_missing_fields_and_duplicate_email(
         "email": "user@example.com",
         "password": "Password123",
     }
-    assert client.post("/api/auth/register", json=payload).status_code == 201
+    assert client.post("/api/auth/register", json=payload).status_code == 202
     duplicate = client.post(
         "/api/auth/register",
         json={**payload, "email": "USER@example.com"},
@@ -169,7 +333,7 @@ def test_login_and_current_user_hide_password_hash(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     caplog.set_level(logging.INFO, logger=auth_api.__name__)
-    client, _database = auth_client
+    client, database = auth_client
     client.post(
         "/api/auth/register",
         json={
@@ -178,6 +342,15 @@ def test_login_and_current_user_hide_password_hash(
             "password": "Password123",
         },
     )
+    pending_user = database.users.documents[0]
+    assert pending_user["role"] == "STAFF"
+    assert pending_user["status"] == "INACTIVE"
+    pending_login = client.post(
+        "/api/auth/login",
+        json={"email": "user@example.com", "password": "Password123"},
+    )
+    assert pending_login.status_code == 403
+    pending_user["status"] = "ACTIVE"
 
     incorrect_password = client.post(
         "/api/auth/login",
@@ -228,7 +401,7 @@ def test_authentication_errors_return_401_without_exposing_token_details(
         {
             "id": "1",
             "email": "user@example.com",
-            "role": "CUSTOMER",
+            "role": "STAFF",
             "exp": datetime.now(timezone.utc) - timedelta(minutes=1),
         },
         TEST_JWT_SECRET,
@@ -312,8 +485,15 @@ def test_visa_type_reads_require_auth_and_role_restrictions_remain_enabled(
     staff_token = auth_api._sign_token(
         {"_id": "staff-1", "email": "staff@example.com", "role": "STAFF"}
     )
-    customer_token = auth_api._sign_token(
-        {"_id": "customer-1", "email": "customer@example.com", "role": "CUSTOMER"}
+    customer_token = jwt.encode(
+        {
+            "id": "legacy-user",
+            "email": "legacy@example.com",
+            "role": "CUSTOMER",
+            "exp": datetime.now(timezone.utc) + timedelta(minutes=5),
+        },
+        TEST_JWT_SECRET,
+        algorithm="HS256",
     )
     invalid_role_token = jwt.encode(
         {
@@ -330,11 +510,15 @@ def test_visa_type_reads_require_auth_and_role_restrictions_remain_enabled(
     for path, token in (
         ("/api/visa-types", admin_token),
         ("/api/visa-types/", staff_token),
-        ("/api/visa-types/", customer_token),
     ):
         response = client.get(path, headers={"Authorization": f"Bearer {token}"})
         assert response.status_code == 200
         assert response.json() == {"visaTypes": [], "count": 0}
+    unsupported_role = client.get(
+        "/api/visa-types/",
+        headers={"Authorization": f"Bearer {customer_token}"},
+    )
+    assert unsupported_role.status_code == 403
 
     restricted = client.post(
         "/api/visa-types",
@@ -408,6 +592,31 @@ def test_inactive_account_is_rejected_without_changing_user_record(
     assert database.users.documents == [account]
 
 
+def test_login_rejects_an_unsupported_legacy_role(
+    auth_client: tuple[TestClient, FakeDatabase],
+) -> None:
+    client, database = auth_client
+    database.users.documents.append(
+        {
+            "_id": "legacy-account",
+            "email": "legacy@example.com",
+            "password": bcrypt.hashpw(
+                b"Password123", bcrypt.gensalt()
+            ).decode("ascii"),
+            "role": "CUSTOMER",
+            "status": "ACTIVE",
+        }
+    )
+
+    response = client.post(
+        "/api/auth/login",
+        json={"email": "legacy@example.com", "password": "Password123"},
+    )
+
+    assert response.status_code == 403
+    assert "token" not in response.json()
+
+
 def test_role_guard_accepts_case_insensitive_admin_and_staff_roles() -> None:
     for role, allowed_roles in (
         ("admin", ("ADMIN",)),
@@ -420,3 +629,340 @@ def test_role_guard_accepts_case_insensitive_admin_and_staff_roles() -> None:
             "role": role,
         }
         assert asyncio.run(dependency(principal=principal)) == principal
+
+
+def test_forgot_password_is_generic_and_stores_only_a_hashed_token(
+    auth_client: tuple[TestClient, FakeDatabase],
+    monkeypatch,
+) -> None:
+    client, database = auth_client
+    _enable_reset_email(monkeypatch)
+    user = _active_user(database)
+    database.password_reset_tokens.documents.append(
+        {
+            "_id": "previous",
+            "userId": user["_id"],
+            "tokenHash": "previous-token-hash",
+            "expiresAt": datetime.now(timezone.utc) + timedelta(minutes=10),
+        }
+    )
+    delivered: list[tuple[str, str, int]] = []
+    monkeypatch.setattr(
+        auth_api,
+        "_send_password_reset_email",
+        lambda email, url, minutes: delivered.append((email, url, minutes)),
+    )
+
+    registered = client.post(
+        "/api/auth/forgot-password",
+        json={"email": "STAFF@example.test"},
+    )
+    unregistered = client.post(
+        "/api/auth/forgot-password",
+        json={"email": "missing@example.test"},
+    )
+
+    assert registered.status_code == unregistered.status_code == 202
+    assert registered.json() == unregistered.json()
+    assert "may be delivered" in registered.json()["message"]
+    assert len(delivered) == 1
+    assert delivered[0][0] == "staff@example.test"
+    assert delivered[0][2] == 20
+    assert delivered[0][1].startswith(
+        "https://agency.example.test/reset-password#token="
+    )
+
+    token = _extract_reset_token(delivered[0][1])
+    assert len(database.password_reset_tokens.documents) == 1
+    stored_token = database.password_reset_tokens.documents[0]
+    assert stored_token["userId"] == user["_id"]
+    assert stored_token["tokenHash"] == hashlib.sha256(
+        token.encode("ascii")
+    ).hexdigest()
+    assert token not in repr(stored_token)
+    assert stored_token["expiresAt"] > datetime.now(timezone.utc)
+    assert any(
+        options.get("expireAfterSeconds") == 0
+        for _keys, options in database.password_reset_tokens.indexes
+    )
+
+
+def test_forgot_password_reports_missing_smtp_without_email_enumeration(
+    auth_client: tuple[TestClient, FakeDatabase],
+    monkeypatch,
+) -> None:
+    client, database = auth_client
+    _active_user(database)
+    monkeypatch.setattr(
+        auth_api,
+        "settings",
+        replace(
+            auth_api.settings,
+            smtp_host="",
+            smtp_from_email="",
+        ),
+    )
+
+    registered = client.post(
+        "/api/auth/forgot-password",
+        json={"email": "staff@example.test"},
+    )
+    unregistered = client.post(
+        "/api/auth/forgot-password",
+        json={"email": "missing@example.test"},
+    )
+
+    assert registered.status_code == unregistered.status_code == 503
+    assert registered.json() == unregistered.json()
+    assert "not configured" in registered.json()["message"]
+    assert database.password_reset_tokens.documents == []
+
+
+def test_forgot_password_handles_smtp_failure_without_exposing_reset_token(
+    auth_client: tuple[TestClient, FakeDatabase],
+    monkeypatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    client, database = auth_client
+    _enable_reset_email(monkeypatch)
+    _active_user(database)
+
+    def fail_delivery(_email: str, _url: str, _minutes: int) -> None:
+        raise smtplib.SMTPException("transport failure")
+
+    monkeypatch.setattr(auth_api, "_send_password_reset_email", fail_delivery)
+    response = client.post(
+        "/api/auth/forgot-password",
+        json={"email": "staff@example.test"},
+    )
+
+    assert response.status_code == 202
+    assert "transport failure" not in response.text
+    assert "SMTPException" in caplog.text
+    assert len(database.password_reset_tokens.documents) == 1
+    assert "token" not in response.json()
+
+
+@pytest.mark.parametrize(
+    ("role", "email"),
+    (
+        ("ADMIN", "admin@example.test"),
+        ("STAFF", "staff@example.test"),
+    ),
+)
+def test_password_reset_changes_only_password_and_invalidates_link(
+    auth_client: tuple[TestClient, FakeDatabase],
+    monkeypatch,
+    role: str,
+    email: str,
+) -> None:
+    client, database = auth_client
+    _enable_reset_email(monkeypatch)
+    user = _active_user(database, user_id=f"{role.lower()}-1", email=email, role=role)
+    delivered: list[tuple[str, str, int]] = []
+    monkeypatch.setattr(
+        auth_api,
+        "_send_password_reset_email",
+        lambda address, url, minutes: delivered.append((address, url, minutes)),
+    )
+    assert (
+        client.post("/api/auth/forgot-password", json={"email": email}).status_code
+        == 202
+    )
+    reset_token = _extract_reset_token(delivered[0][1])
+
+    mismatch = client.post(
+        "/api/auth/reset-password",
+        json={
+            "token": reset_token,
+            "password": "NewPassword123",
+            "confirmPassword": "DifferentPassword123",
+        },
+    )
+    weak_password = client.post(
+        "/api/auth/reset-password",
+        json={
+            "token": reset_token,
+            "password": "short",
+            "confirmPassword": "short",
+        },
+    )
+    oversized_utf8_password = "é" * 37
+    oversized = client.post(
+        "/api/auth/reset-password",
+        json={
+            "token": reset_token,
+            "password": oversized_utf8_password,
+            "confirmPassword": oversized_utf8_password,
+        },
+    )
+    assert mismatch.status_code == weak_password.status_code == 400
+    assert oversized.status_code == 400
+    assert mismatch.json()["message"] == "Passwords do not match"
+    assert "at least 8 characters" in weak_password.json()["message"]
+    assert "usedAt" not in database.password_reset_tokens.documents[0]
+
+    old_login = client.post(
+        "/api/auth/login",
+        json={"email": email, "password": "OriginalPassword123"},
+    )
+    assert old_login.status_code == 200
+    result = client.post(
+        "/api/auth/reset-password",
+        json={
+            "token": reset_token,
+            "password": "NewPassword123",
+            "confirmPassword": "NewPassword123",
+        },
+    )
+    assert result.status_code == 200
+    assert bcrypt.checkpw(
+        b"NewPassword123", str(user["password"]).encode("ascii")
+    )
+    assert user["role"] == role
+    assert user["status"] == "ACTIVE"
+
+    assert (
+        client.post(
+            "/api/auth/login",
+            json={"email": email, "password": "OriginalPassword123"},
+        ).status_code
+        == 401
+    )
+    new_login = client.post(
+        "/api/auth/login",
+        json={"email": email, "password": "NewPassword123"},
+    )
+    assert new_login.status_code == 200
+    assert new_login.json()["user"]["role"] == role
+
+    replay = client.post(
+        "/api/auth/reset-password",
+        json={
+            "token": reset_token,
+            "password": "AnotherPassword123",
+            "confirmPassword": "AnotherPassword123",
+        },
+    )
+    assert replay.status_code == 400
+    assert replay.json()["message"] == auth_api.PASSWORD_RESET_INVALID_MESSAGE
+
+
+def test_password_reset_rejects_invalid_and_expired_tokens(
+    auth_client: tuple[TestClient, FakeDatabase],
+) -> None:
+    client, database = auth_client
+    user = _active_user(database)
+    original_hash = user["password"]
+    expired_token = "expired-reset-token"
+    database.password_reset_tokens.documents.append(
+        {
+            "_id": "expired",
+            "userId": user["_id"],
+            "tokenHash": hashlib.sha256(
+                expired_token.encode("ascii")
+            ).hexdigest(),
+            "expiresAt": datetime.now(timezone.utc) - timedelta(minutes=1),
+        }
+    )
+    for token in ("not-a-valid-token", expired_token):
+        response = client.post(
+            "/api/auth/reset-password",
+            json={
+                "token": token,
+                "password": "NewPassword123",
+                "confirmPassword": "NewPassword123",
+            },
+        )
+        assert response.status_code == 400
+        assert response.json()["message"] == auth_api.PASSWORD_RESET_INVALID_MESSAGE
+
+    assert user["password"] == original_hash
+
+
+def test_password_reset_targets_only_the_mongo_user_id(
+    auth_client: tuple[TestClient, FakeDatabase],
+    monkeypatch,
+) -> None:
+    client, database = auth_client
+    _enable_reset_email(monkeypatch)
+    target = _active_user(
+        database,
+        user_id=ObjectId(),
+        email="admin@example.test",
+        role="ADMIN",
+    )
+    other_user = _active_user(
+        database,
+        user_id="staff-2",
+        email="other@example.test",
+        role="STAFF",
+    )
+    other_password_hash = other_user["password"]
+    delivered: list[tuple[str, str, int]] = []
+    monkeypatch.setattr(
+        auth_api,
+        "_send_password_reset_email",
+        lambda address, url, minutes: delivered.append((address, url, minutes)),
+    )
+    client.post(
+        "/api/auth/forgot-password",
+        json={"email": "admin@example.test"},
+    )
+
+    response = client.post(
+        "/api/auth/reset-password",
+        json={
+            "token": _extract_reset_token(delivered[0][1]),
+            "password": "NewAdminPassword123",
+            "confirmPassword": "NewAdminPassword123",
+        },
+    )
+
+    assert response.status_code == 200
+    assert bcrypt.checkpw(
+        b"NewAdminPassword123", str(target["password"]).encode("ascii")
+    )
+    assert other_user["password"] == other_password_hash
+    assert target["role"] == "ADMIN"
+    assert other_user["role"] == "STAFF"
+
+
+def test_password_reset_endpoints_are_rate_limited(
+    auth_client: tuple[TestClient, FakeDatabase],
+    monkeypatch,
+) -> None:
+    client, _database = auth_client
+    monkeypatch.setattr(
+        auth_api,
+        "settings",
+        replace(
+            auth_api.settings,
+            smtp_host="",
+            smtp_from_email="",
+            smtp_username="",
+            smtp_password="",
+        ),
+    )
+    request_payload = {"email": "staff@example.test"}
+    responses = [
+        client.post("/api/auth/forgot-password", json=request_payload)
+        for _ in range(5)
+    ]
+    assert all(response.status_code == 503 for response in responses)
+    assert (
+        client.post("/api/auth/forgot-password", json=request_payload).status_code
+        == 429
+    )
+
+    reset_payload = {
+        "token": "invalid",
+        "password": "NewPassword123",
+        "confirmPassword": "NewPassword123",
+    }
+    reset_responses = [
+        client.post("/api/auth/reset-password", json=reset_payload)
+        for _ in range(10)
+    ]
+    assert all(response.status_code == 400 for response in reset_responses)
+    assert client.post("/api/auth/reset-password", json=reset_payload).status_code == 429
