@@ -1053,8 +1053,6 @@ async def list_applications(
         if application.get("deletedAt"):
             continue
         owner_id = str(application.get("customer") or application.get("customerId") or "")
-        if principal["role"] == "CUSTOMER" and owner_id != principal["id"]:
-            continue
         if customer_id and owner_id != customer_id:
             continue
         if visa_type_id and str(application.get("visaTypeId") or application.get("visaType")) != visa_type_id:
@@ -1225,9 +1223,6 @@ async def get_application(
     except PyMongoError as error:
         raise APIError(503, "Application is unavailable") from error
     if not application or application.get("deletedAt"):
-        return JSONResponse(status_code=404, content={"message": "Application not found"})
-    owner_id = str(application.get("customer") or application.get("customerId") or "")
-    if principal["role"] == "CUSTOMER" and owner_id != principal["id"]:
         return JSONResponse(status_code=404, content={"message": "Application not found"})
     return JSONResponse(content={"application": await _enrich_application(database, application)})
 

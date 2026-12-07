@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -31,6 +39,11 @@ import {
   EMPLOYMENT_DOCUMENT_SUBCATEGORIES,
   getRequirementClassification,
 } from "../components/requirementSelection.js";
+import {
+  createRequirementDraft,
+  createRequirementDraftState,
+  requirementDraftReducer,
+} from "../utils/requirementDrafts.js";
 import "./RequirementsPage.css";
 
 const EMPTY_VISA = {
@@ -206,14 +219,18 @@ function Field({ label, children, className = "" }) {
 function RequirementEditor({
   item,
   index,
+  expanded,
+  cardRef,
+  nameInputRef,
+  onFocus,
   onChange,
+  onExpandedChange,
   onRemove,
   canRemove,
 }) {
   const { t } = useTranslation();
-  const [collapsed, setCollapsed] = useState(Boolean(item.name.trim()));
   const configuration = item.documentConfiguration || {};
-  const isCollapsed = collapsed && Boolean(item.name.trim());
+  const isCollapsed = !expanded;
   const changeName = (name) => {
     const detectedType = documentTypeFromName({ ...item, name });
     const currentType = inferDocumentType(item);
@@ -231,28 +248,12 @@ function RequirementEditor({
   const employmentSubcategory = EMPLOYMENT_DOCUMENT_SUBCATEGORIES.find(
     (option) => option.key === item.employmentSubcategory,
   );
+
   return (
     <article
+      ref={cardRef}
       className="vreq-requirement-editor"
-      onClick={(event) => {
-        if (
-          !isCollapsed &&
-          item.name.trim() &&
-          !event.target.closest(
-            "input, select, textarea, button, label, .vreq-input-icon",
-          )
-        ) {
-          setCollapsed(true);
-        }
-      }}
-      onBlur={(event) => {
-        if (
-          !event.currentTarget.contains(event.relatedTarget) &&
-          item.name.trim()
-        ) {
-          setCollapsed(true);
-        }
-      }}
+      onFocusCapture={onFocus}
     >
       <div className="vreq-requirement-number">
         {String(index + 1).padStart(2, "0")}
@@ -266,6 +267,7 @@ function RequirementEditor({
           <div className="vreq-input-icon">
             <FileText size={16} aria-hidden="true" />
             <input
+              ref={nameInputRef}
               type="text"
               required
               maxLength={120}
@@ -273,7 +275,7 @@ function RequirementEditor({
               value={item.name}
               placeholder={t("validPassportPlaceholder")}
               onChange={(event) => {
-                setCollapsed(false);
+                onExpandedChange(true);
                 changeName(event.target.value);
               }}
             />
@@ -309,7 +311,7 @@ function RequirementEditor({
             className="vreq-icon-button"
             aria-expanded="true"
             aria-label={`Collapse ${item.name || t("requirementName")}`}
-            onClick={() => setCollapsed(true)}
+            onClick={() => onExpandedChange(false)}
           >
             <ChevronUp size={16} aria-hidden="true" />
           </button>
@@ -330,7 +332,7 @@ function RequirementEditor({
         disabled={isCollapsed}
         hidden={isCollapsed}
       >
-        <Field label="Document section">
+        <Field label={t("reqDocumentSection")}>
           <select
             required
             value={category?.key || ""}
@@ -346,16 +348,16 @@ function RequirementEditor({
               });
             }}
           >
-            <option value="">Select a document section</option>
+            <option value="">{t("reqSelectDocumentSection")}</option>
             {DOCUMENT_CATEGORY_SECTIONS.map((option) => (
               <option key={option.key} value={option.key}>
-                {option.title}
+                {t(`documentCategory${option.key[0].toUpperCase()}${option.key.slice(1)}`)}
               </option>
             ))}
           </select>
         </Field>
         {item.category === "employment" && (
-          <Field label="Employment subcategory">
+          <Field label={t("reqEmploymentSubcategory")}>
             <select
               required
               value={item.employmentSubcategory || ""}
@@ -366,10 +368,10 @@ function RequirementEditor({
                 })
               }
             >
-              <option value="">Select an employment subcategory</option>
+              <option value="">{t("reqSelectEmploymentSubcategory")}</option>
               {EMPLOYMENT_DOCUMENT_SUBCATEGORIES.map((subcategory) => (
                 <option key={subcategory.key} value={subcategory.key}>
-                  {subcategory.title}
+                  {t(`employmentSubcategory${subcategory.key[0].toUpperCase()}${subcategory.key.slice(1)}`)}
                 </option>
               ))}
             </select>
@@ -377,12 +379,12 @@ function RequirementEditor({
         )}
         {inferDocumentType(item) === "BANK_STATEMENT" && (
           <>
-            <Field label="Document category / type">
+            <Field label={t("reqDocumentCategoryType")}>
               <select value="BANK_STATEMENT" disabled>
-                <option value="BANK_STATEMENT">Bank Statement</option>
+                <option value="BANK_STATEMENT">{t("reqBankStatement")}</option>
               </select>
             </Field>
-            <Field label="Maximum Bank Statement files (1-3)">
+            <Field label={t("reqMaximumBankFiles")}>
               <input
                 type="number"
                 min="1"
@@ -421,19 +423,16 @@ function RequirementEditor({
             </Field>
             <section
               className="vreq-transaction-review-thresholds"
-              aria-label="Transaction Review Thresholds"
+              aria-label={t("reqTransactionReviewThresholds")}
             >
               <div>
-                <h4>Transaction Review Thresholds</h4>
+                <h4>{t("reqTransactionReviewThresholds")}</h4>
                 <p>
-                  Money In and Money Out are flagged at or above their threshold;
-                  balances are flagged below theirs. Leave any field blank to use
-                  that threshold&apos;s system default. These settings apply only
-                  to this VISA code.
+                  {t("reqTransactionReviewHelp")}
                 </p>
               </div>
               <div className="vreq-transaction-review-threshold-fields">
-                <Field label="Money In Threshold (USD)">
+                <Field label={t("reqMoneyInThreshold")}>
                   <input
                     type="number"
                     min="0"
@@ -450,7 +449,7 @@ function RequirementEditor({
                     }
                   />
                 </Field>
-                <Field label="Money Out Threshold (USD)">
+                <Field label={t("reqMoneyOutThreshold")}>
                   <input
                     type="number"
                     min="0"
@@ -467,7 +466,7 @@ function RequirementEditor({
                     }
                   />
                 </Field>
-                <Field label="Low Balance Threshold (USD)">
+                <Field label={t("reqLowBalanceThreshold")}>
                   <input
                     type="number"
                     min="0"
@@ -495,19 +494,24 @@ function RequirementEditor({
               onChange({ ...item, status: event.target.value })
             }
           >
-            <option value="ACTIVE">Active</option>
-            <option value="INACTIVE">Inactive</option>
+            <option value="ACTIVE">{t("reqActive")}</option>
+            <option value="INACTIVE">{t("reqInactive")}</option>
           </select>
         </Field>
         <Field label="Requirement type">
           <select
             value={item.required ? "required" : "optional"}
-            onChange={(event) =>
-              onChange({ ...item, required: event.target.value === "required" })
-            }
+            onChange={(event) => {
+              const required = event.target.value === "required";
+              onChange({
+                ...item,
+                required,
+                requiredForFinalAssessment: required,
+              });
+            }}
           >
-            <option value="required">Required</option>
-            <option value="optional">Optional</option>
+            <option value="required">{t("reqRequired")}</option>
+            <option value="optional">{t("reqOptional")}</option>
           </select>
         </Field>
       </fieldset>
@@ -516,19 +520,132 @@ function RequirementEditor({
           type="button"
           className="vreq-requirement-collapsed"
           aria-expanded="false"
-          onClick={() => setCollapsed(false)}
+          onClick={() => onExpandedChange(true)}
         >
-          <span className="vreq-requirement-collapsed-name">{item.name}</span>
+          <span className="vreq-requirement-collapsed-name">
+            {item.name || t("requirementName")}
+          </span>
           <span className="vreq-requirement-collapsed-section">
-            {category?.title || "No section selected"}
+            {category
+              ? t(`documentCategory${category.key[0].toUpperCase()}${category.key.slice(1)}`)
+              : t("reqNoSectionSelected")}
             {item.category === "employment" && employmentSubcategory
-              ? ` · ${employmentSubcategory.title}`
+              ? ` · ${t(`employmentSubcategory${employmentSubcategory.key[0].toUpperCase()}${employmentSubcategory.key.slice(1)}`)}`
               : ""}
+          </span>
+          <span className="vreq-requirement-collapsed-points">
+            {item.weight || "0"} {t("points")}
           </span>
           <ChevronDown size={16} aria-hidden="true" />
         </button>
       )}
     </article>
+  );
+}
+
+function VisaFilterDropdown({ icon: Icon, label, value, options, onChange }) {
+  const [isOpen, setIsOpen] = useState(false);
+  const dropdownRef = useRef(null);
+  const triggerRef = useRef(null);
+  const optionRefs = useRef([]);
+  const menuId = useId();
+  const selectedOption =
+    options.find((option) => option.value === value) || options[0];
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+
+    const closeOnOutsidePointer = (event) => {
+      if (!dropdownRef.current?.contains(event.target)) setIsOpen(false);
+    };
+    const closeOnEscape = (event) => {
+      if (event.key !== "Escape") return;
+      setIsOpen(false);
+      triggerRef.current?.focus();
+    };
+
+    document.addEventListener("pointerdown", closeOnOutsidePointer);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutsidePointer);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [isOpen]);
+
+  const focusOption = (index) => {
+    window.requestAnimationFrame(() => optionRefs.current[index]?.focus());
+  };
+
+  const handleTriggerKeyDown = (event) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    setIsOpen(true);
+    focusOption(event.key === "ArrowDown" ? 0 : options.length - 1);
+  };
+
+  const handleOptionKeyDown = (event, index) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    const direction = event.key === "ArrowDown" ? 1 : -1;
+    const nextIndex = (index + direction + options.length) % options.length;
+    focusOption(nextIndex);
+  };
+
+  return (
+    <div
+      className={`vreq-filter-dropdown${isOpen ? " is-open" : ""}`}
+      ref={dropdownRef}
+    >
+      <Icon className="vreq-filter-dropdown-icon" size={15} aria-hidden="true" />
+      <button
+        ref={triggerRef}
+        type="button"
+        className="vreq-filter-trigger"
+        aria-label={`${label}: ${selectedOption.label}`}
+        aria-expanded={isOpen}
+        aria-controls={menuId}
+        onClick={() => setIsOpen((current) => !current)}
+        onKeyDown={handleTriggerKeyDown}
+      >
+        <span>{selectedOption.label}</span>
+        <ChevronDown
+          className="vreq-filter-chevron"
+          size={14}
+          aria-hidden="true"
+        />
+      </button>
+      {isOpen && (
+        <div
+          id={menuId}
+          className="vreq-filter-menu"
+          role="group"
+          aria-label={label}
+        >
+          {options.map((option, index) => (
+            <button
+              key={option.value || "all"}
+              ref={(element) => {
+                optionRefs.current[index] = element;
+              }}
+              type="button"
+              className="vreq-filter-option"
+              aria-pressed={option.value === value}
+              onClick={() => {
+                onChange(option.value);
+                setIsOpen(false);
+                triggerRef.current?.focus();
+              }}
+              onKeyDown={(event) => handleOptionKeyDown(event, index)}
+            >
+              <span>{option.label}</span>
+              {option.value === value && (
+                <Check size={15} aria-hidden="true" />
+              )}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -540,9 +657,17 @@ export default function PremiumRequirementsPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [visaForm, setVisaForm] = useState(EMPTY_VISA);
-  const [requirementDrafts, setRequirementDrafts] = useState([
-    { ...EMPTY_REQUIREMENT },
-  ]);
+  const [requirementDraftState, dispatchRequirementDraft] = useReducer(
+    requirementDraftReducer,
+    [EMPTY_REQUIREMENT],
+    createRequirementDraftState,
+  );
+  const { drafts: requirementDrafts, expandedIds: expandedRequirementIds } =
+    requirementDraftState;
+  const [newRequirementId, setNewRequirementId] = useState("");
+  const newRequirementNameInputRef = useRef(null);
+  const newRequirementCardRef = useRef(null);
+  const activeRequirementIdRef = useRef("");
   const [editingRequirementIndex, setEditingRequirementIndex] = useState(null);
   const [editingId, setEditingId] = useState("");
   const [selectedVisa, setSelectedVisa] = useState(null);
@@ -564,6 +689,15 @@ export default function PremiumRequirementsPage() {
   const [toast, setToast] = useState(null);
   const [history, setHistory] = useState([]);
   const formRef = useRef(null);
+
+  useLayoutEffect(() => {
+    if (!newRequirementId) return;
+    const card = newRequirementCardRef.current;
+    const input = newRequirementNameInputRef.current;
+    if (!card || !input) return;
+    card.scrollIntoView({ behavior: "smooth", block: "center" });
+    input.focus({ preventScroll: true });
+  }, [newRequirementId]);
 
   const notify = (message, type = "success") => setToast({ message, type });
   const refresh = async () => {
@@ -717,41 +851,44 @@ export default function PremiumRequirementsPage() {
       ),
   );
 
-  const setDraft = (index, item) =>
-    setRequirementDrafts((current) => {
-      setEditingRequirementIndex(index);
-      const previous = current[index];
-      const next = current.map((requirement, itemIndex) =>
+  const setDraft = (draftId, item) => {
+    const index = requirementDrafts.findIndex(
+      (requirement) => requirement._draftId === draftId,
+    );
+    if (index < 0) return;
+    dispatchRequirementDraft({ type: "update", draftId, item });
+    setEditingRequirementIndex(index);
+    const previous = requirementDrafts[index];
+    if (
+      previous &&
+      (previous.weight !== item.weight || previous.status !== item.status)
+    ) {
+      const next = requirementDrafts.map((requirement, itemIndex) =>
         itemIndex === index ? item : requirement,
       );
-      if (
-        previous &&
-        (previous.weight !== item.weight || previous.status !== item.status)
+      const otherActivePoints = next.reduce(
+        (total, requirement, itemIndex) =>
+          itemIndex === index ||
+          ["INACTIVE", "ARCHIVED"].includes(requirement.status)
+            ? total
+            : total + (Number(requirement.weight) || 0),
+        0,
+      );
+      const remainingPoints = Math.max(0, 100 - otherActivePoints);
+      if (!isValidPoints(item.weight)) {
+        notify(POINTS_VALIDATION_MESSAGE, "error");
+      } else if (
+        ["INACTIVE", "ARCHIVED"].includes(item.status)
+          ? false
+          : Number(item.weight) > remainingPoints
       ) {
-        const otherActivePoints = next.reduce(
-          (total, requirement, itemIndex) =>
-            itemIndex === index ||
-            ["INACTIVE", "ARCHIVED"].includes(requirement.status)
-              ? total
-              : total + (Number(requirement.weight) || 0),
-          0,
+        notify(
+          `Active requirements total cannot exceed 100 points. Remaining points: ${remainingPoints.toFixed(2).replace(/\.00$/, "")}.`,
+          "error",
         );
-        const remainingPoints = Math.max(0, 100 - otherActivePoints);
-        if (!isValidPoints(item.weight)) {
-          notify(POINTS_VALIDATION_MESSAGE, "error");
-        } else if (
-          ["INACTIVE", "ARCHIVED"].includes(item.status)
-            ? false
-            : Number(item.weight) > remainingPoints
-        ) {
-          notify(
-            `Active requirements total cannot exceed 100 points. Remaining points: ${remainingPoints.toFixed(2).replace(/\.00$/, "")}.`,
-            "error",
-          );
-        }
       }
-      return next;
-    });
+    }
+  };
 
   const beginEdit = async (visa) => {
     setMenuId("");
@@ -801,7 +938,12 @@ export default function PremiumRequirementsPage() {
       effectiveDate: visa.effectiveDate?.slice(0, 10) || "",
       officialSourceUrl: visa.officialSourceUrl || "",
     });
-    setRequirementDrafts(items.length ? items : [{ ...EMPTY_REQUIREMENT }]);
+    dispatchRequirementDraft({
+      type: "replace",
+      items: items.length ? items : [EMPTY_REQUIREMENT],
+    });
+    setNewRequirementId("");
+    activeRequirementIdRef.current = "";
     const invalidExistingPoints = items.filter(
       (item) => !isValidPoints(item.weight),
     );
@@ -837,7 +979,9 @@ export default function PremiumRequirementsPage() {
     setAddCountryOpen(false);
     setCountryForm({ name: "", isoCode: "", flag: "", nationality: "" });
     setVisaForm({ ...EMPTY_VISA, applicantFieldConfiguration: [] });
-    setRequirementDrafts([{ ...EMPTY_REQUIREMENT }]);
+    dispatchRequirementDraft({ type: "replace", items: [EMPTY_REQUIREMENT] });
+    setNewRequirementId("");
+    activeRequirementIdRef.current = "";
   };
 
   const buildRequirementPayload = (item, index, existingRequirement) => {
@@ -971,8 +1115,7 @@ export default function PremiumRequirementsPage() {
       alternativeGroupId: item.alternativeGroupId || null,
       documentSelectionStrategy:
         item.documentSelectionStrategy || "REVIEWER_SELECTED_PRIMARY",
-      requiredForFinalAssessment:
-        item.requiredForFinalAssessment ?? Boolean(item.required),
+      requiredForFinalAssessment: Boolean(item.required),
       sourceKind: item.sourceKind || "INTERNAL",
       sourceStatus: item.sourceStatus || "UNVERIFIED",
       sourceReviewedAt: item.sourceReviewedAt || null,
@@ -1659,24 +1802,51 @@ export default function PremiumRequirementsPage() {
             <div>
               <h3>{t("documentRequirements")}</h3>
               <p>
-                Changes apply to new applications. Existing cases keep their
-                saved scoring snapshot until explicitly recalculated.
+                {t("reqSavedSnapshotDescription")}
               </p>
             </div>
           </div>
           <div className="vreq-requirement-list">
             {requirementDrafts.map((item, index) => (
               <RequirementEditor
-                key={item._id || `new-${index}`}
+                key={item._draftId}
                 item={item}
                 index={index}
-                canRemove={requirementDrafts.length > 1}
-                onChange={(next) => setDraft(index, next)}
-                onRemove={() =>
-                  setRequirementDrafts((current) =>
-                    current.filter((_, itemIndex) => itemIndex !== index),
-                  )
+                expanded={expandedRequirementIds.has(item._draftId)}
+                cardRef={
+                  item._draftId === newRequirementId
+                    ? newRequirementCardRef
+                    : undefined
                 }
+                nameInputRef={
+                  item._draftId === newRequirementId
+                    ? newRequirementNameInputRef
+                    : undefined
+                }
+                onFocus={() => {
+                  activeRequirementIdRef.current = item._draftId;
+                }}
+                canRemove={requirementDrafts.length > 1}
+                onChange={(next) => setDraft(item._draftId, next)}
+                onExpandedChange={(expanded) =>
+                  dispatchRequirementDraft({
+                    type: "set-expanded",
+                    draftId: item._draftId,
+                    expanded,
+                  })
+                }
+                onRemove={() => {
+                  dispatchRequirementDraft({
+                    type: "remove",
+                    draftId: item._draftId,
+                  });
+                  if (activeRequirementIdRef.current === item._draftId) {
+                    activeRequirementIdRef.current = "";
+                  }
+                  if (newRequirementId === item._draftId) {
+                    setNewRequirementId("");
+                  }
+                }}
               />
             ))}
           </div>
@@ -1684,21 +1854,29 @@ export default function PremiumRequirementsPage() {
             <button
               type="button"
               className="vreq-button vreq-button-primary"
-              onClick={() =>
-                setRequirementDrafts((current) => [
-                  ...current,
-                  { ...EMPTY_REQUIREMENT, displayOrder: current.length },
-                ])
-              }
+              onClick={() => {
+                const draft = createRequirementDraft({
+                  ...EMPTY_REQUIREMENT,
+                  displayOrder: requirementDrafts.length,
+                });
+                dispatchRequirementDraft({
+                  type: "add",
+                  item: draft,
+                  collapseDraftId: activeRequirementIdRef.current,
+                });
+                setNewRequirementId(draft._draftId);
+              }}
             >
               <Plus size={16} /> {t("addRequirement")}
             </button>
           </div>
           <div className="vreq-point-summary">
-            <span>Active maximum points</span>
+            <span>{t("reqActiveMaximumPoints")}</span>
             <strong>
               {activeMaximumPoints.toFixed(2).replace(/\.00$/, "")} / 100 ·
-              Remaining: {liveRemainingPoints.toFixed(2).replace(/\.00$/, "")}
+              {t("reqRemainingPoints", {
+                points: liveRemainingPoints.toFixed(2).replace(/\.00$/, ""),
+              })}
             </strong>
           </div>
 
@@ -1728,9 +1906,14 @@ export default function PremiumRequirementsPage() {
 
       <section className="vreq-list-card">
         <div className="vreq-list-header">
-          <div>
-            <h2>{t("visaCodeDirectory")}</h2>
-            <p>{t("browseManagePrograms")}</p>
+          <div className="vreq-list-title">
+            <span className="vreq-directory-icon" aria-hidden="true">
+              <ListFilter size={18} />
+            </span>
+            <div>
+              <h2>{t("visaCodeDirectory")}</h2>
+              <p>{t("browseManagePrograms")}</p>
+            </div>
           </div>
           <div className="vreq-record-count">
             <span>{visibleVisas.length}</span> {t("records")}
@@ -1755,67 +1938,57 @@ export default function PremiumRequirementsPage() {
               </button>
             )}
           </label>
-          <label className="vreq-filter">
-            <Filter size={15} />
-            <select
-              value={countryFilter}
-              aria-label={t("filterCountry")}
-              onChange={(event) =>
-                updateQuery(event.target.value, setCountryFilter)
-              }
-            >
-              <option value="">{t("allCountries")}</option>
-              {countries.map((country) => (
-                <option key={country._id} value={country._id}>
-                  {country.name}
-                </option>
-              ))}
-            </select>
-            <ChevronDown size={14} />
-          </label>
-          <label className="vreq-filter">
-            <ListFilter size={15} />
-            <select
-              value={typeFilter}
-              aria-label={t("filterVisaType")}
-              onChange={(event) =>
-                updateQuery(event.target.value, setTypeFilter)
-              }
-            >
-              <option value="">{t("allPurposes")}</option>
-              {[
-                ...new Set([
-                  ...categories,
-                  "Tourist",
-                  "Business",
-                  "Student",
-                  "Work",
-                  "Transit",
-                  "Family",
-                ]),
-              ].map((category) => (
-                <option key={category} value={category}>
-                  {t(category.toLowerCase(), { defaultValue: category })}
-                </option>
-              ))}
-            </select>
-            <ChevronDown size={14} />
-          </label>
-          <label className="vreq-filter">
-            <ShieldCheck size={15} />
-            <select
-              value={statusFilter}
-              aria-label={t("filterVisaStatus")}
-              onChange={(event) =>
-                updateQuery(event.target.value, setStatusFilter)
-              }
-            >
-              <option value="active">{t("activeOnly")}</option>
-              <option value="all">{t("allStatuses")}</option>
-              <option value="archived">{t("archivedOnly")}</option>
-            </select>
-            <ChevronDown size={14} />
-          </label>
+          <VisaFilterDropdown
+            icon={Filter}
+            label={t("filterCountry")}
+            value={countryFilter}
+            options={[
+              { value: "", label: t("allCountries") },
+              ...countries.map((country) => ({
+                value: country._id,
+                label: country.name,
+              })),
+            ]}
+            onChange={(value) => updateQuery(value, setCountryFilter)}
+          />
+          <VisaFilterDropdown
+            icon={ListFilter}
+            label={t("filterVisaType")}
+            value={typeFilter}
+            options={[
+              { value: "", label: t("allPurposes") },
+              ...new Set([
+                ...categories,
+                "Tourist",
+                "Business",
+                "Student",
+                "Work",
+                "Transit",
+                "Family",
+              ]),
+            ].map((category) =>
+              typeof category === "string"
+                ? {
+                    value: category,
+                    label: t(category.toLowerCase(), {
+                      defaultValue: category,
+                    }),
+                  }
+                : category,
+            )}
+            onChange={(value) => updateQuery(value, setTypeFilter)}
+          />
+          <VisaFilterDropdown
+            icon={ShieldCheck}
+            label={t("filterVisaStatus")}
+            value={statusFilter}
+            options={[
+              { value: "active", label: t("activeOnly") },
+              { value: "all", label: t("allStatuses") },
+              { value: "archived", label: t("archivedOnly") },
+            ]}
+            onChange={(value) => updateQuery(value, setStatusFilter)}
+          />
           <button
             type="button"
             className="vreq-sort-button"
@@ -1847,7 +2020,7 @@ export default function PremiumRequirementsPage() {
               className="vreq-table-wrap"
               tabIndex={0}
               role="region"
-              aria-label="Visa program directory"
+              aria-label={t("reqVisaProgramDirectory")}
             >
               <table className="vreq-table">
                 <thead>
@@ -2190,7 +2363,7 @@ export default function PremiumRequirementsPage() {
                                     Minimum balance: USD{" "}
                                     {Number(
                                       item.documentConfiguration.minimumBalanceUsd,
-                                    ).toLocaleString("en-US")}
+                                    ).toLocaleString(i18n.language === "kh" ? "km-KH" : "en-US")}
                                   </>
                                 )}
                               {inferDocumentType(item) === "FIXED_DEPOSIT" &&
@@ -2200,7 +2373,7 @@ export default function PremiumRequirementsPage() {
                                     {" · Minimum USD "}
                                     {Number(
                                       item.documentConfiguration.minimumDepositAmountUsd,
-                                    ).toLocaleString("en-US")}
+                                    ).toLocaleString(i18n.language === "kh" ? "km-KH" : "en-US")}
                                   </>
                                 )}
                             </small>

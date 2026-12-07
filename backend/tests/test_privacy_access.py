@@ -64,7 +64,7 @@ def case_client():
         "visarequirements": Collection([{"_id": "requirement-1", "visaTypeId": "visa-1", "status": "ACTIVE", "required": True, "weight": 100}]),
         "documents": Collection([]),
     }
-    principal = {"id": "customer-a", "email": "a@example.test", "role": "CUSTOMER"}
+    principal = {"id": "staff-a", "email": "staff@example.test", "role": "STAFF"}
     app = FastAPI()
     app.include_router(visa_types.applications_router, prefix="/api/applications", dependencies=[Depends(get_current_principal)])
     app.include_router(visa_types.router, prefix="/api/visa-types", dependencies=[Depends(get_current_principal)])
@@ -80,22 +80,24 @@ def case_client():
 
 
 @pytest.mark.parametrize("application_id", ["case-own", "case-legacy"])
-def test_customer_can_read_own_case(case_client, application_id):
+def test_staff_can_read_application(case_client, application_id):
     client, _, _ = case_client
     response = client.get(f"/api/applications/{application_id}")
     assert response.status_code == 200
     assert response.json()["application"]["applicant"] == "Applicant A"
 
 
-def test_customer_cannot_distinguish_other_case_from_missing_case(case_client):
+def test_staff_can_distinguish_other_case_from_missing_case(case_client):
     client, _, _ = case_client
     other = client.get("/api/applications/case-other")
     missing = client.get("/api/applications/case-missing")
-    assert other.status_code == missing.status_code == 404
-    assert other.json() == missing.json() == {"message": "Application not found"}
+    assert other.status_code == 200
+    assert other.json()["application"]["applicant"] == "Applicant B"
+    assert missing.status_code == 404
+    assert missing.json() == {"message": "Application not found"}
 
 
-@pytest.mark.parametrize("role", ["ADMIN", "STAFF", "CUSTOMER"])
+@pytest.mark.parametrize("role", ["ADMIN", "STAFF"])
 def test_deleted_case_is_not_readable(case_client, role):
     client, _, principal = case_client
     principal["role"] = role
@@ -112,17 +114,21 @@ def test_internal_roles_can_read_other_cases(case_client, role):
 
 
 @pytest.mark.parametrize("path", ["/api/applications", "/api/applications/", "/api/visa-types/applications"])
-def test_case_list_aliases_keep_customer_scope(case_client, path):
+def test_case_list_aliases_list_all_cases_with_optional_applicant_filter(case_client, path):
     client, _, _ = case_client
     response = client.get(path)
     assert response.status_code == 200
-    assert {row["_id"] for row in response.json()["applications"]} == {"case-own", "case-legacy"}
-    assert client.get(path, params={"customerId": "customer-b"}).json()["applications"] == []
+    assert {row["_id"] for row in response.json()["applications"]} == {
+        "case-own", "case-other", "case-legacy"
+    }
+    filtered = client.get(path, params={"customerId": "customer-b"})
+    assert {row["_id"] for row in filtered.json()["applications"]} == {"case-other"}
 
 
 @pytest.mark.parametrize("path", ["/api/applications", "/api/applications/", "/api/visa-types/applications"])
-def test_customer_cannot_create_case_through_any_alias(case_client, path):
-    client, database, _ = case_client
+def test_unassigned_role_cannot_create_case_through_any_alias(case_client, path):
+    client, database, principal = case_client
+    principal["role"] = "UNASSIGNED"
     before = deepcopy(database["visaapplications"].rows)
     response = client.post(path, json={"customerId": "customer-b", "visaTypeId": "visa-1"})
     assert response.status_code == 403
@@ -130,8 +136,9 @@ def test_customer_cannot_create_case_through_any_alias(case_client, path):
 
 
 @pytest.mark.parametrize("application_id", ["case-own", "case-other"])
-def test_customer_cannot_change_case_status_or_dates(case_client, application_id):
-    client, database, _ = case_client
+def test_unassigned_role_cannot_change_case_status_or_dates(case_client, application_id):
+    client, database, principal = case_client
+    principal["role"] = "UNASSIGNED"
     before = deepcopy(database["visaapplications"].rows)
     response = client.put(f"/api/applications/{application_id}", json={"status": "FINAL_PASS", "travelStartDate": "2026-12-01"})
     assert response.status_code == 403

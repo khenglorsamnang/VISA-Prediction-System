@@ -63,9 +63,10 @@ function createApiClient(baseURL, timeout = BUSINESS_API_TIMEOUT) {
   // Attach the latest authentication token to each request.
   client.interceptors.request.use(
     (config) => {
-      const isPublicAuthRequest = /\/auth\/(login|register)\/?$/.test(
-        config.url || "",
-      );
+      const isPublicAuthRequest =
+        /\/auth\/(login|register|forgot-password|reset-password)\/?$/.test(
+          config.url || "",
+        );
 
       const token = isPublicAuthRequest ? "" : getStoredAuthToken();
 
@@ -99,9 +100,10 @@ function createApiClient(baseURL, timeout = BUSINESS_API_TIMEOUT) {
 
       const requestUrl = error.config?.url || "";
 
-      const isPublicAuthRequest = /\/auth\/(login|register)\/?$/.test(
-        requestUrl,
-      );
+      const isPublicAuthRequest =
+        /\/auth\/(login|register|forgot-password|reset-password)\/?$/.test(
+          requestUrl,
+        );
 
       const status = error.response.status;
       const message = error.response.data?.message;

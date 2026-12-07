@@ -1,11 +1,14 @@
+import { useTranslation } from "react-i18next";
+
 export default function RequirementScoringFields({ item, onChange }) {
+  const { t } = useTranslation();
   const mode = item.scoringMode || "FIXED";
   const jsonValue = (v) =>
     typeof v === "string" ? v : JSON.stringify(v || null, null, 2);
   return (
     <div className="integration-requirement-fields">
       <label>
-        Scoring mode
+        {t("scoringMode")}
         <select
           value={mode}
           onChange={(e) =>
@@ -24,12 +27,14 @@ export default function RequirementScoringFields({ item, onChange }) {
             })
           }
         >
-          <option value="FIXED">Fixed points after verification</option>
-          <option value="DYNAMIC">Variable quality range</option>
+          <option value="FIXED">{t("fixedPointsAfterVerification")}</option>
+          <option value="DYNAMIC">{t("variableQualityRange")}</option>
         </select>
       </label>
       <label>
-        {mode === "DYNAMIC" ? "Minimum earned points" : "Fixed allocation"}
+        {mode === "DYNAMIC"
+          ? t("minimumEarnedPoints")
+          : t("fixedAllocation")}
         <input
           type="number"
           min="0"
@@ -45,7 +50,7 @@ export default function RequirementScoringFields({ item, onChange }) {
         />
       </label>
       <label>
-        Quality scorer
+        {t("qualityScorer")}
         <select
           disabled={mode === "FIXED"}
           value={
@@ -63,37 +68,37 @@ export default function RequirementScoringFields({ item, onChange }) {
             })
           }
         >
-          <option value="FIXED">Fixed verification</option>
-          <option value="ABA_STATEMENT_V1">ABA statement reader (1–10)</option>
-          <option value="MANUAL_RUBRIC">Reviewed quality rubric</option>
+          <option value="FIXED">{t("fixedVerification")}</option>
+          <option value="ABA_STATEMENT_V1">{t("abaStatementReader")}</option>
+          <option value="MANUAL_RUBRIC">{t("reviewedQualityRubric")}</option>
         </select>
       </label>
       <label>
-        Alternative slot group
+        {t("alternativeSlotGroup")}
         <input
           value={item.alternativeGroupId || ""}
           onChange={(e) =>
             onChange({ ...item, alternativeGroupId: e.target.value || null })
           }
-          placeholder="e.g. employment-or-business"
+          placeholder={t("alternativeGroupPlaceholder")}
         />
       </label>
       <label>
-        Source kind
+        {t("sourceKind")}
         <select
           value={item.sourceKind || "INTERNAL"}
           onChange={(e) => onChange({ ...item, sourceKind: e.target.value })}
         >
-          <option value="INTERNAL">Internal agency policy</option>
-          <option value="OFFICIAL">Officially sourced rule</option>
+          <option value="INTERNAL">{t("internalAgencyPolicy")}</option>
+          <option value="OFFICIAL">{t("officiallySourcedRule")}</option>
         </select>
       </label>
       <label>
-        Rule source URL / reference
+        {t("ruleSourceReference")}
         <input
           value={item.source || ""}
           onChange={(e) => onChange({ ...item, source: e.target.value })}
-          placeholder="Source reference, if applicable"
+          placeholder={t("sourceReferencePlaceholder")}
         />
       </label>
       <label className="integration-checkbox">
@@ -104,12 +109,12 @@ export default function RequirementScoringFields({ item, onChange }) {
             onChange({ ...item, requiredForFinalAssessment: e.target.checked })
           }
         />
-        Required for final evidence assessment
+        {t("requiredForFinalEvidenceAssessment")}
       </label>
       <details>
-        <summary>Rubric, applicability and evidence rules</summary>
+        <summary>{t("rubricApplicabilityEvidenceRules")}</summary>
         <label>
-          Quality rubric JSON
+          {t("qualityRubricJson")}
           <textarea
             value={jsonValue(item.qualityRubric)}
             onChange={(e) =>
@@ -121,7 +126,7 @@ export default function RequirementScoringFields({ item, onChange }) {
           />
         </label>
         <label>
-          Applicability rule JSON
+          {t("applicabilityRuleJson")}
           <textarea
             value={jsonValue(item.applicabilityRule)}
             onChange={(e) =>
@@ -130,7 +135,7 @@ export default function RequirementScoringFields({ item, onChange }) {
           />
         </label>
         <label>
-          Evidence rules JSON
+          {t("evidenceRulesJson")}
           <textarea
             value={jsonValue(item.evidenceRules)}
             onChange={(e) =>
@@ -139,10 +144,7 @@ export default function RequirementScoringFields({ item, onChange }) {
           />
         </label>
         <p className="integration-profile-explanation">
-          The points field above is this slot's maximum. Alternatives share one
-          budget. Dynamic manual scorers need a versioned rubric before
-          publication; bank scoring uses the reader's reconciled final score.
-          Unknown evidence earns no confirmed points.
+          {t("scoringProfileExplanation")}
         </p>
       </details>
     </div>

@@ -1,6 +1,7 @@
 from collections.abc import Iterator
 import asyncio
 from datetime import date, datetime, timedelta, timezone
+from io import BytesIO
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -11,6 +12,7 @@ import joblib
 import pytest
 from bson import ObjectId
 from fastapi.testclient import TestClient
+from PIL import Image
 from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from backend.app import main
@@ -255,12 +257,21 @@ class FakeCollection:
         self.documents.append(document.copy())
 
     async def replace_one(
-        self, query: dict[str, Any], replacement: dict[str, Any]
+        self,
+        query: dict[str, Any],
+        replacement: dict[str, Any],
+        upsert: bool = False,
     ) -> SimpleNamespace:
         for index, document in enumerate(self.documents):
             if self._matches(document, query):
                 self.documents[index] = replacement.copy()
                 return SimpleNamespace(matched_count=1)
+        if upsert:
+            self.documents.append(replacement.copy())
+            return SimpleNamespace(
+                matched_count=0,
+                upserted_id=replacement.get("_id"),
+            )
         return SimpleNamespace(matched_count=0)
 
     async def delete_one(self, query: dict[str, Any]) -> SimpleNamespace:
@@ -678,6 +689,59 @@ def _headers(role: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+def test_applicant_profile_photos_are_stored_and_retrieved_per_customer(
+    entity_client: tuple[TestClient, FakeDatabase],
+) -> None:
+    client, database = entity_client
+    applicant_ids = ["photo-applicant-one", "photo-applicant-two"]
+    database["customers"].documents.extend(
+        {"_id": applicant_id, "fullName": applicant_id}
+        for applicant_id in applicant_ids
+    )
+    headers = _headers("STAFF")
+
+    missing_response = client.get(
+        f"/api/customers/{applicant_ids[0]}/photo",
+        headers=headers,
+    )
+    assert missing_response.status_code == 404
+
+    uploaded_photos = []
+    for applicant_id, color in zip(
+        applicant_ids,
+        [(220, 30, 40), (20, 70, 220)],
+    ):
+        image_buffer = BytesIO()
+        Image.new("RGB", (4, 4), color).save(image_buffer, format="PNG")
+        upload_response = client.post(
+            f"/api/customers/{applicant_id}/photo",
+            files={
+                "file": (
+                    "profile.png",
+                    image_buffer.getvalue(),
+                    "image/png",
+                )
+            },
+            headers=headers,
+        )
+        assert upload_response.status_code == 200
+        assert upload_response.json()["hasPhoto"] is True
+        uploaded_photos.append(
+            client.get(
+                f"/api/customers/{applicant_id}/photo",
+                headers=headers,
+            )
+        )
+
+    assert all(response.status_code == 200 for response in uploaded_photos)
+    assert all(
+        response.headers["content-type"] == "image/jpeg"
+        for response in uploaded_photos
+    )
+    assert uploaded_photos[0].content != uploaded_photos[1].content
+    assert all(customer["hasPhoto"] for customer in database["customers"].documents)
+
+
 def test_country_routes_enforce_admin_and_preserve_use_restrictions(
     entity_client: tuple[TestClient, FakeDatabase],
 ) -> None:
@@ -685,7 +749,7 @@ def test_country_routes_enforce_admin_and_preserve_use_restrictions(
     payload = {"name": "  Japan ", "isoCode": "jp", "nationality": "jpn"}
 
     denied = client.post(
-        "/api/countries", json=payload, headers=_headers("CUSTOMER")
+        "/api/countries", json=payload, headers=_headers("STAFF")
     )
     assert denied.status_code == 403
 
@@ -818,14 +882,14 @@ def test_business_routes_register_static_application_path_before_id_route(
 
     customer_visa_type = client.get(
         f"/api/visa-types/{visa_type_id}",
-        headers=_headers("CUSTOMER"),
+        headers=_headers("STAFF"),
     )
     assert customer_visa_type.status_code == 200
 
     denied_update = client.put(
         f"/api/visa-types/{visa_type_id}",
         json={"name": "Unauthorized change"},
-        headers=_headers("CUSTOMER"),
+        headers=_headers("STAFF"),
     )
     assert denied_update.status_code == 403
     assert database["visatypes"].documents[0]["name"] == "Test visa"
@@ -1937,10 +2001,10 @@ def test_admin_user_list_returns_real_accounts_without_password_fields(
                 "password": "hashed-secret",
             },
             {
-                "_id": "customer-user",
-                "name": "Real Customer",
-                "email": "customer@example.test",
-                "role": "CUSTOMER",
+                "_id": "staff-user",
+                "name": "Real Staff",
+                "email": "staff@example.test",
+                "role": "STAFF",
                 "passwordHash": "hashed-secret",
             },
         ]
@@ -1950,7 +2014,7 @@ def test_admin_user_list_returns_real_accounts_without_password_fields(
 
     assert response.status_code == 200
     users = response.json()["users"]
-    assert [user["name"] for user in users] == ["Real Admin", "Real Customer"]
+    assert [user["name"] for user in users] == ["Real Admin", "Real Staff"]
     assert all("password" not in user for user in users)
     assert all("passwordHash" not in user for user in users)
 
@@ -3189,7 +3253,7 @@ def test_legacy_ordinary_verification_statuses_do_not_gate_submission_scoring(
     response = client.post(
         "/api/verification/run",
         json={"applicationId": "application-pending"},
-        headers=_headers("CUSTOMER"),
+        headers=_headers("STAFF"),
     )
 
     assert response.status_code == 200
@@ -3365,7 +3429,7 @@ def test_ordinary_document_upload_does_not_start_ocr(
             "requirementId": "passport-requirement",
         },
         files={"file": (filename, content, mime_type)},
-        headers=_headers("CUSTOMER"),
+        headers=_headers("STAFF"),
     )
 
     assert response.status_code == 201
@@ -3381,13 +3445,13 @@ def test_ordinary_document_upload_does_not_start_ocr(
     reopened_documents = client.get(
         "/api/documents",
         params={"applicationId": "application-upload"},
-        headers=_headers("CUSTOMER"),
+        headers=_headers("STAFF"),
     )
     assert reopened_documents.status_code == 200
     assert reopened_documents.json()["documents"][0]["_id"] == document["_id"]
     preview = client.get(
         f"/api/documents/{document['_id']}/content",
-        headers=_headers("CUSTOMER"),
+        headers=_headers("STAFF"),
     )
     assert preview.status_code == 200
     assert preview.content == content
@@ -3411,7 +3475,7 @@ def test_ordinary_document_upload_does_not_start_ocr(
     )
     progress = client.get(
         f"/api/documents/{document['_id']}/processing",
-        headers=_headers("CUSTOMER"),
+        headers=_headers("STAFF"),
     )
     assert progress.status_code == 200
     assert progress.json()["pagesProcessed"] == 2
@@ -3426,7 +3490,7 @@ def test_ordinary_document_upload_does_not_start_ocr(
             "replaceDocumentId": document["_id"],
         },
         files={"file": ("invalid.txt", b"invalid", "text/plain")},
-        headers=_headers("CUSTOMER"),
+        headers=_headers("STAFF"),
     )
     assert failed_replacement.status_code == 400
     replacement_response = client.post(
@@ -3437,7 +3501,7 @@ def test_ordinary_document_upload_does_not_start_ocr(
             "replaceDocumentId": document["_id"],
         },
         files={"file": (filename, content, mime_type)},
-        headers=_headers("CUSTOMER"),
+        headers=_headers("STAFF"),
     )
     assert replacement_response.status_code == 201
     replacement = replacement_response.json()["document"]
@@ -3457,7 +3521,7 @@ def test_ordinary_document_upload_does_not_start_ocr(
     stored_application["ordinaryRequirementAssessmentCurrent"] = True
     removed = client.delete(
         f"/api/documents/{replacement['_id']}",
-        headers=_headers("CUSTOMER"),
+        headers=_headers("STAFF"),
     )
     assert removed.status_code == 200
     assert next(
@@ -3538,7 +3602,7 @@ def test_deferred_upload_saves_only_without_ocr_or_scoring(
             "deferProcessing": "true",
         },
         files={"file": (filename, content, mime_type)},
-        headers=_headers("CUSTOMER"),
+        headers=_headers("STAFF"),
     )
 
     assert response.status_code == 201
@@ -3631,7 +3695,7 @@ def test_automatic_review_verification_does_not_queue_duplicate_jobs(
     monkeypatch.setattr(
         verification_api, "process_application_review_verification", process_review
     )
-    headers = _headers("CUSTOMER")
+    headers = _headers("STAFF")
 
     first = client.post(
         "/api/verification/auto",
@@ -3795,7 +3859,7 @@ def test_additional_document_upload_is_application_scoped_without_a_requirement(
                 "application/pdf",
             )
         },
-        headers=_headers("CUSTOMER"),
+        headers=_headers("STAFF"),
     )
 
     assert response.status_code == 201, response.text
@@ -3909,7 +3973,7 @@ def test_ordinary_document_upload_never_starts_ocr_or_content_verification(
                 "image/png",
             )
         },
-        headers=_headers("CUSTOMER"),
+        headers=_headers("STAFF"),
     )
 
     assert response.status_code == 201, response.text
@@ -3997,7 +4061,7 @@ def test_bank_statement_upload_still_starts_ocr(
                 "application/pdf",
             )
         },
-        headers=_headers("CUSTOMER"),
+        headers=_headers("STAFF"),
     )
 
     assert response.status_code == 201, response.text
@@ -4050,7 +4114,7 @@ def test_ordinary_document_retry_endpoints_do_not_run_ocr_or_content_checks(
     )
     ocr_retry = client.post(
         "/api/documents/retry-passport-ocr/ocr/retry",
-        headers=_headers("CUSTOMER"),
+        headers=_headers("STAFF"),
     )
     verification_retry = client.post(
         "/api/documents/retry-passport-verification/verification/retry",
@@ -4146,7 +4210,7 @@ def test_additional_document_upload_rejects_an_unknown_employment_type(
                 "application/pdf",
             )
         },
-        headers=_headers("CUSTOMER"),
+        headers=_headers("STAFF"),
     )
 
     assert response.status_code == 400
@@ -4195,7 +4259,7 @@ def test_bank_statement_requirement_accepts_up_to_three_files(
                 "requirementId": "bank-requirement",
             },
             files={"file": (f"statement-{index}.pdf", b"%PDF-1.7\nstatement", "application/pdf")},
-            headers=_headers("CUSTOMER"),
+            headers=_headers("STAFF"),
         )
         for index in range(1, 5)
     ]
@@ -4236,7 +4300,7 @@ def test_bank_statement_requirement_accepts_up_to_three_files(
                 "requirementId": "bank-requirement-limited",
             },
             files={"file": (f"limited-{index}.pdf", b"%PDF-1.7\nstatement", "application/pdf")},
-            headers=_headers("CUSTOMER"),
+            headers=_headers("STAFF"),
         )
         for index in range(1, 4)
     ]
@@ -4293,7 +4357,7 @@ def test_photo_upload_is_saved_without_content_verification(
             "requirementId": "photo-requirement",
         },
         files={"file": ("photo.png", b"\x89PNG\r\n\x1a\nphoto", "image/png")},
-        headers=_headers("CUSTOMER"),
+        headers=_headers("STAFF"),
     )
 
     assert response.status_code == 201
@@ -4340,7 +4404,7 @@ def test_retrying_photo_does_not_run_ocr_or_content_verification(
     )
     response = client.post(
         "/api/documents/failed-photo/ocr/retry",
-        headers=_headers("CUSTOMER"),
+        headers=_headers("STAFF"),
     )
 
     assert response.status_code == 409
@@ -4401,7 +4465,7 @@ def test_ocr_retry_clears_stale_results_and_returns_to_processing(
 
     response = client.post(
         "/api/documents/retry-document/ocr/retry",
-        headers=_headers("CUSTOMER"),
+        headers=_headers("STAFF"),
     )
 
     assert response.status_code == 200
@@ -5093,7 +5157,7 @@ def test_profile_assessment_returns_persisted_bank_requirement_validation(
     assert abs((returned_at - assessed_at).total_seconds()) < 0.001
 
 
-def test_verification_results_are_customer_scoped_and_mask_passport(
+def test_staff_can_read_verification_results_and_passports_are_masked(
     entity_client: tuple[TestClient, FakeDatabase],
 ) -> None:
     client, database = entity_client
@@ -5119,6 +5183,7 @@ def test_verification_results_are_customer_scoped_and_mask_passport(
             "fullName": "Test Applicant",
             "passportNumber": "AB1234567",
             "nationality": "Cambodian",
+            "hasPhoto": True,
         }
     )
     database["visatypes"].documents.append(
@@ -5127,13 +5192,46 @@ def test_verification_results_are_customer_scoped_and_mask_passport(
 
     response = client.get(
         "/api/verification/results/report-application",
-        headers=_headers("CUSTOMER"),
+        headers=_headers("STAFF"),
     )
 
     assert response.status_code == 200
     assert response.json()["applicant"]["passportNumber"] == "*****4567"
+    assert response.json()["applicantPhotoDocument"] is None
     assert response.json()["summary"]["verificationPercentage"] == 0
     assert response.json()["prediction"]["status"] == "UNAVAILABLE"
+
+    database["customers"].documents.append(
+        {
+            "_id": "second-test-user",
+            "fullName": "Second Applicant",
+            "passportNumber": "CD7654321",
+            "nationality": "Thai",
+            "hasPhoto": True,
+        }
+    )
+    database["visaapplications"].documents.append(
+        {
+            "_id": "second-report-application",
+            "customer": "second-test-user",
+            "visaType": "report-visa",
+            "applicationNumber": "VD-SECOND",
+            "requirementSnapshot": [
+                {
+                    "requirementId": "passport",
+                    "name": "Passport",
+                    "required": True,
+                    "weight": 100,
+                }
+            ],
+        }
+    )
+    second_response = client.get(
+        "/api/verification/results/second-report-application",
+        headers=_headers("STAFF"),
+    )
+    assert second_response.status_code == 200
+    assert second_response.json()["applicantPhotoDocument"] is None
 
     database["documents"].documents.append(
         {
@@ -5161,7 +5259,7 @@ def test_verification_results_are_customer_scoped_and_mask_passport(
     )
     checked = client.get(
         "/api/verification/results/report-application",
-        headers=_headers("CUSTOMER"),
+        headers=_headers("STAFF"),
     )
     assert checked.status_code == 200
     assert checked.json()["summary"]["verificationPercentage"] == 0
@@ -5177,11 +5275,131 @@ def test_verification_results_are_customer_scoped_and_mask_passport(
     assert "staffDocumentReadiness" not in checked.json()["summary"]
 
     database["visaapplications"].documents[0]["customer"] = "another-customer"
-    hidden = client.get(
+    other_owner = client.get(
         "/api/verification/results/report-application",
-        headers=_headers("CUSTOMER"),
+        headers=_headers("STAFF"),
     )
-    assert hidden.status_code == 404
+    assert other_owner.status_code == 200
+
+
+def test_verification_results_resolve_photo_documents_by_requirement_and_application(
+    entity_client: tuple[TestClient, FakeDatabase],
+) -> None:
+    client, database = entity_client
+    requirement_snapshot = [
+        {
+            "requirementId": "passport-requirement",
+            "code": "passport",
+            "name": "Passport",
+            "documentType": "PASSPORT",
+            "required": True,
+            "weight": 100,
+        },
+        {
+            "requirementId": "photo-requirement",
+            "code": "applicant-photo",
+            "name": "Applicant Photo",
+            "documentType": "PHOTO",
+            "required": True,
+            "weight": 0,
+        },
+    ]
+    database["visatypes"].documents.append(
+        {"_id": "photo-report-visa", "name": "Visitor", "destination": "Japan"}
+    )
+    database["customers"].documents.extend(
+        [
+            {"_id": "photo-customer-one", "fullName": "Photo Applicant One"},
+            {"_id": "photo-customer-two", "fullName": "Photo Applicant Two"},
+        ]
+    )
+    database["visaapplications"].documents.extend(
+        [
+            {
+                "_id": "photo-application-one",
+                "customer": "photo-customer-one",
+                "visaType": "photo-report-visa",
+                "requirementSnapshot": requirement_snapshot,
+            },
+            {
+                "_id": "photo-application-two",
+                "customer": "photo-customer-two",
+                "visaType": "photo-report-visa",
+                "requirementSnapshot": requirement_snapshot,
+            },
+        ]
+    )
+    database["documents"].documents.extend(
+        [
+            {
+                "_id": "passport-named-photo",
+                "applicationId": "photo-application-one",
+                "requirementId": "passport-requirement",
+                "fileName": "Photo.jpg",
+                "mimeType": "image/jpeg",
+                "status": "UPLOADED",
+            },
+            {
+                "_id": "photo-document-one",
+                "applicationId": "photo-application-one",
+                "requirementId": "photo-requirement",
+                "fileName": "portrait-one.jpg",
+                "mimeType": "image/jpeg",
+                "status": "UPLOADED",
+                "uploadDate": datetime(2026, 12, 1, tzinfo=timezone.utc),
+            },
+            {
+                "_id": "photo-document-one-pdf",
+                "applicationId": "photo-application-one",
+                "requirementId": "photo-requirement",
+                "fileName": "portrait-one.pdf",
+                "mimeType": "application/pdf",
+                "status": "UPLOADED",
+                "uploadDate": datetime(2026, 12, 2, tzinfo=timezone.utc),
+            },
+            {
+                "_id": "photo-document-two",
+                "applicationId": "photo-application-two",
+                "requirementId": "photo-requirement",
+                "fileName": "portrait-two.png",
+                "mimeType": "image/png",
+                "status": "UPLOADED",
+            },
+        ]
+    )
+    headers = _headers("STAFF")
+
+    first_response = client.get(
+        "/api/verification/results/photo-application-one",
+        headers=headers,
+    )
+    second_response = client.get(
+        "/api/verification/results/photo-application-two",
+        headers=headers,
+    )
+
+    assert first_response.status_code == 200
+    assert first_response.json()["applicantPhotoDocument"] == {
+        "documentId": "photo-document-one",
+        "requirementId": "photo-requirement",
+        "mimeType": "image/jpeg",
+        "contentUrl": "/documents/photo-document-one/content",
+    }
+    assert second_response.status_code == 200
+    assert second_response.json()["applicantPhotoDocument"] == {
+        "documentId": "photo-document-two",
+        "requirementId": "photo-requirement",
+        "mimeType": "image/png",
+        "contentUrl": "/documents/photo-document-two/content",
+    }
+
+    database["documents"].documents[1]["status"] = "DELETED"
+    removed_photo_response = client.get(
+        "/api/verification/results/photo-application-one",
+        headers=headers,
+    )
+    assert removed_photo_response.status_code == 200
+    assert removed_photo_response.json()["applicantPhotoDocument"] is None
 
 
 def test_stale_ordinary_ocr_state_does_not_block_prediction_or_finalization(
@@ -5826,7 +6044,7 @@ def test_failed_active_pointer_write_preserves_current_model(
     assert current["model_status"] == "ACTIVE"
 
 
-def test_customer_verification_and_history_are_limited_to_owned_applications(
+def test_staff_can_run_verification_and_read_history_for_all_applications(
     entity_client: tuple[TestClient, FakeDatabase],
 ) -> None:
     client, database = entity_client
@@ -5843,19 +6061,17 @@ def test_customer_verification_and_history_are_limited_to_owned_applications(
         ]
     )
 
-    denied = client.post(
+    reviewed = client.post(
         "/api/verification/run",
         json={"applicationId": "other-application"},
-        headers=_headers("CUSTOMER"),
+        headers=_headers("STAFF"),
     )
     history = client.get(
         "/api/verification",
-        headers=_headers("CUSTOMER"),
+        headers=_headers("STAFF"),
     )
 
-    assert denied.status_code == 404
-    assert len(database["verifications"].documents) == 2
+    assert reviewed.status_code == 200
     assert history.status_code == 200
-    assert [
-        item["_id"] for item in history.json()["verifications"]
-    ] == ["owned-verification"]
+    history_ids = {item["_id"] for item in history.json()["verifications"]}
+    assert {"owned-verification", "other-verification"} <= history_ids

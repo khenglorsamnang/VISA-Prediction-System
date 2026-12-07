@@ -136,8 +136,6 @@ async def _load_context(
         if not application or application.get("deletedAt"):
             raise APIError(404, "Application not found")
         owner_id = str(application.get("customer") or application.get("customerId") or "")
-        if principal["role"] == "CUSTOMER" and owner_id != principal["id"]:
-            raise APIError(404, "Application not found")
         customer = (
             await database["customers"].find_one(id_query(owner_id))
             if owner_id
@@ -336,6 +334,79 @@ def _public_document_result(
             ),
             scoring_document,
         ),
+        "contentUrl": f"/documents/{document_id}/content",
+    }
+
+
+def _is_photo_requirement(requirement: dict[str, Any]) -> bool:
+    document_type = str(requirement.get("documentType") or "").strip().upper()
+    if document_type:
+        return document_type == "PHOTO"
+
+    code = str(
+        requirement.get("code") or requirement.get("requirementCode") or ""
+    ).casefold()
+    name = str(requirement.get("name") or "").casefold()
+    descriptor = f"{code} {name}"
+    if any(
+        marker in descriptor
+        for marker in (
+            "passport",
+            "national id",
+            "national_id",
+            "national identity",
+            "identity card",
+            "id card",
+            "photo id",
+            "photo_id",
+        )
+    ):
+        return False
+    category = str(requirement.get("category") or "").strip().casefold()
+    return (
+        category in {"photo", "photograph"}
+        or "photo" in descriptor
+        or "photograph" in descriptor
+    )
+
+
+def _applicant_photo_document(
+    application: dict[str, Any],
+    requirements: list[dict[str, Any]],
+    documents: list[dict[str, Any]],
+) -> dict[str, str] | None:
+    application_id = str(application.get("_id") or "")
+    photo_requirement_ids = {
+        str(requirement.get("requirementId") or requirement.get("_id") or "")
+        for requirement in requirements
+        if isinstance(requirement, dict) and _is_photo_requirement(requirement)
+    }
+    supported_mime_types = {"image/jpeg", "image/jpg", "image/png"}
+    photo_documents = [
+        document
+        for document in documents
+        if str(document.get("applicationId") or "") == application_id
+        and str(document.get("requirementId") or "") in photo_requirement_ids
+        and str(document.get("status") or "").upper()
+        not in {"DELETED", "REPLACED"}
+        and str(document.get("mimeType") or "").casefold()
+        in supported_mime_types
+        and document.get("_id")
+    ]
+    if not photo_documents:
+        return None
+
+    photo_document = max(
+        photo_documents,
+        key=lambda document: str(
+            document.get("uploadDate") or document.get("createdAt") or ""
+        ),
+    )
+    document_id = str(photo_document["_id"])
+    return {
+        "documentId": document_id,
+        "requirementId": str(photo_document.get("requirementId") or ""),
+        "mimeType": str(photo_document.get("mimeType") or "").casefold(),
         "contentUrl": f"/documents/{document_id}/content",
     }
 
@@ -709,7 +780,7 @@ async def _receipt_record(database,*,number=None,token=None):
 async def get_verification_results(
     application_id: str,
     database: AsyncDatabase = Depends(get_mongo_database),
-    principal: dict[str, str] = Depends(require_roles("ADMIN", "STAFF", "CUSTOMER")),
+    principal: dict[str, str] = Depends(require_roles("ADMIN", "STAFF")),
 ) -> JSONResponse:
     application, customer, visa_type, requirements, documents = await _load_context(
         application_id, database, principal
@@ -1154,6 +1225,11 @@ async def get_verification_results(
         safe_history_value({key:entry[key] for key in history_allowed if key in entry})
         for entry in application.get("assessmentHistory") or [] if isinstance(entry,dict)
     ],known_account_numbers)
+    applicant_photo_document = _applicant_photo_document(
+        application,
+        requirements,
+        documents,
+    )
     return JSONResponse(
         content=jsonable_encoder(
             {
@@ -1178,6 +1254,7 @@ async def get_verification_results(
                     "nationality": customer.get("nationality") or "",
                     "dateOfBirth": customer.get("dateOfBirth") or "",
                 },
+                "applicantPhotoDocument": applicant_photo_document,
                 "requirements": [
                     {
                         **{key:item.get(key) for key in ("scoringMode","minimumEarnedPoints","maximumEarnedPoints","qualityScorer","qualityScorerVersion","mappingVersion","alternativeGroupId","requiredForFinalAssessment","qualityRubric","documentType","documentConfiguration","configurationVersion")},
@@ -1892,7 +1969,7 @@ async def get_receipt(
     receipt_number: str,
     request: Request,
     database: AsyncDatabase = Depends(get_mongo_database),
-    principal: dict[str, str] = Depends(require_roles("ADMIN", "STAFF", "CUSTOMER")),
+    principal: dict[str, str] = Depends(require_roles("ADMIN", "STAFF")),
 ) -> JSONResponse:
     try:
         application,record = await _receipt_record(database,number=receipt_number)
@@ -1900,9 +1977,6 @@ async def get_receipt(
         logger.exception("Could not load verification receipt")
         raise APIError(503, "Receipt is unavailable") from error
     if not application or application.get("deletedAt") or not record:
-        raise APIError(404, "Receipt not found")
-    owner_id = str(application.get("customer") or application.get("customerId") or "")
-    if principal["role"] == "CUSTOMER" and owner_id != principal["id"]:
         raise APIError(404, "Receipt not found")
     report = record["report"]
     current_context=await _load_context(str(application["_id"]),database,principal)
@@ -1929,7 +2003,7 @@ async def get_receipt(
 async def download_receipt_pdf(
     receipt_number: str,
     database: AsyncDatabase = Depends(get_mongo_database),
-    principal: dict[str, str] = Depends(require_roles("ADMIN", "STAFF", "CUSTOMER")),
+    principal: dict[str, str] = Depends(require_roles("ADMIN", "STAFF")),
 ) -> FileResponse:
     try:
         application,record = await _receipt_record(database,number=receipt_number)
@@ -1937,9 +2011,6 @@ async def download_receipt_pdf(
         logger.exception("Could not load verification PDF")
         raise APIError(503, "Receipt PDF is unavailable") from error
     if not application or application.get("deletedAt") or not record:
-        raise APIError(404, "Receipt not found")
-    owner_id = str(application.get("customer") or application.get("customerId") or "")
-    if principal["role"] == "CUSTOMER" and owner_id != principal["id"]:
         raise APIError(404, "Receipt not found")
     raw_path = record.get("receiptFilePath")
     if not raw_path:

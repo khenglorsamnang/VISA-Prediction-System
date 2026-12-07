@@ -131,22 +131,22 @@ export function DashboardPage({ profile = {} }) {
     {
       name: t("approvedApplications"),
       value: metrics.approvedApplications || 0,
-      color: "#7c3aed",
+      color: "var(--workspace-chart-approved)",
     },
     {
       name: t("verifiedApplications"),
       value: metrics.verifiedApplications || 0,
-      color: "#059669",
+      color: "var(--workspace-chart-verified)",
     },
     {
       name: t("pending"),
       value: metrics.pendingApplications || 0,
-      color: "#2563eb",
+      color: "var(--workspace-chart-pending)",
     },
     {
       name: t("rejected"),
       value: metrics.rejectedApplications || 0,
-      color: "#e11d48",
+      color: "var(--workspace-chart-rejected)",
     },
   ].filter((item) => item.value > 0);
   const visaStatusTotal = visaStatusDistribution.reduce(
@@ -220,24 +220,29 @@ export function DashboardPage({ profile = {} }) {
   ];
   return (
     <div className="mx-auto max-w-[1500px] space-y-5">
-      <header className="workspace-page-heading"><div><h1>{t("dashboard")}</h1><p>Applications and document review</p></div><Link className="workspace-primary" to="/applications">{t("newApplication")}</Link></header>
+      <header className="workspace-page-heading"><div><h1>{t("dashboard")}</h1><p>{t("dashboardDescription")}</p></div><Link className="workspace-primary" to="/applications">{t("newApplication")}</Link></header>
 
       <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         {statCards.map(({ label, value, icon: Icon, style }) => (
           <article
             key={label}
-            className="flex items-center justify-between rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
+            className="dashboard-stat-card flex items-center justify-between rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
           >
-            <div>
-              <p className="text-xs text-slate-500">{label}</p>
-              <p className="mt-1 text-2xl font-bold text-slate-900">{value}</p>
+            <div className="min-w-0">
+              <p className="text-sm text-slate-500">{label}</p>
+              <p className="dashboard-stat-value mt-1 text-2xl font-bold text-slate-900">
+                {value}
+              </p>
             </div>
+            <span className={`dashboard-stat-icon rounded-lg p-2.5 ${style}`}>
+              <Icon aria-hidden="true" size={20} strokeWidth={1.8} />
+            </span>
           </article>
         ))}
       </section>
       <div className="min-w-0 space-y-4">
         <div className="grid gap-4 lg:grid-cols-2">
-          <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+          <section className="dashboard-chart-card rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
             <div className="flex items-center justify-between gap-3">
               <h2 className="text-sm font-bold text-slate-900">
                 {t("applicationTrend")}
@@ -263,12 +268,12 @@ export function DashboardPage({ profile = {} }) {
                       >
                         <stop
                           offset="0%"
-                          stopColor="#2563eb"
+                          stopColor="var(--workspace-chart-pending)"
                           stopOpacity={0.28}
                         />
                         <stop
                           offset="95%"
-                          stopColor="#2563eb"
+                          stopColor="var(--workspace-chart-pending)"
                           stopOpacity={0.02}
                         />
                       </linearGradient>
@@ -276,7 +281,7 @@ export function DashboardPage({ profile = {} }) {
                     <CartesianGrid
                       strokeDasharray="3 3"
                       vertical={false}
-                      stroke="#e2e8f0"
+                      stroke="var(--workspace-chart-grid)"
                     />
                     <XAxis
                       dataKey="date"
@@ -287,26 +292,43 @@ export function DashboardPage({ profile = {} }) {
                         )
                       }
                       interval={4}
-                      tick={{ fontSize: 10 }}
-                      stroke="#94a3b8"
+                      tick={{ fontSize: 12, fill: "var(--workspace-chart-axis)" }}
+                      stroke="var(--workspace-chart-axis)"
                     />
                     <YAxis
                       allowDecimals={false}
-                      tick={{ fontSize: 10 }}
-                      stroke="#94a3b8"
+                      tick={{ fontSize: 12, fill: "var(--workspace-chart-axis)" }}
+                      stroke="var(--workspace-chart-axis)"
                     />
                     <Tooltip
                       labelFormatter={(value) =>
                         new Date(`${value}T00:00:00`).toLocaleDateString(locale)
                       }
+                      contentStyle={{
+                        backgroundColor: "var(--workspace-tooltip-bg)",
+                        borderColor: "var(--workspace-tooltip-border)",
+                        borderRadius: 8,
+                        color: "var(--workspace-ink)",
+                      }}
+                      labelStyle={{
+                        color: "var(--workspace-ink)",
+                        fontWeight: 700,
+                      }}
+                      itemStyle={{ color: "var(--workspace-ink)" }}
                     />
-                    <Legend wrapperStyle={{ fontSize: 11 }} />
+                    <Legend
+                      wrapperStyle={{
+                        color: "var(--workspace-ink)",
+                        fontSize: 12,
+                        paddingTop: 6,
+                      }}
+                    />
                     <Area
                       type="monotone"
                       dataKey="approved"
                       name={t("approvedApplications")}
-                      stroke="#7c3aed"
-                      fill="#7c3aed"
+                      stroke="var(--workspace-chart-approved)"
+                      fill="var(--workspace-chart-approved)"
                       fillOpacity={0.12}
                       strokeWidth={2}
                     />
@@ -314,8 +336,8 @@ export function DashboardPage({ profile = {} }) {
                       type="monotone"
                       dataKey="verified"
                       name={t("verifiedApplications")}
-                      stroke="#059669"
-                      fill="#059669"
+                      stroke="var(--workspace-chart-verified)"
+                      fill="var(--workspace-chart-verified)"
                       fillOpacity={0.12}
                       strokeWidth={2}
                     />
@@ -323,7 +345,7 @@ export function DashboardPage({ profile = {} }) {
                       type="monotone"
                       dataKey="pending"
                       name={t("pending")}
-                      stroke="#2563eb"
+                      stroke="var(--workspace-chart-pending)"
                       fill="url(#pendingFill)"
                       strokeWidth={2}
                     />
@@ -331,8 +353,8 @@ export function DashboardPage({ profile = {} }) {
                       type="monotone"
                       dataKey="rejected"
                       name={t("rejected")}
-                      stroke="#e11d48"
-                      fill="#e11d48"
+                      stroke="var(--workspace-chart-rejected)"
+                      fill="var(--workspace-chart-rejected)"
                       fillOpacity={0.08}
                       strokeWidth={2}
                     />
@@ -346,7 +368,7 @@ export function DashboardPage({ profile = {} }) {
             )}
           </section>
 
-          <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+          <section className="dashboard-chart-card rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
             <h2 className="text-sm font-bold text-slate-900">
               {t("applicationStatus")}
             </h2>
@@ -367,14 +389,24 @@ export function DashboardPage({ profile = {} }) {
                           <Cell key={entry.name} fill={entry.color} />
                         ))}
                       </Pie>
-                      <Tooltip formatter={(value) => [value, "Applications"]} />
+                      <Tooltip
+                        formatter={(value) => [value, "Applications"]}
+                        contentStyle={{
+                          backgroundColor: "var(--workspace-tooltip-bg)",
+                          borderColor: "var(--workspace-tooltip-border)",
+                          borderRadius: 8,
+                          color: "var(--workspace-ink)",
+                        }}
+                        labelStyle={{ color: "var(--workspace-ink)" }}
+                        itemStyle={{ color: "var(--workspace-ink)" }}
+                      />
                     </PieChart>
                   </ResponsiveContainer>
-                  <span className="pointer-events-none absolute inset-0 flex items-center justify-center text-sm font-bold text-slate-800">
+                  <span className="dashboard-chart-total pointer-events-none absolute inset-0 flex items-center justify-center text-sm font-bold text-slate-800">
                     {visaStatusTotal}
                   </span>
                 </div>
-                <ul className="space-y-2 text-xs text-slate-600">
+                <ul className="dashboard-chart-legend space-y-2 text-sm text-slate-600">
                   {visaStatusDistribution.map((item) => (
                     <li key={item.name} className="flex items-center gap-2">
                       <span
@@ -455,7 +487,7 @@ export function DashboardPage({ profile = {} }) {
             </p>
           )}
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[820px] text-left text-sm">
+            <table className="dashboard-recent-table w-full min-w-[820px] text-left text-sm">
               <thead className="bg-white text-xs uppercase tracking-wide text-slate-500">
                 <tr>
                   <th className="px-4 py-3">#</th>
@@ -503,19 +535,19 @@ export function DashboardPage({ profile = {} }) {
                         {index + 1}
                       </td>
                       <td className="px-4 py-3">
-                        <p className="font-semibold text-slate-900">
+                        <p className="text-base font-semibold text-slate-900">
                           {application.applicant || "—"}
                         </p>
-                        <p className="mt-0.5 text-xs text-slate-500">
+                        <p className="mt-0.5 text-sm text-slate-500">
                           {application.applicationNumber || "—"}
                         </p>
                       </td>
-                      <td className="px-4 py-3 text-xs font-medium text-blue-800">
+                      <td className="px-4 py-3 text-sm font-medium text-blue-800">
                         {getVisaTypeCode(application) ||
                           getVisaTypeLabel(application) ||
                           "—"}
                       </td>
-                      <td className="px-4 py-3 text-xs text-slate-600">
+                      <td className="px-4 py-3 text-sm text-slate-600">
                         {application.createdAt
                           ? new Date(application.createdAt).toLocaleString(
                               locale,
@@ -525,14 +557,14 @@ export function DashboardPage({ profile = {} }) {
                       </td>
                       <td className="px-4 py-3">
                         <span
-                          className={`rounded-full px-2.5 py-1 text-xs font-medium ${statusStyle}`}
+                          className={`rounded-full px-2.5 py-1 text-sm font-medium ${statusStyle}`}
                         >
                           {t(statusKey)}
                         </span>
                       </td>
                       <td className="px-4 py-3">
                         {verificationScore != null ? (
-                          <span className="text-xs font-semibold text-slate-600">
+                          <span className="text-sm font-semibold text-slate-600">
                             {formatNumber(verificationScore)}%
                           </span>
                         ) : (
@@ -542,7 +574,7 @@ export function DashboardPage({ profile = {} }) {
                       <td className="px-4 py-3 text-right">
                         <Link
                           to={`/applications/${id}/results`}
-                          className="text-xs font-semibold text-blue-700 hover:text-blue-900"
+                          className="text-sm font-semibold text-blue-700 hover:text-blue-900"
                         >
                           {t("viewReport")}
                         </Link>

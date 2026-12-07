@@ -18,7 +18,7 @@ test("final verification is presented without a note field and success refreshes
   assert.doesNotMatch(bankPanelSource, /Source review progress/);
   assert.doesNotMatch(bankPanelSource, /Final verification note/);
   assert.doesNotMatch(bankPanelSource, /Review progress is loading/);
-  assert.match(bankPanelSource, /aria-label="Bank Statement verification"/);
+  assert.match(bankPanelSource, /aria-label=\{t\("bankStatementVerification"\)\}/);
   assert.match(bankPanelSource, /reason: ""/);
   assert.match(bankPanelSource, /await onChange\(\)/);
   assert.match(

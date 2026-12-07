@@ -894,7 +894,7 @@ export default function ApplicationsPage() {
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-sm font-semibold text-slate-900">
-                  Application: SUBMITTED
+                  {t("applicationStatus")}: {t("applicationStatusSubmitted")}
                 </p>
                 <p className="text-sm font-semibold text-blue-800">
                   Document verification:{" "}
@@ -913,7 +913,7 @@ export default function ApplicationsPage() {
                     </span>
                   </div>
                   <div
-                    aria-label="Document verification progress"
+                    aria-label={t("documentVerificationProgress")}
                     aria-valuemax={100}
                     aria-valuemin={0}
                     aria-valuenow={verificationProgressPercent}

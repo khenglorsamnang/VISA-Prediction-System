@@ -1,13 +1,29 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import i18n from "i18next";
 import { useTranslation } from "react-i18next";
 import {
   ArrowRight,
+  Check,
   Eye,
   EyeOff,
+  LoaderCircle,
+  Moon,
+  ShieldCheck,
+  Sun,
 } from "lucide-react";
 import { api } from "./pageUtils";
+import "./LoginPage.css";
+
+export function LoginIllustration() {
+  return (
+    <img
+      className="login-illustration"
+      src="/global-eagle-agency.jpg"
+      alt=""
+    />
+  );
+}
 
 function LoginPage({ onLogin }) {
   const { t } = useTranslation();
@@ -21,10 +37,18 @@ function LoginPage({ onLogin }) {
   const [info, setInfo] = useState("");
   const [rememberMe, setRememberMe] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [theme, setTheme] = useState(() =>
+    localStorage.getItem("theme") === "dark" ? "dark" : "light",
+  );
+  const submitLock = useRef(false);
   const navigate = useNavigate();
 
   const onSubmit = async (event) => {
     event.preventDefault();
+    if (submitLock.current) return;
+    submitLock.current = true;
+    setIsSubmitting(true);
     setError("");
     setInfo("");
     try {
@@ -33,6 +57,12 @@ function LoginPage({ onLogin }) {
         ? formData
         : { email: formData.email, password: formData.password };
       const response = await api.post(endpoint, payload);
+      if (isRegister) {
+        setInfo(t("registrationPendingApproval"));
+        setIsRegister(false);
+        setFormData((current) => ({ ...current, password: "" }));
+        return;
+      }
       const token = response?.data?.access_token || response?.data?.token;
       if (!token) {
         throw new Error("Authentication token missing from server response.");
@@ -47,190 +77,287 @@ function LoginPage({ onLogin }) {
       localStorage.setItem("lang", i18n.language || "en");
       onLogin(response?.data?.user || {});
       navigate("/");
-    } catch (err) {
-      setError(err?.response?.data?.message || t("loginFailed"));
+    } catch (requestError) {
+      setError(requestError?.response?.data?.message || t("loginFailed"));
+    } finally {
+      submitLock.current = false;
+      setIsSubmitting(false);
     }
   };
-  const toggleLanguage = () => {
-    const nextLanguage = i18n.language === "kh" ? "en" : "kh";
-    i18n.changeLanguage(nextLanguage);
-    localStorage.setItem("lang", nextLanguage);
+
+  const toggleTheme = () => {
+    setTheme((current) => {
+      const nextTheme = current === "dark" ? "light" : "dark";
+      localStorage.setItem("theme", nextTheme);
+      return nextTheme;
+    });
   };
 
   return (
-    <div className="workspace-ui theme-light workspace-login">
-      <div className="workspace-login-frame">
-        <section className="relative flex items-center justify-center bg-white px-6 py-8 sm:px-12 lg:px-14">
-          <div className="absolute right-6 top-6">
+    <div className={`workspace-ui workspace-login theme-${theme}`}>
+      <aside className="login-visual-panel">
+        <div className="login-brand">
+          <img src="/global-eagle-logo.jpg" alt="" />
+          <div>
+            <span className="login-brand-name">GLOBAL EAGLE</span>
+            <span className="login-brand-caption">{t("loginVisualEyebrow")}</span>
+          </div>
+        </div>
+
+        <div className="login-visual-content">
+          <div className="login-visual-copy">
+            <span className="login-visual-kicker">
+              <ShieldCheck aria-hidden="true" size={16} />
+              {t("secureWorkflow")}
+            </span>
+            <p className="login-visual-title">{t("loginVisualTitle")}</p>
+            <p>{t("loginVisualCopy")}</p>
+          </div>
+          <div className="login-illustration-wrap">
+            <LoginIllustration />
+          </div>
+          <div className="login-visual-footnote">
+            <span className="login-footnote-check">
+              <Check aria-hidden="true" size={15} />
+            </span>
+            <span>{t("loginVisualFootnote")}</span>
+          </div>
+        </div>
+
+        <span className="login-decoration login-decoration-one" />
+        <span className="login-decoration login-decoration-two" />
+      </aside>
+
+      <main className="login-panel">
+        <div
+          className="login-toolbar"
+          role="group"
+          aria-label={t("loginPreferences")}
+        >
+          <button
+            type="button"
+            className="login-toolbar-button"
+            onClick={toggleTheme}
+            aria-label={theme === "dark" ? t("switchToLight") : t("switchToDark")}
+            aria-pressed={theme === "dark"}
+          >
+            {theme === "dark" ? (
+              <Sun aria-hidden="true" size={17} />
+            ) : (
+              <Moon aria-hidden="true" size={17} />
+            )}
+          </button>
+          <label className="sr-only" htmlFor="login-language">
+            {t("chooseLanguage")}
+          </label>
+          <select
+            id="login-language"
+            value={i18n.language === "kh" ? "kh" : "en"}
+            onChange={(event) => {
+              const nextLanguage = event.target.value;
+              void i18n.changeLanguage(nextLanguage);
+              localStorage.setItem("lang", nextLanguage);
+            }}
+            className="login-language-select"
+          >
+            <option value="kh">{t("languageKhmer")}</option>
+            <option value="en">{t("languageEnglish")}</option>
+          </select>
+        </div>
+
+        <section className="login-card" aria-labelledby="login-heading">
+          <div className="login-card-brand">
+            <img src="/global-eagle-logo.jpg" alt="" />
+            <span>GLOBAL EAGLE</span>
+          </div>
+
+          <header className="login-card-heading">
+            <span className="login-card-eyebrow">{t("loginVisualEyebrow")}</span>
+            <h1 id="login-heading">
+              {isRegister ? t("requestAccess") : t("welcomeBack")}
+            </h1>
+            <p>
+              {isRegister
+                ? t("requestAccessDescription")
+                : t("signInToContinue")}
+            </p>
+          </header>
+
+          <form
+            className="login-form"
+            onSubmit={onSubmit}
+            aria-busy={isSubmitting}
+          >
+            {isRegister && (
+              <label className="login-field" htmlFor="login-name">
+                <span>{t("fullName")}</span>
+                <input
+                  id="login-name"
+                  required
+                  autoComplete="name"
+                  disabled={isSubmitting}
+                  value={formData.name}
+                  onChange={(event) =>
+                    setFormData((current) => ({
+                      ...current,
+                      name: event.target.value,
+                    }))
+                  }
+                />
+              </label>
+            )}
+
+            <label className="login-field" htmlFor="login-email">
+              <span>{t("email")}</span>
+              <input
+                id="login-email"
+                required
+                type="email"
+                autoComplete="email"
+                placeholder={i18n.language === "kh" ? "name@example.com" : "you@agency.com"}
+                disabled={isSubmitting}
+                value={formData.email}
+                onChange={(event) =>
+                  setFormData((current) => ({
+                    ...current,
+                    email: event.target.value,
+                  }))
+                }
+              />
+            </label>
+
+            <label className="login-field" htmlFor="login-password">
+              <span>{t("password")}</span>
+              <span className="login-password-wrap">
+                <input
+                  id="login-password"
+                  required
+                  type={showPassword ? "text" : "password"}
+                  autoComplete={
+                    isRegister ? "new-password" : "current-password"
+                  }
+                  disabled={isSubmitting}
+                  value={formData.password}
+                  onChange={(event) =>
+                    setFormData((current) => ({
+                      ...current,
+                      password: event.target.value,
+                    }))
+                  }
+                />
+                <button
+                  type="button"
+                  className="login-password-toggle"
+                  onClick={() => setShowPassword((visible) => !visible)}
+                  aria-label={
+                    showPassword ? t("hidePassword") : t("showPassword")
+                  }
+                  aria-controls="login-password"
+                  aria-pressed={showPassword}
+                  disabled={isSubmitting}
+                >
+                  {showPassword ? (
+                    <EyeOff aria-hidden="true" size={18} />
+                  ) : (
+                    <Eye aria-hidden="true" size={18} />
+                  )}
+                </button>
+              </span>
+            </label>
+
+            {!isRegister && (
+              <div className="login-options">
+                <label className="login-remember">
+                  <input
+                    type="checkbox"
+                    checked={rememberMe}
+                    disabled={isSubmitting}
+                    onChange={(event) => setRememberMe(event.target.checked)}
+                  />
+                  <span>{t("rememberMe")}</span>
+                </label>
+                <button
+                  type="button"
+                  className="login-forgot-button"
+                  onClick={() => navigate("/forgot-password")}
+                  disabled={isSubmitting}
+                >
+                  {t("forgotPassword")}
+                </button>
+              </div>
+            )}
+
+            {error && (
+              <div
+                id="login-error"
+                role="alert"
+                className="login-message login-message-error"
+              >
+                {error}
+              </div>
+            )}
+            {info && (
+              <div
+                role="status"
+                className="login-message login-message-info"
+              >
+                {info}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              className="login-submit"
+              disabled={isSubmitting}
+            >
+              <span>
+                {isSubmitting
+                  ? isRegister
+                    ? t("submittingRequest")
+                    : t("signingIn")
+                  : isRegister
+                    ? t("requestAccess")
+                    : t("login")}
+              </span>
+              {isSubmitting ? (
+                <LoaderCircle
+                  aria-hidden="true"
+                  className="login-spinner"
+                  size={19}
+                />
+              ) : (
+                <ArrowRight
+                  aria-hidden="true"
+                  className="login-submit-arrow"
+                  size={19}
+                />
+              )}
+            </button>
+          </form>
+
+          <p className="login-switch">
+            {isRegister ? t("alreadyHaveAccount") : t("needAccount")}{" "}
             <button
               type="button"
-              onClick={toggleLanguage}
-              aria-label={t("language")}
-              className="rounded-full border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-600 shadow-sm transition hover:border-blue-300 hover:text-blue-700"
+              disabled={isSubmitting}
+              onClick={() => {
+                setError("");
+                setInfo("");
+                setIsRegister((current) => !current);
+              }}
             >
-              {i18n.language === "kh" ? "English" : "ខ្មែរ"}
+              {isRegister ? t("login") : t("requestAccess")}
             </button>
-          </div>
-          <div className="w-full max-w-[420px]">
-            <div className="mb-7 text-center">
-              <img
-                src="/global-eagle-logo.jpg"
-                alt="Global Eagle"
-                className="mx-auto h-[76px] w-[76px] rounded-2xl bg-black object-contain shadow-[0_10px_25px_rgba(15,23,42,.16)]"
-              />
-              <h1 className="mt-5 text-3xl font-extrabold tracking-tight text-[#0b1c42]">
-                {isRegister ? t("register") : t("login")}
-              </h1>
-              <p className="mt-2 text-sm text-slate-500">
-                {t("signInToContinue")}
-              </p>
-            </div>
+          </p>
 
-            <form onSubmit={onSubmit} className="space-y-4">
-              {isRegister && (
-                <label className="block text-sm font-medium text-slate-700">
-                  <span className="mb-1.5 block">{t("fullName")}</span>
-                  <input
-                    required
-                    autoComplete="name"
-                    className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
-                    value={formData.name}
-                    onChange={(event) =>
-                      setFormData((prev) => ({
-                        ...prev,
-                        name: event.target.value,
-                      }))
-                    }
-                  />
-                </label>
-              )}
-              <label className="block text-sm font-medium text-slate-700">
-                <span className="mb-1.5 block">{t("email")}</span>
-                <span className="relative block">
-                  <input
-                    required
-                    type="email"
-                    autoComplete="email"
-                    placeholder={
-                      i18n.language === "kh"
-                        ? "អាសយដ្ឋានអ៊ីមែល"
-                        : "Email address"
-                    }
-                    className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
-                    value={formData.email}
-                    onChange={(event) =>
-                      setFormData((prev) => ({
-                        ...prev,
-                        email: event.target.value,
-                      }))
-                    }
-                  />
-                </span>
-              </label>
-              <label className="block text-sm font-medium text-slate-700">
-                <span className="mb-1.5 block">{t("password")}</span>
-                <span className="relative block">
-                  <input
-                    required
-                    type={showPassword ? "text" : "password"}
-                    autoComplete={
-                      isRegister ? "new-password" : "current-password"
-                    }
-                    placeholder={t("password")}
-                    className="w-full rounded-xl border border-slate-200 bg-white py-3 pl-11 pr-12 text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
-                    value={formData.password}
-                    onChange={(event) =>
-                      setFormData((prev) => ({
-                        ...prev,
-                        password: event.target.value,
-                      }))
-                    }
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((visible) => !visible)}
-                    aria-label={
-                      showPassword ? t("hidePassword") : t("showPassword")
-                    }
-                    className="absolute right-3 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-slate-400 hover:text-slate-700"
-                  >
-                    {showPassword ? (
-                      <EyeOff className="h-4 w-4" />
-                    ) : (
-                      <Eye className="h-4 w-4" />
-                    )}
-                  </button>
-                </span>
-              </label>
-
-              {!isRegister && (
-                <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
-                  <label className="inline-flex cursor-pointer items-center gap-2 text-slate-600">
-                    <input
-                      type="checkbox"
-                      checked={rememberMe}
-                      onChange={(event) => setRememberMe(event.target.checked)}
-                      className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-500"
-                    />
-                    {t("rememberMe")}
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setInfo(t("passwordResetUnavailable"))}
-                    className="font-semibold text-blue-700 hover:text-blue-900"
-                  >
-                    {t("forgotPassword")}
-                  </button>
-                </div>
-              )}
-
-              {error && (
-                <div
-                  role="alert"
-                  className="rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-700"
-                >
-                  {error}
-                </div>
-              )}
-              {info && (
-                <div
-                  role="status"
-                  className="rounded-xl border border-blue-200 bg-blue-50 px-3 py-2.5 text-xs text-blue-800"
-                >
-                  {info}
-                </div>
-              )}
-
-              <button
-                type="submit"
-                className="group flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-700 to-blue-500 px-4 py-3.5 font-semibold text-white shadow-lg shadow-blue-700/20 transition hover:from-blue-800 hover:to-blue-600 focus:outline-none focus:ring-4 focus:ring-blue-200"
-              >
-                {isRegister ? t("register") : t("login")}
-                <ArrowRight
-                  className="h-4 w-4 transition-transform group-hover:translate-x-1"
-                  aria-hidden="true"
-                />
-              </button>
-            </form>
-
-
-            <p className="mt-6 text-center text-sm text-slate-500">
-              {isRegister ? t("alreadyHaveAccount") : t("needAccount")}{" "}
-              <button
-                type="button"
-                className="font-semibold text-blue-700 hover:text-blue-900"
-                onClick={() => {
-                  setError("");
-                  setInfo("");
-                  setIsRegister((prev) => !prev);
-                }}
-              >
-                {isRegister ? t("login") : t("register")}
-              </button>
-            </p>
+          <div className="login-card-security">
+            <ShieldCheck aria-hidden="true" size={15} />
+            <span>{t("loginSecurityNote")}</span>
           </div>
         </section>
-      </div>
+
+        <p className="login-panel-footer">{t("loginFooter")}</p>
+      </main>
     </div>
   );
 }

@@ -7,7 +7,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from fastapi.exceptions import RequestValidationError
-from pymongo import AsyncMongoClient
+from pymongo import ASCENDING, AsyncMongoClient
 from pymongo.errors import PyMongoError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -33,6 +33,7 @@ from .api.users import router as users_router
 from .api.policy_profiles import router as policy_profiles_router
 from .api.first_run import router as first_run_router
 from .api.assessment_exports import router as assessment_exports_router
+from .api.settings import router as settings_router
 
 from .api.dependencies import get_current_principal, require_roles
 from .core.errors import APIError
@@ -51,6 +52,37 @@ configure_logging()
 logger = logging.getLogger(__name__)
 
 rate_limiter = ProcessLocalRateLimiter()
+
+
+async def _ensure_password_reset_indexes(database) -> None:
+    try:
+        tokens = database["password_reset_tokens"]
+        await tokens.create_index(
+            [("tokenHash", ASCENDING)],
+            unique=True,
+            name="password_reset_token_hash_unique",
+        )
+        await tokens.create_index(
+            [("expiresAt", ASCENDING)],
+            expireAfterSeconds=0,
+            name="password_reset_expiry_ttl",
+        )
+        await tokens.create_index(
+            [("userId", ASCENDING)],
+            unique=True,
+            partialFilterExpression={"active": True},
+            name="password_reset_user_id",
+        )
+    except (AttributeError, TypeError) as error:
+        logger.debug(
+            "Password reset indexes were not initialized by this database adapter (%s)",
+            error.__class__.__name__,
+        )
+    except PyMongoError as error:
+        logger.error(
+            "Could not ensure password reset indexes (%s)",
+            error.__class__.__name__,
+        )
 
 
 # --------------------------------------------------
@@ -77,6 +109,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         application.state.database = client.get_database(settings.mongodb_database)
         await client.admin.command("ping")
         application.state.database_status = "connected"
+        await _ensure_password_reset_indexes(application.state.database)
         logger.info(
             "MongoDB connected successfully. Database: %s",
             settings.mongodb_database,
@@ -188,6 +221,24 @@ async def apply_rate_limits(
                 return PlainTextResponse(
                     "Too many requests, please try again later.",
                     status_code=429,
+                )
+
+        reset_limits = {
+            "/api/auth/forgot-password": ("password-reset-request", 5),
+            "/api/auth/reset-password": ("password-reset-submit", 10),
+        }
+        reset_limit = reset_limits.get(path)
+        if reset_limit:
+            scope, limit = reset_limit
+            if not rate_limiter.allow(scope, client_ip, limit, 15 * 60):
+                return JSONResponse(
+                    status_code=429,
+                    content={
+                        "success": False,
+                        "message": (
+                            "Too many password reset requests. Please try again later."
+                        ),
+                    },
                 )
 
     return await call_next(request)
@@ -458,6 +509,12 @@ app.include_router(
     users_router,
     prefix="/api/users",
     tags=["users"],
+)
+
+app.include_router(
+    settings_router,
+    prefix="/api/settings",
+    tags=["settings"],
 )
 
 app.include_router(

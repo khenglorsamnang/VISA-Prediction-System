@@ -201,7 +201,12 @@ def summarize_documents(
         requirement_id = _requirement_id(requirement)
         if not requirement_id or requirement_id in excluded:
             continue
-        required = bool(requirement.get("required", True))
+        required = bool(
+            requirement.get(
+                "required",
+                requirement.get("requiredForFinalAssessment", True),
+            )
+        )
         maximum = _points(requirement)
         attached = [
             document
