@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   Activity,
-  Bell,
   Building2,
   Check,
   ChevronRight,
@@ -12,7 +11,6 @@ import {
   FileCog,
   Globe2,
   LockKeyhole,
-  Palette,
   Save,
   Settings2,
   ShieldCheck,
@@ -47,20 +45,9 @@ const SECTIONS = [
   { id: "account", labelKey: "settingsAccountProfile", icon: UserRound },
   { id: "users", labelKey: "settingsUsersPermissions", icon: UsersRound, adminOnly: true },
   { id: "security", labelKey: "settingsSecurity", icon: ShieldCheck },
-  { id: "notifications", labelKey: "settingsNotifications", icon: Bell },
-  { id: "appearance", labelKey: "settingsAppearancePreferences", icon: Palette },
   { id: "system", labelKey: "settingsSystemConfiguration", icon: FileCog, adminOnly: true },
   { id: "data", labelKey: "settingsDataBackup", icon: Database, adminOnly: true },
   { id: "activity", labelKey: "settingsActivityLogs", icon: Activity },
-];
-
-const NOTIFICATION_ITEMS = [
-  ["visaApplications", "settingsNewVisaApplications", "settingsNewVisaApplicationsDescription"],
-  ["documentUploads", "settingsNewDocumentUploads", "settingsNewDocumentUploadsDescription"],
-  ["verificationCompleted", "settingsVerificationCompleted", "settingsVerificationCompletedDescription"],
-  ["applicationStatusChanges", "settingsApplicationStatusChanges", "settingsApplicationStatusChangesDescription"],
-  ["verificationFailures", "settingsVerificationFailures", "settingsVerificationFailuresDescription"],
-  ["systemAlerts", "settingsSystemAlerts", "settingsSystemAlertsDescription"],
 ];
 
 const SETTINGS_ERROR_KEYS = {
@@ -249,7 +236,6 @@ export default function SettingsPage({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const preferenceWriteSequence = useRef(0);
 
   useEffect(() => {
     let active = true;
@@ -322,31 +308,6 @@ export default function SettingsPage({
     setNotice("");
   };
 
-  const updatePreference = (field, value) => {
-    const next = { ...preferences, [field]: value };
-    setPreferences(next);
-    setNotice("");
-    if (field === "theme" || field === "language") {
-      const requestSequence = ++preferenceWriteSequence.current;
-      onPreferencesChange(next);
-      setError("");
-      api.put("/settings/preferences", next)
-        .then((response) => {
-          if (requestSequence === preferenceWriteSequence.current) {
-            const saved = { ...next, ...response.data };
-            setPreferences(saved);
-            onPreferencesChange(saved);
-            setNotice(t(field === "theme" ? "settingsPreferenceSavedTheme" : "settingsPreferenceSavedLanguage"));
-          }
-        })
-        .catch((requestError) => {
-          if (requestSequence === preferenceWriteSequence.current) {
-            setError(messageFrom(requestError, "settingsErrorPreferenceSave", t));
-          }
-        });
-    }
-  };
-
   const saveGlobal = async (event, section) => {
     event.preventDefault();
     setSaving(true);
@@ -383,24 +344,6 @@ export default function SettingsPage({
       setNotice(t("settingsGeneralReset"));
     } catch (requestError) {
       setError(messageFrom(requestError, "settingsErrorSettingsReset", t));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const savePreferences = async (event) => {
-    event.preventDefault();
-    setSaving(true);
-    setError("");
-    setNotice("");
-    try {
-      const response = await api.put("/settings/preferences", preferences);
-      const next = { ...DEFAULT_PREFERENCES, ...response.data };
-      setPreferences(next);
-      onPreferencesChange(next);
-      setNotice(t("settingsPreferencesSaved"));
-    } catch (requestError) {
-      setError(messageFrom(requestError, "settingsErrorPreferencesSave", t));
     } finally {
       setSaving(false);
     }
@@ -571,16 +514,6 @@ export default function SettingsPage({
                     <option value="en">{t("languageEnglish")}</option><option value="kh">{t("languageKhmer")}</option>
                   </SelectInput>
                 </Field>
-                <Field label={t("settingsDefaultDateFormat")}>
-                  <SelectInput value={general.dateFormat || "YYYY-MM-DD"} onChange={(value) => updateGlobal("general", "dateFormat", value)}>
-                    <option value="YYYY-MM-DD">YYYY-MM-DD</option><option value="DD/MM/YYYY">DD/MM/YYYY</option><option value="MM/DD/YYYY">MM/DD/YYYY</option>
-                  </SelectInput>
-                </Field>
-                <Field label={t("settingsTimeZone")}>
-                  <SelectInput value={general.timezone || "Asia/Phnom_Penh"} onChange={(value) => updateGlobal("general", "timezone", value)}>
-                    <option value="Asia/Phnom_Penh">{t("settingsTimezonePhnomPenh")}</option><option value="UTC">UTC</option><option value="Asia/Bangkok">{t("settingsTimezoneBangkok")}</option><option value="Asia/Singapore">{t("settingsTimezoneSingapore")}</option><option value="America/New_York">{t("settingsTimezoneNewYork")}</option>
-                  </SelectInput>
-                </Field>
               </div>
               <div className="settings-form-footer">
                 <button className="settings-secondary-button" type="button" onClick={resetGeneral} disabled={saving}>{t("settingsResetToDefaults")}</button>
@@ -660,49 +593,6 @@ export default function SettingsPage({
                 <div><Activity size={18} /><span><strong>{t("settingsActiveSessionManagement")}</strong><small>{t("settingsStatelessJwt")}</small></span><span className="settings-feature-unavailable">{t("settingsNotAvailable")}</span></div>
               </div>
             </div>
-          )}
-
-          {!loading && activeSection === "notifications" && (
-            <form className="settings-card" onSubmit={savePreferences}>
-              <SectionHeading icon={Bell} title={t("settingsNotificationPreferences")} description={t("settingsNotificationPreferencesDescription")} />
-              <div className="settings-info-callout"><Bell size={17} /><span>{t("settingsNotificationAvailability")}</span></div>
-              <div className="settings-toggle-list">
-                {NOTIFICATION_ITEMS.map(([key, titleKey, descriptionKey]) => (
-                  <label key={key} className="settings-toggle-row">
-                    <span><strong>{t(titleKey)}</strong><small>{t(descriptionKey)}</small></span>
-                    <input type="checkbox" checked={preferences.notifications?.[key] ?? true} onChange={(event) => setPreferences((current) => ({ ...current, notifications: { ...current.notifications, [key]: event.target.checked } }))} />
-                  </label>
-                ))}
-              </div>
-              <div className="settings-form-footer"><span className="settings-muted-note">{t("settingsAccountLevelPreferences")}</span><SaveButton saving={saving} /></div>
-            </form>
-          )}
-
-          {!loading && activeSection === "appearance" && (
-            <form className="settings-card" onSubmit={savePreferences}>
-              <SectionHeading icon={Palette} title={t("settingsAppearancePreferences")} description={t("settingsAppearanceDescription")} />
-              <div className="settings-form-grid">
-                <Field label={t("settingsLanguage")}>
-                  <SelectInput value={preferences.language} onChange={(value) => updatePreference("language", value)}><option value="en">{t("languageEnglish")}</option><option value="kh">{t("languageKhmer")}</option></SelectInput>
-                </Field>
-                <Field label={t("settingsTheme")}>
-                  <SelectInput value={preferences.theme} onChange={(value) => updatePreference("theme", value)}><option value="light">{t("settingsLight")}</option><option value="dark">{t("settingsDark")}</option></SelectInput>
-                </Field>
-                <Field label={t("settingsDefaultDateFormat")}>
-                  <SelectInput value={preferences.dateFormat} onChange={(value) => updatePreference("dateFormat", value)}><option value="YYYY-MM-DD">YYYY-MM-DD</option><option value="DD/MM/YYYY">DD/MM/YYYY</option><option value="MM/DD/YYYY">MM/DD/YYYY</option></SelectInput>
-                </Field>
-                <Field label={t("settingsTimeZone")}>
-                  <SelectInput value={preferences.timezone} onChange={(value) => updatePreference("timezone", value)}>
-                    <option value="Asia/Phnom_Penh">{t("settingsTimezonePhnomPenh")}</option><option value="UTC">UTC</option><option value="Asia/Bangkok">{t("settingsTimezoneBangkok")}</option><option value="Asia/Singapore">{t("settingsTimezoneSingapore")}</option><option value="America/New_York">{t("settingsTimezoneNewYork")}</option>
-                  </SelectInput>
-                </Field>
-              </div>
-              <div className="settings-theme-preview">
-                <div className={`settings-preview-window ${preferences.theme === "dark" ? "is-dark" : ""}`}><span /><span /><span /><div /></div>
-                <div><strong>{t(preferences.theme === "dark" ? "settingsDarkWorkspace" : "settingsLightWorkspace")}</strong><p>{t("settingsThemeImmediate")}</p></div>
-              </div>
-              <div className="settings-form-footer"><span className="settings-muted-note">{t("settingsLanguageThemeSaved")}</span><SaveButton saving={saving} /></div>
-            </form>
           )}
 
           {!loading && activeSection === "system" && isAdmin && (

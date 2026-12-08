@@ -8,13 +8,15 @@
     "build": "vite build",
     "lint": "oxlint",
     "test:i18n": "node --test tests/i18n-completeness.test.js",
-    "test:requirements": "node --test tests/requirementSelection.test.js tests/documentPreview.test.js tests/visaDocumentChecklist.test.js tests/documentRequirementRows.test.js tests/userRoles.test.js tests/requirementDrafts.test.js",
+    "test:requirements": "node --test tests/requirementSelection.test.js tests/documentPreview.test.js tests/visaDocumentChecklist.test.js tests/documentRequirementRows.test.js tests/userRoles.test.js tests/requirementDrafts.test.js tests/countryDropdownUtils.test.js",
     "preview": "vite preview"
   },
   "dependencies": {
     "@hookform/resolvers": "^7.0.3",
     "axios": "^1.21.0",
     "fflate": "^0.8.3",
+    "flag-icons": "^7.6.0",
+    "i18n-iso-countries": "^7.14.0",
     "i18next": "^26.7.2",
     "jspdf": "^4.2.1",
     "lucide-react": "^1.70.0",

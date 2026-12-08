@@ -12,6 +12,12 @@
   padding: 2px 0 42px;
 }
 
+.vreq-country-no-results {
+  padding: 10px 9px;
+  color: #78859b;
+  font-size: 13px;
+}
+
 .vreq-page button,
 .vreq-page input,
 .vreq-page select,
@@ -226,6 +232,10 @@
   gap: 14px 16px;
 }
 
+.vreq-visa-code-fields {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 .vreq-field {
   display: flex;
   min-width: 0;
@@ -272,6 +282,171 @@
   outline: 0;
 }
 
+.vreq-country-select {
+  position: relative;
+  min-width: 0;
+  width: 100%;
+}
+
+.vreq-country-select.is-open {
+  z-index: 20;
+}
+
+.vreq-country-select-trigger {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: 39px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border: 1px solid #dfe4ed;
+  border-radius: 9px;
+  padding: 0 11px;
+  background: #fff;
+  color: var(--vreq-ink);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.vreq-country-select-trigger:hover,
+.vreq-country-select.is-open .vreq-country-select-trigger {
+  border-color: #bac8e2;
+}
+
+.vreq-country-select-trigger:focus-visible {
+  border-color: #8ca6f5;
+  box-shadow: 0 0 0 3px rgba(49, 94, 232, 0.08);
+  outline: 0;
+}
+
+.vreq-country-option-content {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  grid-template-columns: 24px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.vreq-country-flag {
+  display: block;
+  width: 24px;
+  height: 18px;
+  min-width: 24px;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  border: 1px solid rgba(16, 27, 50, 0.1);
+  border-radius: 2px;
+  object-fit: contain;
+}
+
+.vreq-country-flag-fallback {
+  width: 24px;
+  height: 18px;
+  flex-shrink: 0;
+  color: #78859b;
+}
+
+.vreq-country-name {
+  overflow: hidden;
+  color: var(--vreq-ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vreq-country-placeholder {
+  overflow: hidden;
+  color: #a7afbd;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vreq-country-chevron {
+  flex: 0 0 auto;
+  color: #526078;
+  transition: transform 150ms ease;
+}
+
+.vreq-country-select.is-open .vreq-country-chevron {
+  transform: rotate(180deg);
+}
+
+.vreq-country-menu {
+  position: absolute;
+  z-index: 70;
+  top: calc(100% + 5px);
+  left: 0;
+  width: max-content;
+  min-width: 100%;
+  max-width: min(380px, calc(100vw - 32px));
+  max-height: min(350px, 55vh);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #dfe4ed;
+  border-radius: 10px;
+  padding: 5px;
+  background: #fff;
+  box-shadow: 0 12px 28px rgba(16, 27, 50, 0.16);
+}
+
+.vreq-country-search {
+  flex: 0 0 auto;
+  width: 100%;
+  min-height: 38px;
+  margin-bottom: 5px;
+  border: 1px solid #dfe4ed;
+  border-radius: 7px;
+  padding: 0 10px;
+  background: #fff;
+  color: var(--vreq-ink);
+  font: inherit;
+}
+
+.vreq-country-search:focus-visible {
+  border-color: #8ca6f5;
+  box-shadow: 0 0 0 3px rgba(49, 94, 232, 0.08);
+  outline: 0;
+}
+
+.vreq-country-listbox {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.vreq-country-option {
+  display: flex;
+  width: 100%;
+  min-height: 39px;
+  align-items: center;
+  gap: 10px;
+  border: 0;
+  border-radius: 7px;
+  padding: 7px 9px;
+  background: transparent;
+  color: var(--vreq-ink);
+  cursor: pointer;
+  text-align: left;
+}
+
+.vreq-country-option:hover,
+.vreq-country-option[aria-selected="true"],
+.vreq-country-option:focus-visible {
+  background: #f0f4fb;
+}
+
+.vreq-country-option:focus-visible {
+  outline: 2px solid #8ca6f5;
+  outline-offset: -2px;
+}
+
+.vreq-country-option > svg {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: var(--vreq-blue);
+}
+
 .vreq-input-suffix {
   display: flex;
   align-items: center;
@@ -293,53 +468,6 @@
   padding: 0 11px;
   color: #98a1b0;
   font-size: 11px;
-}
-
-.vreq-code-preview {
-  display: flex;
-  min-height: 59px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin: 18px 0 20px;
-  border: 1px dashed #cbd6f3;
-  border-radius: 10px;
-  padding: 10px 14px;
-  background: #f7f9ff;
-}
-
-.vreq-code-preview > div {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.vreq-code-label {
-  color: #7785a0;
-  font-size: 9px;
-  font-weight: 800;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-}
-
-.vreq-code-preview code {
-  overflow: hidden;
-  color: #244bc4;
-  font-family: "SFMono-Regular", Consolas, monospace;
-  font-size: 12px;
-  font-weight: 700;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.vreq-code-lock {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 5px;
-  color: #72809c;
-  font-size: 10px;
 }
 
 .vreq-requirement-heading {
@@ -1201,11 +1329,11 @@
   .vreq-cancel-edit { margin-left: auto; padding: 0 8px; font-size: 0 !important; }
   .vreq-cancel-edit svg { width: 17px; }
   .vreq-form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
+  .vreq-visa-code-fields { grid-template-columns: minmax(0, 1fr); }
   .vreq-field { font-size: 10px; }
   .vreq-field > input,
   .vreq-field > select { font-size: 11px !important; }
-  .vreq-code-preview { align-items: flex-start; flex-direction: column; }
-  .vreq-code-preview code { font-size: 10px; }
+  .vreq-country-menu { right: 0; left: auto; max-width: calc(100vw - 32px); }
   .vreq-requirement-heading { align-items: flex-start; }
   .vreq-requirement-heading p { max-width: 235px; line-height: 1.5; }
   .vreq-requirement-heading { flex-wrap: wrap; }

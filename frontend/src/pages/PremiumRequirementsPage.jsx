@@ -22,6 +22,7 @@ import {
   FileCheck2,
   FileText,
   Filter,
+  Globe2,
   History,
   ListFilter,
   Pencil,
@@ -44,9 +45,14 @@ import {
   createRequirementDraftState,
   requirementDraftReducer,
 } from "../utils/requirementDrafts.js";
+import {
+  buildCountryOptions,
+  filterCountryOptions,
+} from "./countryDropdownUtils.js";
 import "./RequirementsPage.css";
 
 const EMPTY_VISA = {
+  visaTypeCode: "",
   countryId: "",
   category: "Tourist",
   entryType: "Single",
@@ -119,16 +125,6 @@ const isValidPoints = (value) =>
   Number(value) <= 100;
 
 const PAGE_SIZE = 8;
-const NEW_COUNTRY_DRAFT_ID = "__new_country__";
-const CATEGORY_CODES = {
-  tourist: "TOU",
-  business: "BUS",
-  student: "STU",
-  work: "WORK",
-  transit: "TRANSIT",
-  family: "FAM",
-};
-const ENTRY_CODES = { Single: "SIN", Double: "DBL", Multiple: "MLT" };
 const formatDate = (value, language) =>
   value
     ? new Intl.DateTimeFormat(language === "kh" ? "km-KH" : "en-US", {
@@ -146,12 +142,6 @@ const translateDuration = (value, t) => {
   const key = `${match[1]}${isYear ? (Number(match[1]) === 1 ? "Year" : "Years") : "Days"}`;
   return t(key, { defaultValue: value });
 };
-const categoryCode = (category) =>
-  CATEGORY_CODES[String(category || "").toLowerCase()] ||
-  String(category || "")
-    .toUpperCase()
-    .replace(/[^A-Z0-9]/g, "")
-    .slice(0, 6);
 const durationCode = (validity) => {
   const match = String(validity || "").match(
     /^(\d+)\s*(D|DAY|DAYS|Y|YEAR|YEARS)$/i,
@@ -160,29 +150,19 @@ const durationCode = (validity) => {
   const unit = match[2].toUpperCase().startsWith("Y") ? "Y" : "D";
   return `${Number(match[1])}${unit}`;
 };
-const makeVisaCode = (form, countries) => {
-  const country = countries.find((item) => item._id === form.countryId);
-  const duration = durationCode(form.validity);
-  const stayDays = Number(form.allowedStayDays);
-  const nationality = String(form.applicantNationality || "")
-    .trim()
-    .toUpperCase();
-  const visaClass = String(form.visaClass || "")
-    .trim()
-    .toUpperCase();
-  if (
-    !country ||
-    !ENTRY_CODES[form.entryType] ||
-    !duration ||
-    !Number.isInteger(stayDays) ||
-    stayDays < 1 ||
-    !/^[A-Z]{3}$/.test(nationality) ||
-    !/^[A-Z0-9]{1,4}$/.test(visaClass)
-  )
-    return "";
-  return `VISA-${country.isoCode}-${categoryCode(form.category)}-${ENTRY_CODES[form.entryType]}-V${duration}-${stayDays}D-${visaClass}-${nationality}`;
+const COUNTRY_FLAG_ASSETS = import.meta.glob(
+  "../../node_modules/flag-icons/flags/4x3/*.svg",
+  { eager: true, import: "default", query: "?url" },
+);
+const countryFlagAsset = (country) => {
+  const isoCode = String(country.isoCode || "").toUpperCase();
+  if (!/^[A-Z]{2}$/.test(isoCode)) return "";
+  return (
+    COUNTRY_FLAG_ASSETS[
+      `../../node_modules/flag-icons/flags/4x3/${isoCode.toLowerCase()}.svg`
+    ] || ""
+  );
 };
-
 function Toast({ message, type, onClose }) {
   const { t } = useTranslation();
   useEffect(() => {
@@ -649,6 +629,268 @@ function VisaFilterDropdown({ icon: Icon, label, value, options, onChange }) {
   );
 }
 
+function CountryDropdown({
+  countries,
+  value,
+  onChange,
+  label,
+  placeholder,
+  language,
+  triggerRef,
+}) {
+  const { t } = useTranslation();
+  const [isOpen, setIsOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [searchQuery, setSearchQuery] = useState("");
+  const dropdownRef = useRef(null);
+  const searchInputRef = useRef(null);
+  const optionRefs = useRef([]);
+  const listboxId = useId();
+  const options = useMemo(
+    () =>
+      buildCountryOptions(countries, language).map((country) => ({
+        ...country,
+        flagSrc: countryFlagAsset(country),
+      })),
+    [countries, language],
+  );
+  const filteredOptions = useMemo(() => {
+    return filterCountryOptions(options, searchQuery, language);
+  }, [language, options, searchQuery]);
+  const selectedCountry = options.find((country) => country._id === value);
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+
+    const closeOnOutsideInteraction = (event) => {
+      if (!dropdownRef.current?.contains(event.target)) {
+        setIsOpen(false);
+        setSearchQuery("");
+      }
+    };
+
+    document.addEventListener("pointerdown", closeOnOutsideInteraction);
+    document.addEventListener("focusin", closeOnOutsideInteraction);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutsideInteraction);
+      document.removeEventListener("focusin", closeOnOutsideInteraction);
+    };
+  }, [isOpen]);
+
+  const focusOption = (index) => {
+    if (!filteredOptions.length) return;
+    const nextIndex = (index + filteredOptions.length) % filteredOptions.length;
+    setActiveIndex(nextIndex);
+    window.requestAnimationFrame(() => optionRefs.current[nextIndex]?.focus());
+  };
+
+  const openDropdown = (index) => {
+    if (!options.length) return;
+    const nextIndex = (index + options.length) % options.length;
+    setSearchQuery("");
+    setActiveIndex(nextIndex);
+    setIsOpen(true);
+    window.requestAnimationFrame(() => searchInputRef.current?.focus());
+  };
+
+  const handleTriggerKeyDown = (event) => {
+    if (event.key === "Escape" && isOpen) {
+      event.preventDefault();
+      setIsOpen(false);
+      setSearchQuery("");
+      triggerRef.current?.focus();
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const selectedIndex = options.findIndex(
+        (country) => country._id === value,
+      );
+      openDropdown(
+        selectedIndex >= 0
+          ? selectedIndex + (event.key === "ArrowDown" ? 1 : -1)
+          : event.key === "ArrowDown"
+            ? 0
+            : options.length - 1,
+      );
+    }
+  };
+
+  const handleSearchKeyDown = (event) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      focusOption(
+        activeIndex + (event.key === "ArrowDown" ? 0 : -1),
+      );
+    } else if (event.key === "Enter" && filteredOptions[activeIndex]) {
+      event.preventDefault();
+      selectCountry(filteredOptions[activeIndex]);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      setIsOpen(false);
+      setSearchQuery("");
+      triggerRef.current?.focus();
+    } else if (event.key === "Tab") {
+      setIsOpen(false);
+      setSearchQuery("");
+    }
+  };
+
+  const handleOptionKeyDown = (event, index) => {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      focusOption(index + 1);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      focusOption(index - 1);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      focusOption(0);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      focusOption(filteredOptions.length - 1);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      setIsOpen(false);
+      setSearchQuery("");
+      triggerRef.current?.focus();
+    } else if (event.key === "Tab") {
+      setIsOpen(false);
+      setSearchQuery("");
+    }
+  };
+
+  const selectCountry = (country) => {
+    onChange(country._id);
+    setIsOpen(false);
+    setSearchQuery("");
+    triggerRef.current?.focus();
+  };
+
+  const renderCountry = (country) => (
+    <span className="vreq-country-option-content">
+      {country.flagSrc ? (
+        <img
+          className="vreq-country-flag"
+          src={country.flagSrc}
+          alt=""
+          aria-hidden="true"
+          draggable="false"
+        />
+      ) : (
+        <Globe2
+          className="vreq-country-flag-fallback"
+          size={18}
+          aria-hidden="true"
+        />
+      )}
+      <span className="vreq-country-name">{country.displayName}</span>
+    </span>
+  );
+
+  return (
+    <div
+      className={`vreq-country-select${isOpen ? " is-open" : ""}`}
+      ref={dropdownRef}
+    >
+      <button
+        ref={triggerRef}
+        type="button"
+        className="vreq-country-select-trigger"
+        aria-label={`${label}: ${
+          selectedCountry
+            ? selectedCountry.displayName
+            : placeholder
+        }`}
+        aria-haspopup="listbox"
+        aria-expanded={isOpen}
+        aria-controls={listboxId}
+        aria-required="true"
+        onClick={() => {
+          if (isOpen) {
+            setIsOpen(false);
+            setSearchQuery("");
+          } else {
+            const selectedIndex = options.findIndex(
+              (country) => country._id === value,
+            );
+            openDropdown(selectedIndex >= 0 ? selectedIndex : 0);
+          }
+        }}
+        onKeyDown={handleTriggerKeyDown}
+      >
+        {selectedCountry ? (
+          renderCountry(selectedCountry)
+        ) : (
+          <span className="vreq-country-placeholder">{placeholder}</span>
+        )}
+        <ChevronDown
+          className="vreq-country-chevron"
+          size={16}
+          aria-hidden="true"
+        />
+      </button>
+      {isOpen && (
+        <div className="vreq-country-menu">
+          <input
+            ref={searchInputRef}
+            className="vreq-country-search"
+            type="search"
+            role="combobox"
+            aria-label={t("searchCountries")}
+            aria-autocomplete="list"
+            aria-expanded="true"
+            aria-controls={listboxId}
+            aria-activedescendant={
+              filteredOptions[activeIndex]
+                ? `${listboxId}-option-${activeIndex}`
+                : undefined
+            }
+            placeholder={t("searchCountries")}
+            value={searchQuery}
+            onChange={(event) => {
+              setSearchQuery(event.target.value);
+              setActiveIndex(0);
+            }}
+            onKeyDown={handleSearchKeyDown}
+          />
+          <div
+            id={listboxId}
+            className="vreq-country-listbox"
+            role="listbox"
+            aria-label={label}
+          >
+            {filteredOptions.map((country, index) => (
+              <button
+                key={country._id}
+                id={`${listboxId}-option-${index}`}
+                ref={(element) => {
+                  optionRefs.current[index] = element;
+                }}
+                type="button"
+                role="option"
+                className="vreq-country-option"
+                aria-selected={country._id === value}
+                tabIndex={-1}
+                onClick={() => selectCountry(country)}
+                onKeyDown={(event) => handleOptionKeyDown(event, index)}
+              >
+                {renderCountry(country)}
+                {country._id === value && (
+                  <Check size={15} aria-hidden="true" />
+                )}
+              </button>
+            ))}
+          </div>
+          {filteredOptions.length === 0 && (
+            <div className="vreq-country-no-results" role="status">
+              {t("noCountriesFound")}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function PremiumRequirementsPage() {
   const { t, i18n } = useTranslation();
   const [countries, setCountries] = useState([]);
@@ -679,16 +921,10 @@ export default function PremiumRequirementsPage() {
   const [statusFilter, setStatusFilter] = useState("active");
   const [page, setPage] = useState(1);
   const [sortNewest, setSortNewest] = useState(true);
-  const [addCountryOpen, setAddCountryOpen] = useState(false);
-  const [countryForm, setCountryForm] = useState({
-    name: "",
-    isoCode: "",
-    flag: "",
-    nationality: "",
-  });
   const [toast, setToast] = useState(null);
   const [history, setHistory] = useState([]);
   const formRef = useRef(null);
+  const countryDropdownRef = useRef(null);
 
   useLayoutEffect(() => {
     if (!newRequirementId) return;
@@ -807,25 +1043,7 @@ export default function PremiumRequirementsPage() {
     (currentPage - 1) * PAGE_SIZE,
     currentPage * PAGE_SIZE,
   );
-  const generatedCode = makeVisaCode(
-    {
-      ...visaForm,
-      countryId: addCountryOpen ? NEW_COUNTRY_DRAFT_ID : visaForm.countryId,
-    },
-    addCountryOpen
-      ? [
-          ...countries,
-          { _id: NEW_COUNTRY_DRAFT_ID, isoCode: countryForm.isoCode },
-        ]
-      : countries,
-  );
-  const existingCountryForDraft =
-    addCountryOpen && countryForm.isoCode
-      ? countries.find(
-          (country) =>
-            country.isoCode.toUpperCase() === countryForm.isoCode.toUpperCase(),
-        )
-      : null;
+  const visaCode = visaForm.visaTypeCode.trim();
   const categories = [
     ...new Set(visaTypes.map((item) => item.category).filter(Boolean)),
   ];
@@ -923,9 +1141,9 @@ export default function PremiumRequirementsPage() {
           displayOrder: item.displayOrder || 0,
         };
       });
-    setAddCountryOpen(false);
     setEditingId(visa._id);
     setVisaForm({
+      visaTypeCode: visa.visaTypeCode || "",
       countryId: visa.countryId,
       category: visa.category,
       entryType: visa.entryType,
@@ -976,8 +1194,6 @@ export default function PremiumRequirementsPage() {
   const resetForm = () => {
     setEditingId("");
     setEditingRequirementIndex(null);
-    setAddCountryOpen(false);
-    setCountryForm({ name: "", isoCode: "", flag: "", nationality: "" });
     setVisaForm({ ...EMPTY_VISA, applicantFieldConfiguration: [] });
     dispatchRequirementDraft({ type: "replace", items: [EMPTY_REQUIREMENT] });
     setNewRequirementId("");
@@ -1143,19 +1359,13 @@ export default function PremiumRequirementsPage() {
 
   const submitVisa = async (event) => {
     event.preventDefault();
-    if (
-      addCountryOpen &&
-      (!countryForm.name.trim() || !/^[A-Z]{2}$/.test(countryForm.isoCode))
-    ) {
-      notify(t("validCountryAndIso"), "error");
-      return;
-    }
-    if (!addCountryOpen && !visaForm.countryId) {
+    if (!visaForm.countryId) {
       notify(t("chooseCountryBeforeSave"), "error");
+      countryDropdownRef.current?.focus();
       return;
     }
-    if (!generatedCode) {
-      notify(t("checkVisaDetails"), "error");
+    if (!/^[A-Za-z0-9-]{1,100}$/.test(visaCode)) {
+      notify(t("checkVisaCode"), "error");
       return;
     }
     if (requirementDrafts.some((item) => !item.name.trim())) {
@@ -1235,54 +1445,16 @@ export default function PremiumRequirementsPage() {
       return;
     }
     const matchingVisa = visaTypes.find(
-      (visa) => visa._id !== editingId && visa.visaTypeCode === generatedCode,
+      (visa) => visa._id !== editingId && visa.visaTypeCode === visaCode,
     );
 
     setSaving(true);
-    let newlyCreatedCountry = null;
-    let savedCode = generatedCode;
+    const savedCode = visaCode;
     try {
-      let selectedCountry = countriesById.get(visaForm.countryId);
-      if (addCountryOpen) {
-        const isoCode = countryForm.isoCode.toUpperCase();
-        const existingCountry = countries.find(
-          (country) => country.isoCode.toUpperCase() === isoCode,
-        );
-        if (existingCountry) {
-          selectedCountry = existingCountry;
-          if (!existingCountry.active) {
-            const countryResponse = await api.put(
-              `/countries/${existingCountry._id}`,
-              {
-                name: countryForm.name.trim(),
-                isoCode,
-                flag: countryForm.flag,
-                nationality: countryForm.nationality.toUpperCase(),
-                active: true,
-              },
-            );
-            newlyCreatedCountry = countryResponse.data.country;
-            selectedCountry = newlyCreatedCountry;
-          }
-        } else {
-          const countryResponse = await api.post("/countries", {
-            ...countryForm,
-            name: countryForm.name.trim(),
-            isoCode,
-            nationality: countryForm.nationality.toUpperCase(),
-          });
-          newlyCreatedCountry = countryResponse.data.country;
-          selectedCountry = newlyCreatedCountry;
-        }
-      }
+      const selectedCountry = countriesById.get(visaForm.countryId);
       if (!selectedCountry) {
         throw new Error(t("chooseActiveCountry"));
       }
-      savedCode =
-        makeVisaCode({ ...visaForm, countryId: selectedCountry._id }, [
-          ...countries,
-          selectedCountry,
-        ]) || generatedCode;
       const payload = {
         ...visaForm,
         visaTypeCode: savedCode,
@@ -1382,8 +1554,6 @@ export default function PremiumRequirementsPage() {
         );
       }
       resetForm();
-      setAddCountryOpen(false);
-      setCountryForm({ name: "", isoCode: "", flag: "", nationality: "" });
       notify(
         editingId
           ? t("visaRequirementsUpdated")
@@ -1402,30 +1572,7 @@ export default function PremiumRequirementsPage() {
       const detailedMessage = failedRequirement
         ? `${failedRequirement}: ${requestMessage}`
         : requestMessage;
-      if (newlyCreatedCountry) {
-        try {
-          await refresh();
-        } catch {
-          notify(
-            t("countrySavedVisaFailed", {
-              country: newlyCreatedCountry.name,
-              code: savedCode,
-              error: detailedMessage || t("pleaseRetry"),
-            }),
-            "error",
-          );
-          return;
-        }
-      }
-      notify(
-        newlyCreatedCountry
-          ? t("countrySavedFormFailed", {
-              country: newlyCreatedCountry.name,
-              error: detailedMessage || t("pleaseRetry"),
-            })
-          : detailedMessage,
-        "error",
-      );
+      notify(detailedMessage, "error");
     } finally {
       setSaving(false);
     }
@@ -1562,248 +1709,41 @@ export default function PremiumRequirementsPage() {
         </div>
 
         <form onSubmit={submitVisa}>
-          <div className="vreq-form-grid">
-            <Field label={t("country")}>
-              <select
-                required
-                value={
-                  addCountryOpen ? NEW_COUNTRY_DRAFT_ID : visaForm.countryId
-                }
-                onChange={(event) => {
-                  const addingCountry =
-                    event.target.value === NEW_COUNTRY_DRAFT_ID;
-                  setAddCountryOpen(addingCountry);
-                  if (addingCountry) {
-                    setCountryForm({
-                      name: "",
-                      isoCode: "",
-                      flag: "",
-                      nationality: "",
-                    });
-                    setVisaForm((current) => ({ ...current, countryId: "" }));
-                  } else {
-                    setVisaForm((current) => ({
-                      ...current,
-                      countryId: event.target.value,
-                    }));
-                  }
-                }}
-              >
-                <option value="">{t("selectCountry")}</option>
-                {countries
-                  .filter((country) => country.active)
-                  .map((country) => (
-                    <option key={country._id} value={country._id}>
-                      {country.name} ({country.isoCode})
-                    </option>
-                  ))}
-                <option value={NEW_COUNTRY_DRAFT_ID}>
-                  {t("addNewCountry")}
-                </option>
-              </select>
-            </Field>
-            {addCountryOpen && (
-              <>
-                <Field label={t("countryName")}>
-                  <input
-                    required
-                    maxLength={100}
-                    value={countryForm.name}
-                    onChange={(event) =>
-                      setCountryForm((current) => ({
-                        ...current,
-                        name: event.target.value,
-                      }))
-                    }
-                  />
-                </Field>
-                <Field label={t("iso2Code")}>
-                  <input
-                    required
-                    minLength={2}
-                    maxLength={2}
-                    pattern="[A-Za-z]{2}"
-                    value={countryForm.isoCode}
-                    onChange={(event) =>
-                      setCountryForm((current) => ({
-                        ...current,
-                        isoCode: event.target.value.toUpperCase(),
-                      }))
-                    }
-                  />
-                </Field>
-                <Field label={t("countryNationalityCode")}>
-                  <input
-                    maxLength={3}
-                    value={countryForm.nationality}
-                    onChange={(event) =>
-                      setCountryForm((current) => ({
-                        ...current,
-                        nationality: event.target.value.toUpperCase(),
-                      }))
-                    }
-                    placeholder={t("exampleKhm")}
-                  />
-                </Field>
-                <p className="vreq-country-submit-note">
-                  {existingCountryForDraft
-                    ? `${existingCountryForDraft.name} ${t("reusedCountry")}`
-                    : t("newCountryVisaChecklistSave")}
-                </p>
-              </>
-            )}
-            <Field label={t("travelPurpose")}>
-              <select
-                value={visaForm.category}
-                onChange={(event) =>
-                  setVisaForm((current) => ({
-                    ...current,
-                    category: event.target.value,
-                  }))
-                }
-              >
-                {[
-                  "Tourist",
-                  "Business",
-                  "Student",
-                  "Work",
-                  "Transit",
-                  "Family",
-                ].map((item) => (
-                  <option key={item} value={item}>
-                    {t(item.toLowerCase())}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label={t("visaDuration")}>
-              <select
-                value={visaForm.validity}
-                onChange={(event) =>
-                  setVisaForm((current) => ({
-                    ...current,
-                    validity: event.target.value,
-                  }))
-                }
-              >
-                {[
-                  "30 Days",
-                  "60 Days",
-                  "90 Days",
-                  "180 Days",
-                  "1 Year",
-                  "2 Years",
-                ].map((item) => (
-                  <option key={item}>{translateDuration(item, t)}</option>
-                ))}
-              </select>
-            </Field>
-            <Field label={t("allowedStay")}>
-              <div className="vreq-input-suffix">
-                <input
-                  required
-                  type="number"
-                  min="1"
-                  max="3650"
-                  value={visaForm.allowedStayDays}
-                  onChange={(event) =>
-                    setVisaForm((current) => ({
-                      ...current,
-                      allowedStayDays: event.target.value,
-                    }))
-                  }
-                />
-                <span>{t("days")}</span>
-              </div>
-            </Field>
-            <Field label={t("entryType")}>
-              <select
-                value={visaForm.entryType}
-                onChange={(event) =>
-                  setVisaForm((current) => ({
-                    ...current,
-                    entryType: event.target.value,
-                  }))
-                }
-              >
-                {Object.keys(ENTRY_CODES).map((item) => (
-                  <option key={item}>{t(item.toLowerCase())}</option>
-                ))}
-              </select>
-            </Field>
-            <Field label={t("nationalityCode")}>
+          <div className="vreq-form-grid vreq-visa-code-fields">
+            <Field label={t("visaCode")}>
               <input
                 required
-                pattern="[A-Za-z]{3}"
-                maxLength={3}
-                value={visaForm.applicantNationality}
+                maxLength={100}
+                pattern="[A-Za-z0-9-]+"
+                value={visaForm.visaTypeCode}
                 onChange={(event) =>
                   setVisaForm((current) => ({
                     ...current,
-                    applicantNationality: event.target.value.toUpperCase(),
+                    visaTypeCode: event.target.value.toUpperCase(),
                   }))
                 }
-                placeholder="KHM"
+                placeholder={t("visaCodeExample")}
               />
             </Field>
-            <Field label={t("visaClass")}>
-              <input
-                required
-                pattern="[A-Za-z0-9]{1,4}"
-                maxLength={4}
-                value={visaForm.visaClass}
-                onChange={(event) =>
-                  setVisaForm((current) => ({
-                    ...current,
-                    visaClass: event.target.value.toUpperCase(),
-                  }))
+            <div className="vreq-field">
+              <span>{t("country")}</span>
+              <CountryDropdown
+                countries={countries.filter((country) => country.active)}
+                value={visaForm.countryId}
+                onChange={(countryId) =>
+                  setVisaForm((current) => ({ ...current, countryId }))
                 }
-                placeholder="S"
+                label={t("country")}
+                placeholder={t("selectCountry")}
+                language={i18n.language}
+                triggerRef={countryDropdownRef}
               />
-            </Field>
-            <Field label={t("effectiveDate")}>
-              <input
-                type="date"
-                value={visaForm.effectiveDate || ""}
-                onChange={(event) =>
-                  setVisaForm((current) => ({
-                    ...current,
-                    effectiveDate: event.target.value,
-                  }))
-                }
-              />
-            </Field>
-            <Field label={t("officialSourceUrl")}>
-              <input
-                type="url"
-                value={visaForm.officialSourceUrl || ""}
-                placeholder="https://..."
-                onChange={(event) =>
-                  setVisaForm((current) => ({
-                    ...current,
-                    officialSourceUrl: event.target.value,
-                  }))
-                }
-              />
-            </Field>
-          </div>
-
-          <div className="vreq-code-preview">
-            <div>
-              <span className="vreq-code-label">{t("generatedVisaCode")}</span>
-              <code>{generatedCode || t("selectValidDetails")}</code>
             </div>
-            <span className="vreq-code-lock">
-              <ShieldCheck size={15} /> {t("uniqueCodeChecked")}
-            </span>
           </div>
 
           <div className="vreq-requirement-heading">
             <div>
               <h3>{t("documentRequirements")}</h3>
-              <p>
-                {t("reqSavedSnapshotDescription")}
-              </p>
             </div>
           </div>
           <div className="vreq-requirement-list">
@@ -1892,7 +1832,7 @@ export default function PremiumRequirementsPage() {
             <button
               type="submit"
               className="vreq-button vreq-button-primary"
-              disabled={saving || !generatedCode}
+              disabled={saving || !visaCode}
             >
               {saving
                 ? t("saving")
