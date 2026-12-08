@@ -427,7 +427,7 @@ export function DashboardPage({ profile = {} }) {
           </section>
         </div>
 
-        <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+        <section className="dashboard-recent-card overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 p-4">
             <h2 className="text-base font-bold text-slate-900">
               {t("recentApplications")}

@@ -511,10 +511,13 @@ const resources = {
       editVisaRequirements: "Edit VISA requirements",
       createVisaRequirements: "Create VISA requirements",
       configureTravelDetails:
-        "Configure the travel details and requirements for a VISA program.",
+        "Enter a VISA code, choose a country, and configure its document requirements.",
       cancelEdit: "Cancel edit",
       country: "Country",
       selectCountry: "Select a country",
+      searchCountries: "Search by country name or code",
+      noCountriesFound: "No countries match your search.",
+      visaCodeExample: "VISA-JP-TOU-SIN-V90D-15D-VS-KHM",
       addNewCountry: "+ Add new country",
       countryName: "Country name",
       iso2Code: "ISO-2 code",
@@ -529,7 +532,6 @@ const resources = {
       days: "days",
       entryType: "Entry type",
       nationalityCode: "Nationality code",
-      generatedVisaCode: "Generated VISA code",
       documentRequirements: "Document requirements",
       verifiedPolicyOnly:
         "Only add requirements provided by your agency's verified policy.",
@@ -652,8 +654,6 @@ const resources = {
       visaClass: "VISA class",
       effectiveDate: "Effective date",
       officialSourceUrl: "Official source URL",
-      selectValidDetails: "Select valid details to generate a code",
-      uniqueCodeChecked: "Unique code checked on save",
       entryLabel: "entry",
       actionsFor: "Actions for",
       viewRequirementHistory: "View history for",
@@ -706,6 +706,8 @@ const resources = {
       validCountryAndIso:
         "Enter a country name and a valid two-letter ISO code.",
       chooseCountryBeforeSave: "Choose a country before saving.",
+      checkVisaCode:
+        "Enter a VISA code using only letters, numbers, and hyphens.",
       checkVisaDetails:
         "Check the duration, stay length, class, and nationality code.",
       completeEachRequirement:
@@ -1074,7 +1076,7 @@ const resources = {
       settingsDataBackup: "Data & Backup",
       settingsActivityLogs: "Activity Logs",
       settingsWorkspaceDefaults: "Workspace defaults",
-      settingsWorkspaceDefaultsDescription: "Set the default name, language, date format, and time zone for this workspace.",
+      settingsWorkspaceDefaultsDescription: "Set the default name and language for this workspace.",
       settingsApplicationName: "Application name",
       settingsAppNamePlaceholder: "GLOBAL EAGLE VISA Prediction System",
       settingsApplicationNameHint: "Displayed in workspace headings and generated exports.",
@@ -1149,7 +1151,7 @@ const resources = {
       settingsVerificationFailuresDescription: "A verification needs staff attention.",
       settingsSystemAlerts: "System alerts",
       settingsSystemAlertsDescription: "Important workspace service alerts.",
-      settingsAppearanceDescription: "Set how the workspace looks and how dates and times are presented for your account.",
+      settingsAppearanceDescription: "Set how the workspace looks for your account.",
       settingsLanguage: "Language",
       settingsTheme: "Theme",
       settingsLight: "Light",
@@ -1946,10 +1948,13 @@ const resources = {
       editVisaRequirements: "កែសម្រួលតម្រូវការVISA",
       createVisaRequirements: "បង្កើតតម្រូវការVISA",
       configureTravelDetails:
-        "កំណត់ព័ត៌មានការធ្វើដំណើរ និងតម្រូវការសម្រាប់កម្មវិធីVISA។",
+        "បញ្ចូលកូដ VISA ជ្រើសរើសប្រទេស និងកំណត់តម្រូវការឯកសារ។",
       cancelEdit: "បោះបង់ការកែសម្រួល",
       country: "ប្រទេស",
       selectCountry: "ជ្រើសរើសប្រទេស",
+      searchCountries: "ស្វែងរកតាមឈ្មោះប្រទេស ឬកូដ",
+      noCountriesFound: "រកមិនឃើញប្រទេសដែលត្រូវនឹងការស្វែងរកទេ។",
+      visaCodeExample: "VISA-JP-TOU-SIN-V90D-15D-VS-KHM",
       addNewCountry: "+ បន្ថែមប្រទេសថ្មី",
       countryName: "ឈ្មោះប្រទេស",
       iso2Code: "កូដ ISO-2",
@@ -1964,7 +1969,6 @@ const resources = {
       days: "ថ្ងៃ",
       entryType: "ប្រភេទចូល",
       nationalityCode: "កូដសញ្ជាតិ",
-      generatedVisaCode: "កូដVISAដែលបានបង្កើត",
       documentRequirements: "តម្រូវការឯកសារ",
       verifiedPolicyOnly:
         "សូមបន្ថែមតែតម្រូវការដែលបានផ្ទៀងផ្ទាត់តាមគោលការណ៍របស់ភ្នាក់ងារអ្នកប៉ុណ្ណោះ។",
@@ -2088,8 +2092,6 @@ const resources = {
       visaClass: "ថ្នាក់VISA",
       effectiveDate: "ថ្ងៃចាប់ផ្តើមមានប្រសិទ្ធភាព",
       officialSourceUrl: "តំណប្រភពផ្លូវការ",
-      selectValidDetails: "ជ្រើសរើសព័ត៌មានត្រឹមត្រូវដើម្បីបង្កើតកូដ",
-      uniqueCodeChecked: "ពិនិត្យភាពតែមួយគត់នៃកូដពេលរក្សាទុក",
       entryLabel: "ចូល",
       actionsFor: "សកម្មភាពសម្រាប់",
       viewRequirementHistory: "មើលប្រវត្តិរបស់",
@@ -2142,6 +2144,8 @@ const resources = {
       validCountryAndIso:
         "សូមបញ្ចូលឈ្មោះប្រទេស និងកូដ ISO ពីរតួអក្សរដែលត្រឹមត្រូវ។",
       chooseCountryBeforeSave: "សូមជ្រើសរើសប្រទេសមុនពេលរក្សាទុក។",
+      checkVisaCode:
+        "សូមបញ្ចូលកូដ VISA ដែលមានតែអក្សរ លេខ និងសញ្ញាដក (-) ប៉ុណ្ណោះ។",
       checkVisaDetails: "សូមពិនិត្យរយៈពេល រយៈពេលស្នាក់នៅ ថ្នាក់ និងកូដសញ្ជាតិ។",
       completeEachRequirement:
         "សូមបំពេញតម្រូវការនីមួយៗ ដោយកំណត់ពិន្ទុជាចំនួនវិជ្ជមាន ឬសូន្យ និងលំដាប់បង្ហាញជាចំនួនគត់។",
@@ -2510,7 +2514,7 @@ const resources = {
       settingsDataBackup: "ទិន្នន័យ និងការបម្រុងទុក",
       settingsActivityLogs: "កំណត់ហេតុសកម្មភាព",
       settingsWorkspaceDefaults: "ការកំណត់លំនាំដើមរបស់កន្លែងធ្វើការ",
-      settingsWorkspaceDefaultsDescription: "កំណត់ឈ្មោះ ភាសា ទម្រង់កាលបរិច្ឆេទ និងតំបន់ពេលវេលាលំនាំដើមសម្រាប់កន្លែងធ្វើការនេះ។",
+      settingsWorkspaceDefaultsDescription: "កំណត់ឈ្មោះ និងភាសាលំនាំដើមសម្រាប់កន្លែងធ្វើការនេះ។",
       settingsApplicationName: "ឈ្មោះកម្មវិធី",
       settingsAppNamePlaceholder: "ប្រព័ន្ធព្យាករណ៍ GLOBAL EAGLE VISA",
       settingsApplicationNameHint: "បង្ហាញនៅក្នុងចំណងជើងកន្លែងធ្វើការ និងឯកសារនាំចេញដែលបានបង្កើត។",
@@ -2585,7 +2589,7 @@ const resources = {
       settingsVerificationFailuresDescription: "ការផ្ទៀងផ្ទាត់មួយត្រូវការការយកចិត្តទុកដាក់ពីបុគ្គលិក។",
       settingsSystemAlerts: "ការជូនដំណឹងប្រព័ន្ធ",
       settingsSystemAlertsDescription: "ការជូនដំណឹងសំខាន់ៗអំពីសេវាកម្មកន្លែងធ្វើការ។",
-      settingsAppearanceDescription: "កំណត់រូបរាងកន្លែងធ្វើការ និងរបៀបបង្ហាញកាលបរិច្ឆេទ និងពេលវេលាសម្រាប់គណនីរបស់អ្នក។",
+      settingsAppearanceDescription: "កំណត់រូបរាងកន្លែងធ្វើការសម្រាប់គណនីរបស់អ្នក។",
       settingsLanguage: "ភាសា",
       settingsTheme: "រូបរាង",
       settingsLight: "ភ្លឺ",

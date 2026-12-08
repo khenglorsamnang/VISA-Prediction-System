@@ -40,6 +40,7 @@ from .core.errors import APIError
 from .core.config import settings
 from .core.logging_config import configure_logging
 from .core.rate_limit import ProcessLocalRateLimiter
+from .database.country_master import seed_country_master
 from .database.mongodb import create_mongo_client
 
 
@@ -110,6 +111,22 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         await client.admin.command("ping")
         application.state.database_status = "connected"
         await _ensure_password_reset_indexes(application.state.database)
+        try:
+            added_countries = await seed_country_master(
+                application.state.database
+            )
+            logger.info(
+                "Country master data synchronized; added %s countries",
+                added_countries,
+            )
+        except (AttributeError, TypeError):
+            logger.debug(
+                "Country master data was not initialized by this database adapter"
+            )
+        except PyMongoError:
+            logger.exception(
+                "Could not synchronize country master data; existing country records were preserved"
+            )
         logger.info(
             "MongoDB connected successfully. Database: %s",
             settings.mongodb_database,
