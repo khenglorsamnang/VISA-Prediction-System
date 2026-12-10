@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { api, isBankStatementRequirement } from "./pageUtils";
+import { getCountryDisplayName } from "./countryDropdownUtils.js";
 import { buildDocumentRequirementRows } from "../utils/documentRequirementRows.js";
 import { buildReceiptVerificationSections } from "../utils/receiptVerificationSections.js";
 import AbaBankPanel from "../components/AbaBankPanel";
@@ -35,7 +36,6 @@ import notoSansKhmerBold from "../assets/fonts/NotoSansKhmer-Bold.ttf?url";
 import notoSansKhmerRegular from "../assets/fonts/NotoSansKhmer-Regular.ttf?url";
 import {
   bilingualDocumentName,
-  bilingualStatusLabel,
   localizeReceiptText,
   receiptLanguageFromAppLanguage,
 } from "../utils/receiptLocalization.js";
@@ -513,10 +513,6 @@ export default function VerificationResultsPage({ profile = {} }) {
     const verificationPercent = Math.round(
       Number(summary.documentReadiness ?? summary.verificationPercentage ?? 0),
     );
-    const submissionCompletenessText =
-      summary.submissionCompleteness == null
-        ? "—"
-        : `${summary.submissionCompleteness}%`;
     const requirementStatusesById = new Map(
       requirementScores.map((item) => [
         String(item.requirementId),
@@ -531,57 +527,65 @@ export default function VerificationResultsPage({ profile = {} }) {
     }));
     const receiptSections =
       buildReceiptVerificationSections(receiptAssessmentRows);
-    const renderReceiptRows = (rows, section) =>
-      rows.length
-        ? rows
-            .map((item) => {
-              const filenames = (item.documents || [])
-                .map((document) => document.fileName)
-                .filter(Boolean)
-                .map(escapeHtml)
-                .join(", ");
-              const points =
-                section === "missing"
-                  ? `0 / ${item.configuredPoints ?? 0}`
-                  : `${item.earnedPoints ?? 0} / ${item.configuredPoints ?? 0}`;
-              const statusLabel = bilingualStatusLabel(
-                section === "missing" ? "MISSING" : item.status,
-                receiptLanguage,
-              );
-              return `<div class="receipt-document-row ${section}-row">
-                <span class="receipt-number">${item.receiptNumber}</span>
-                <div class="receipt-document">
-                  <strong class="receipt-document-name">${escapeHtml(bilingualDocumentName(item.name || "Document", receiptLanguage))}</strong>
-                  ${filenames ? `<small class="receipt-filenames">${filenames}</small>` : ""}
-                </div>
-                <span class="status-badge ${section === "missing" ? "missing" : "verified"}">${escapeHtml(statusLabel)}</span>
-                <strong class="receipt-score">${escapeHtml(points)}</strong>
-              </div>`;
-            })
-            .join("")
-        : section === "verify"
-          ? `<p class="receipt-empty">${text("No verified documents.", "មិនមានឯកសារដែលបានផ្ទៀងផ្ទាត់")}</p>`
-          : `<p class="receipt-empty">${text("No required documents missing.", "មិនខ្វះឯកសារដែលត្រូវការ")}</p>`;
+    const renderReceiptRows = (rows) =>
+      rows
+        .map((item) => {
+          const filenames = (item.documents || [])
+            .map((document) => document.fileName)
+            .filter(Boolean)
+            .map(escapeHtml)
+            .join(", ");
+          const formatPoints = (value) => {
+            const points = Number(value);
+            return Number.isFinite(points)
+              ? points.toLocaleString(dateLocale, { maximumFractionDigits: 2 })
+              : "0";
+          };
+          return `<div class="receipt-document-row">
+            <div class="receipt-document">
+              <strong class="receipt-document-name">${escapeHtml(bilingualDocumentName(item.name || "Document", receiptLanguage))}</strong>
+              ${filenames ? `<small class="receipt-filenames">${filenames}</small>` : ""}
+            </div>
+            <span class="receipt-points">${formatPoints(item.earnedPoints)} / ${formatPoints(item.configuredPoints)}</span>
+          </div>`;
+        })
+        .join("");
+    const verifiedSplitIndex = Math.ceil(receiptSections.verify.length / 2);
+    const verifiedLeft = receiptSections.verify.slice(0, verifiedSplitIndex);
+    const verifiedRight = receiptSections.verify.slice(verifiedSplitIndex);
+    const verifiedColumns = receiptSections.verify.length
+      ? [verifiedLeft, verifiedRight]
+          .map(
+            (rows) => `<div class="receipt-column">
+              <div class="receipt-list-header"><span>${text("Document", "ឯកសារ")}</span><strong>${text("Points", "ពិន្ទុ")}</strong></div>
+              <div class="receipt-document-list">${renderReceiptRows(rows)}</div>
+            </div>`,
+          )
+          .join("")
+      : `<p class="receipt-empty">${text("No verified documents.", "មិនមានឯកសារដែលបានផ្ទៀងផ្ទាត់")}</p>`;
+    const missingDocumentNames = receiptSections.missing
+      .map((item) => bilingualDocumentName(item.name || "Document", receiptLanguage))
+      .join(", ");
     const verificationSections = `
-      <div class="verification-columns">
-        <section class="verification-panel verify-panel">
-          <div class="receipt-column-heading"><span class="receipt-heading-badge">✓</span><span class="receipt-heading-text">${text("VERIFY", "បានផ្ទៀងផ្ទាត់")}</span></div>
-          <div class="receipt-list-header"><span class="receipt-header-cell">${text("No.", "ល.រ")}</span><span class="receipt-header-cell">${text("Document Type", "ប្រភេទឯកសារ")}</span><span class="receipt-header-cell">${text("Status", "ស្ថានភាព")}</span><span class="receipt-header-cell receipt-score-header">${text("Score", "ពិន្ទុ")}</span></div>
-          <div class="receipt-document-list">${renderReceiptRows(receiptSections.verify, "verify")}</div>
-        </section>
-        <section class="verification-panel missing-panel">
-          <div class="receipt-column-heading"><span class="receipt-heading-badge">!</span><span class="receipt-heading-text">${text("MISSING", "ខ្វះឯកសារ")}</span></div>
-          <div class="receipt-list-header"><span class="receipt-header-cell">${text("No.", "ល.រ")}</span><span class="receipt-header-cell">${text("Document Type", "ប្រភេទឯកសារ")}</span><span class="receipt-header-cell">${text("Status", "ស្ថានភាព")}</span><span class="receipt-header-cell receipt-score-header">${text("Score", "ពិន្ទុ")}</span></div>
-          <div class="receipt-document-list">${renderReceiptRows(receiptSections.missing, "missing")}</div>
-        </section>
-      </div>`;
-    const scoreCardClass = ["VERIFIED", "READY_FOR_STAFF_REVIEW"].includes(
-      reportStatus,
-    )
-      ? "success"
-      : reportStatus === "REJECTED"
-        ? "rejected"
-        : "pending";
+      <section class="documents-section">
+        <h2 class="receipt-section-title">${text("Verified documents", "ឯកសារដែលបានផ្ទៀងផ្ទាត់")}</h2>
+        <div class="verification-columns">
+          ${verifiedColumns}
+        </div>
+      </section>
+      <section class="missing-section">
+        <div class="missing-summary">
+          <strong>${text("Missing", "ខ្វះ")}</strong>
+          <span>${renderReceiptRows(receiptSections.missing) || text("No required documents missing.", "មិនខ្វះឯកសារដែលត្រូវការ")}</span>
+        </div>
+        <div class="follow-up">
+          <div>
+            <h2>${receiptSections.missing.length ? text("Please provide the missing document(s)", "សូមផ្តល់ឯកសារដែលខ្វះ") : text("Your documents are complete", "ឯកសាររបស់អ្នកបានគ្រប់គ្រាន់")}</h2>
+            <p>${receiptSections.missing.length ? escapeHtml(missingDocumentNames) : text("No additional documents are required at this time.", "បច្ចុប្បន្នមិនត្រូវការឯកសារបន្ថែមទៀតទេ")}</p>
+          </div>
+          <strong class="follow-up-date">${text("Follow-up target", "កាលបរិច្ឆេទតាមដាន")} &nbsp;${escapeHtml(dueDate)}</strong>
+        </div>
+      </section>`;
     const printFrame = document.createElement("iframe");
     printFrame.title = text("Invoice print", "បោះពុម្ពវិក្កយបត្រ");
     printFrame.setAttribute("aria-hidden", "true");
@@ -612,7 +616,7 @@ export default function VerificationResultsPage({ profile = {} }) {
           <style>
             @font-face { font-family: "Noto Sans Khmer"; src: url("${notoSansKhmerRegular}") format("truetype"); font-style: normal; font-weight: 400; font-display: swap; }
             @font-face { font-family: "Noto Sans Khmer"; src: url("${notoSansKhmerBold}") format("truetype"); font-style: normal; font-weight: 700; font-display: swap; }
-            @page { size: A4; margin: 8mm; }
+            @page { size: A4; margin: 0; }
             * { box-sizing: border-box; }
             body { margin: 0; color: #26344d; font-family: Arial, "Noto Sans Khmer", sans-serif; font-size: 10px; background: #fff; }
             .sheet { width: 100%; overflow: visible; border: 1px solid #dfe7f5; }
@@ -689,13 +693,12 @@ export default function VerificationResultsPage({ profile = {} }) {
             .missing-panel .receipt-heading-badge { background: #dc2626; }
             .receipt-heading-text { display: grid; gap: 2px; line-height: 1.15; }
             .receipt-heading-text small { font-family: "Noto Sans Khmer", sans-serif; font-size: 8px; font-weight: 500; letter-spacing: 0; }
-            .receipt-list-header { display: grid; grid-template-columns: 16px minmax(0, 1fr) 76px max-content; align-items: center; gap: 5px; border-bottom: 1px solid #dfe7f1; padding: 6px 8px; color: #314b70; background: #f7f9fc; }
+            .receipt-list-header { display: grid; grid-template-columns: 16px minmax(0, 1fr) 76px; align-items: center; gap: 5px; border-bottom: 1px solid #dfe7f1; padding: 6px 8px; color: #314b70; background: #f7f9fc; }
             .receipt-header-cell { display: grid; min-width: 0; gap: 2px; font-size: 7px; line-height: 1.15; }
             .receipt-header-cell strong { font-size: 7px; }
             .receipt-header-cell small { color: #526783; font-family: "Noto Sans Khmer", sans-serif; font-size: 7px; }
-            .receipt-score-header { text-align: right; }
             .receipt-document-list { min-width: 0; }
-            .receipt-document-row { display: grid; min-width: 0; grid-template-columns: 16px minmax(0, 1fr) 76px max-content; align-items: start; gap: 5px; border-bottom: 1px solid #edf1f7; padding: 8px; color: #26344d; font-size: 9px; break-inside: avoid; page-break-inside: avoid; }
+            .receipt-document-row { display: grid; min-width: 0; grid-template-columns: 16px minmax(0, 1fr) 76px; align-items: start; gap: 5px; border-bottom: 1px solid #edf1f7; padding: 8px; color: #26344d; font-size: 9px; break-inside: avoid; page-break-inside: avoid; }
             .receipt-document-row:last-child { border-bottom: 0; }
             .receipt-number { color: #526783; font-weight: 800; }
             .verify-row .receipt-number { color: #168044; }
@@ -703,7 +706,6 @@ export default function VerificationResultsPage({ profile = {} }) {
             .receipt-document { min-width: 0; }
             .receipt-document-name { display: block; overflow-wrap: anywhere; font-weight: 700; }
             .receipt-filenames { display: block; margin-top: 3px; color: #64748b; font-size: 9px; line-height: 1.35; overflow-wrap: anywhere; }
-            .receipt-score { justify-self: end; color: #314a6b; font-size: 9px; text-align: right; white-space: nowrap; }
             .status-badge { display: inline-flex; max-width: 76px; align-items: center; justify-content: center; border-radius: 6px; padding: 3px 4px; font-size: 7.5px; font-weight: 800; line-height: 1.3; text-align: center; overflow-wrap: anywhere; }
             .status-badge.verified { color: #166534; background: #dcfce7; }
             .status-badge.missing { color: #991b1b; background: #fee2e2; }
@@ -730,53 +732,85 @@ export default function VerificationResultsPage({ profile = {} }) {
             }
             @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } .verification-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
             html[lang="km"] body { font-family: "Noto Sans Khmer", Arial, sans-serif; line-height: 1.45; }
-            html[lang="km"] :is(.title-subtitle small, .invoice-meta small, .section-title-text small, .app-field > span small, .photo-label small, .photo-placeholder small, .verification-label small, .completeness-line small, .receipt-heading-text small, .receipt-header-cell small, .status-badge small, .receipt-empty small, .thank-you small, .signature-label small) { font-family: "Noto Sans Khmer", sans-serif; font-size: 8px; line-height: 1.4; letter-spacing: 0; }
-            html[lang="km"] .section-title { min-height: 40px; line-height: 1.4; }
-            html[lang="km"] .app-field { min-height: 38px; padding-block: 3px; }
-            html[lang="km"] .app-field > span { line-height: 1.35; }
-            html[lang="km"] .verification-label { line-height: 1.4; }
-            html[lang="km"] .verification-columns { gap: 10px; }
-            html[lang="km"] .receipt-column-heading { min-height: 40px; line-height: 1.4; letter-spacing: 0; }
-            html[lang="km"] .receipt-header-cell { font-size: 8px; line-height: 1.35; }
-            html[lang="km"] .receipt-header-cell strong { font-size: 8px; }
-            html[lang="km"] .receipt-document-row { font-size: 9px; line-height: 1.45; }
-            html[lang="km"] .receipt-filenames { font-size: 8.5px; line-height: 1.45; }
-            html[lang="km"] .status-badge { max-width: 90px; min-width: 64px; line-height: 1.45; }
-            html[lang="km"] .status-badge small { font-size: 7px; }
-            html[lang="km"] .footer { min-height: 76px; }
-            html[lang="km"] .thank-you { line-height: 1.5; }
+            html[lang="km"] :is(.receipt-meta, .section-title-text, .app-field > span, .eyebrow, .score-detail, .receipt-list-header, .receipt-empty, .follow-up-date, .footer-note, .signature-label) { font-family: "Noto Sans Khmer", sans-serif; line-height: 1.45; letter-spacing: 0; }
+            body { color: #342d24; }
+            .sheet { width: 210mm; min-height: 297mm; border: 0; padding: 14mm 15mm 12mm; }
+            .top { position: static; display: flex; height: auto; flex: 0 0 auto; flex-direction: column; align-items: center; overflow: visible; border: 0; border-bottom: 1px solid #c8a86c; background: #fff; padding: 0 0 20px; text-align: center; }
+            .top:before, .top:after { display: none; }
+            .logo { width: 64px; height: 60px; border: 0; border-radius: 0; background: transparent; object-fit: contain; }
+            .brand-text { margin-top: 24px; }
+            .brand-text strong { display: block; color: #80602d; font-size: 13px; letter-spacing: 2px; line-height: 1.2; }
+            .top h1 { margin: 21px 0 0; color: #765725; font-size: 36px; line-height: 1.1; }
+            .receipt-meta { margin: 19px 0 0; color: #51483d; font-family: Consolas, monospace; font-size: 12px; }
+            .invoice-title { display: block; height: 1px; flex: 0 0 1px; border: 0; border-top: 1px solid #c8a86c; margin: 16px 0 14px; padding: 0; }
+            .content { min-height: calc(297mm - 26mm - 214px); flex: 1 0 auto; padding: 0 0 8px; }
+            .applicant-row { display: block; margin: 0; }
+            .section { overflow: visible; border: 0; border-bottom: 1px dashed #b58b42; border-radius: 0; }
+            .section-title { display: none; }
+            .section-icon { display: none; }
+            .applicant-body { grid-template-columns: minmax(0, 1fr) 88px; gap: 18px; padding: 12px 0 25px; }
+            .app-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 16px; }
+            .app-field { display: flex; min-height: 54px; flex-direction: column; align-items: flex-start; justify-content: center; gap: 4px; border: 0; padding: 3px 0; }
+            .app-field > span { color: #71695d; font-size: 8px; font-weight: 700; letter-spacing: .7px; text-transform: uppercase; }
+            .app-field > span small { display: none; }
+            .app-field strong { color: #302b25; font-size: 10px; }
+            .app-field.applicant-name strong { color: #302b25; font-size: 11px; }
+            .app-field.application-number > span { color: #80602d; }
+            .app-field.application-number > strong { color: #765725; font-family: Consolas, monospace; font-size: 12px; letter-spacing: .2px; }
+            .photo-column { gap: 0; }
+            .applicant-photo, .photo-placeholder { width: 88px; height: 114px; border: 1px solid #ded5c5; border-radius: 0; background: #f8f6f1; }
+            .score-summary { display: grid; grid-template-columns: 1fr 1fr; margin-top: 28px; border-bottom: 1px dashed #b58b42; padding: 0 0 32px; }
+            .score-panel, .approval-panel { display: flex; min-width: 0; flex-direction: column; justify-content: center; padding: 5px 12px 5px 0; }
+            .approval-panel { border-left: 1px solid #d8c49c; padding: 5px 0 5px 16px; }
+            .eyebrow { color: #80602d; font-size: 9px; font-weight: 800; letter-spacing: .8px; text-transform: uppercase; }
+            .score-value { margin-top: 6px; color: #765725; font-size: 40px; line-height: 1; }
+            .score-detail { margin-top: 7px; color: #51483d; font-size: 10px; }
+            .approval-panel > strong { margin-top: 12px; color: #302b25; font-size: 29px; }
+            .documents-section { margin-top: 38px; padding-bottom: 4px; }
+            .receipt-section-title { margin: 0 0 10px; color: #765725; font-size: 23px; line-height: 1.2; }
+            .verification-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 44px; }
+            .receipt-column { min-width: 0; }
+            .receipt-list-header { display: grid; grid-template-columns: minmax(0, 1fr) 56px; align-items: center; border: 0; padding: 9px 0 11px; color: #51483d; background: #fff; font-size: 9px; font-weight: 800; letter-spacing: .6px; text-transform: uppercase; }
+            .receipt-list-header strong { text-align: right; }
+            .receipt-document-row { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr) 56px; align-items: start; gap: 8px; border: 0; border-bottom: 1px solid #ded9cf; padding: 7px 0; color: #342d24; font-size: 10px; line-height: 1.3; }
+            .receipt-document-name { font-weight: 500; }
+            .receipt-filenames { margin-top: 2px; color: #766e62; font-size: 8px; }
+            .receipt-points { color: #342d24; font-family: Consolas, monospace; font-size: 9px; text-align: right; white-space: nowrap; }
+            .receipt-empty { margin: 0; padding: 6px 0; color: #766e62; font-size: 9px; font-style: italic; }
+            .missing-section { margin-top: 18px; border-top: 1px solid #b58b42; }
+            .missing-summary { display: grid; grid-template-columns: 74px minmax(0, 1fr); align-items: start; gap: 10px; padding: 16px 0; }
+            .missing-summary > strong { color: #80602d; font-size: 10px; }
+            .missing-summary .receipt-document-row { border: 0; padding: 0; }
+            .follow-up { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; border-top: 1px dashed #b58b42; padding: 24px 0 20px; }
+            .follow-up h2 { margin: 0; color: #765725; font-size: 19px; line-height: 1.25; }
+            .follow-up p { margin: 7px 0 0; color: #51483d; font-size: 10px; }
+            .follow-up-date { color: #80602d; font-size: 9px; font-weight: 700; text-align: right; white-space: nowrap; }
+            .footer { display: grid; min-height: 30px; grid-template-columns: minmax(0, 1fr) 180px; align-items: end; gap: 18px; margin-top: auto; border: 0; padding: 8px 0 0; }
+            .footer::before, .footer::after { display: none; }
+            .footer-note { display: grid; gap: 3px; color: #766e62; font-size: 8px; }
+            .footer-note strong { color: #342d24; font-size: 8px; }
+            .signature { width: 100%; padding: 0; color: #342d24; text-align: left; }
+            .signature-line { width: 100%; height: 16px; border-bottom: 1px solid #c9c1b4; }
+            .signature-label { margin-top: 4px; color: #766e62; font-size: 8px; font-weight: 400; }
+            .signature-company { display: none; }
+            .applicant-row, .score-summary, .receipt-document-row, .missing-summary, .follow-up, .footer { break-inside: avoid; page-break-inside: avoid; }
+            @media screen and (max-width: 640px) {
+              .app-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+              .verification-columns { gap: 12px; }
+              .follow-up { flex-direction: column; }
+              .follow-up-date { text-align: left; }
+            }
+            @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
           </style>
         </head>
         <body>
           <main class="sheet">
             <header class="top">
-              <div class="brand">
-                <img class="logo" src="/global-eagle-logo.jpg" alt="GLOBAL EAGLE" />
-                <div class="brand-text">
-                  <strong>GLOBAL EAGLE</strong>
-                </div>
-              </div>
-              <div class="contact">
-                <strong>☎ &nbsp; ${text("Tel", "ទូរស័ព្ទ")}: +855 23 999 999</strong><br />
-                <strong>✉ &nbsp; ${text("Email", "អ៊ីមែល")}: info@visadoc.ai</strong><br />
-                <strong>⌖ &nbsp; ${text("Address", "អាសយដ្ឋាន")}: ${text("Phnom Penh, Cambodia", "ភ្នំពេញ កម្ពុជា")}</strong>
-              </div>
+              <img class="logo" src="/global-eagle-seal.png" alt="" />
+              <div class="brand-text"><strong>GLOBAL EAGLE</strong></div>
+              <h1>${text("Visa assessment receipt", "បង្កាន់ដៃវាយតម្លៃ VISA")}</h1>
+              <p class="receipt-meta">${escapeHtml(invoiceReference)} &nbsp; / &nbsp; ${escapeHtml(application.applicationNumber || application.id || "—")} &nbsp; / &nbsp; ${escapeHtml(issueDate)}</p>
             </header>
-
-            <div class="invoice-title">
-              <div class="title-left">
-                <span class="title-icon"></span>
-                <div>
-                  <strong>VISA INVOICE</strong>
-                  <span class="title-subtitle">${text("Visa Application Assessment Report", "របាយការណ៍វាយតម្លៃពាក្យស្នើសុំ VISA")}</span>
-                </div>
-              </div>
-              <div class="invoice-meta">
-                <div><strong>${text("Invoice No.", "លេខវិក្កយបត្រ")}:</strong> ${escapeHtml(invoiceReference)}</div>
-                <div><strong>${text("Issue Date", "កាលបរិច្ឆេទចេញ")}:</strong> ${escapeHtml(issueDate)}</div>
-                <div><strong>${text("Due Date", "កាលបរិច្ឆេទកំណត់")}:</strong> ${escapeHtml(dueDate)}</div>
-              </div>
-            </div>
 
             <div class="content">
               <div class="applicant-row">
@@ -787,39 +821,40 @@ export default function VerificationResultsPage({ profile = {} }) {
                   </div>
                   <div class="applicant-body">
                     <div class="app-grid">
-                      <div class="app-field applicant-name"><span>${text("Applicant Name", "ឈ្មោះអ្នកដាក់ពាក្យ")}</span><strong>: ${escapeHtml(applicant.fullName || "—")}</strong></div>
-                      <div class="app-field"><span>${text("Destination Country", "ប្រទេសគោលដៅ")}</span><strong>: ${escapeHtml(application.destination || "—")}</strong></div>
-                      <div class="app-field"><span>${text("Passport Number", "លេខលិខិតឆ្លងដែន")}</span><strong>: ${escapeHtml(applicant.passportNumber || "—")}</strong></div>
-                      <div class="app-field"><span>${text("Visa Type", "ប្រភេទ VISA")}</span><strong>: ${escapeHtml(application.visaTypeName || "—")}</strong></div>
-                      <div class="app-field"><span>${text("Nationality", "សញ្ជាតិ")}</span><strong>: ${escapeHtml(applicant.nationality || "—")}</strong></div>
-                      <div class="app-field"><span>${text("Application ID", "លេខសម្គាល់ពាក្យស្នើសុំ")}</span><strong>: ${escapeHtml(application.applicationNumber || application.id || "—")}</strong></div>
+                      <div class="app-field applicant-name"><span>${text("Applicant Name", "ឈ្មោះអ្នកដាក់ពាក្យ")}</span><strong>${escapeHtml(applicant.fullName || "—")}</strong></div>
+                      <div class="app-field"><span>${text("Destination Country", "ប្រទេសគោលដៅ")}</span><strong>${escapeHtml(getCountryDisplayName(application.destination || "—", "en"))}</strong></div>
+                      <div class="app-field"><span>${text("Passport Number", "លេខលិខិតឆ្លងដែន")}</span><strong>${escapeHtml(applicant.passportNumber || "—")}</strong></div>
+                      <div class="app-field"><span>${text("Visa Type", "ប្រភេទ VISA")}</span><strong>${escapeHtml(application.visaTypeName || "—")}</strong></div>
+                      <div class="app-field"><span>${text("Nationality", "សញ្ជាតិ")}</span><strong>${escapeHtml(applicant.nationality || "—")}</strong></div>
+                      <div class="app-field application-number"><span>${text("Application ID", "លេខសម្គាល់ពាក្យស្នើសុំ")}</span><strong>${escapeHtml(application.applicationNumber || application.application_id || application.id || "—")}</strong></div>
                     </div>
                     <div class="photo-column">
-                      <span class="photo-label">${text("Applicant Photo", "រូបថតអ្នកដាក់ពាក្យ")}</span>
                       ${applicantPhotoStatus === "ready"
                         ? `<img class="applicant-photo" src="${escapeHtml(applicantPhoto.url)}" alt="${text("Applicant photo", "រូបថតអ្នកដាក់ពាក្យ")}" />`
                         : `<div class="photo-placeholder" role="img" aria-label="${text("Photo Not Available", "រូបថតមិនមាន")}">${text("Photo Not Available", "រូបថតមិនមាន")}</div>`}
                     </div>
                   </div>
                 </section>
-                <section class="verification ${scoreCardClass}">
-                  <div>
-                    <div class="score-row"><span class="shield">✓</span><strong>${Math.round(verificationPercent)}%</strong></div>
-                    <span class="verification-label"><strong>${text("Verification Score", "ពិន្ទុវាយតម្លៃឯកសារ")}</strong></span>
-                    <div class="progress"><div style="width:${Math.max(0, Math.min(100, verificationPercent))}%"></div></div>
-                    <div class="completeness-line"><span>${text("Submission Completeness", "ភាពពេញលេញនៃឯកសារ")}</span><strong>${escapeHtml(submissionCompletenessText)}</strong></div>
-                    <div class="application-status-label">${text("Application Status", "ស្ថានភាពពាក្យស្នើសុំ")}</div>
-                    <div class="status ${scoreCardClass}">${escapeHtml(bilingualStatusLabel(reportStatus, receiptLanguage))}</div>
-                  </div>
-                </section>
               </div>
+
+              <section class="score-summary">
+                <div class="score-panel">
+                  <span class="eyebrow">${text("Document score", "ពិន្ទុឯកសារ")}</span>
+                  <strong class="score-value">${Math.round(verificationPercent)}%</strong>
+                  <span class="score-detail">${escapeHtml(earnedScorePoints)} ${text("of", "ក្នុងចំណោម")} ${escapeHtml(maximumScorePoints)} ${text("points", "ពិន្ទុ")} &nbsp; / &nbsp; ${escapeHtml(summary.verifiedDocuments ?? receiptSections.verify.length)} ${text("of", "ក្នុងចំណោម")} ${escapeHtml(summary.totalRequiredDocuments ?? receiptSections.verify.length + receiptSections.missing.length)} ${text("requirements verified", "លក្ខខណ្ឌបានផ្ទៀងផ្ទាត់")}</span>
+                </div>
+                <div class="approval-panel">
+                  <span class="eyebrow">${text("Estimated approval chance", "ឱកាសទទួលបានការអនុម័តប៉ាន់ស្មាន")}</span>
+                  <strong>${text("Unavailable", "មិនមានទិន្នន័យ")}</strong>
+                </div>
+              </section>
 
               ${verificationSections}
 
               <footer class="footer">
-                <div class="thank-you">
-                  <strong>${text("Thank you for choosing GLOBAL EAGLE", "សូមអរគុណដែលបានជ្រើសរើស GLOBAL EAGLE")}</strong>
-                  <span>${text("Visa Application & Document Processing", "សេវាកម្មដាក់ពាក្យ VISA និងដំណើរការឯកសារ")}</span>
+                <div class="footer-note">
+                  <span>${text("The visa authority makes the final decision.", "អាជ្ញាធរ VISA ជាអ្នកសម្រេចចុងក្រោយ។")}</span>
+                  <strong>GLOBAL EAGLE &nbsp; / &nbsp; ${text("Phnom Penh, Cambodia", "ភ្នំពេញ កម្ពុជា")}</strong>
                 </div>
                 <div class="signature">
                   <div class="signature-line"></div>
@@ -1143,7 +1178,7 @@ export default function VerificationResultsPage({ profile = {} }) {
             <p className="text-sm text-slate-600">
               {applicant.fullName || "Applicant"} ·{" "}
               {application.visaTypeName ||
-                application.destination ||
+                getCountryDisplayName(application.destination || "", "en") ||
                 t("verificationVisaTypeUnavailable")}
             </p>
           </div>
@@ -1553,7 +1588,7 @@ export default function VerificationResultsPage({ profile = {} }) {
               </dd>
               <dt className="text-slate-500">{t("destination")}</dt>
               <dd className="font-medium text-slate-900">
-                {application.destination || "—"}
+                {getCountryDisplayName(application.destination || "—", "en")}
               </dd>
               <dt className="text-slate-500">{t("visaType")}</dt>
               <dd className="font-medium text-slate-900">
@@ -1744,7 +1779,7 @@ export default function VerificationResultsPage({ profile = {} }) {
               <div>
                 <span>Destination Country</span>
                 <small>ប្រទេសគោលដៅ</small>
-                <strong>{application.destination || "—"}</strong>
+                <strong>{getCountryDisplayName(application.destination || "—", "en")}</strong>
               </div>
               <div>
                 <span>Visa Type</span>

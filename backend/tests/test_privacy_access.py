@@ -1,5 +1,6 @@
 """Case access checks use synthetic records and never connect to MongoDB."""
 from copy import deepcopy
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -19,7 +20,9 @@ class Collection:
     @staticmethod
     def matches(row, query):
         return all(
-            row.get(key) in value["$in"] if isinstance(value, dict) and "$in" in value
+            re.search(value["$regex"], str(row.get(key) or "")) is not None
+            if isinstance(value, dict) and "$regex" in value
+            else row.get(key) in value["$in"] if isinstance(value, dict) and "$in" in value
             else row.get(key) == value
             for key, value in query.items()
         )
@@ -27,7 +30,7 @@ class Collection:
     async def find_one(self, query):
         return next((deepcopy(row) for row in self.rows if self.matches(row, query)), None)
 
-    def find(self, query):
+    def find(self, query, projection=None):
         matches = [deepcopy(row) for row in self.rows if self.matches(row, query)]
 
         class Cursor:
@@ -35,6 +38,23 @@ class Collection:
                 return matches
 
         return Cursor()
+
+    async def find_one_and_update(
+        self, query, update, upsert=False, return_document=None
+    ):
+        row = next((row for row in self.rows if self.matches(row, query)), None)
+        inserted = row is None
+        if inserted:
+            if not upsert:
+                return None
+            row = deepcopy(query)
+            self.rows.append(row)
+        before = deepcopy(row)
+        if inserted:
+            row.update(deepcopy(update.get("$setOnInsert", {})))
+        for key, value in update.get("$inc", {}).items():
+            row[key] = row.get(key, 0) + value
+        return deepcopy(row if return_document else before)
 
     async def insert_one(self, row):
         self.rows.append(deepcopy(row))
@@ -60,9 +80,10 @@ def case_client():
             {"_id": "customer-a", "fullName": "Applicant A"},
             {"_id": "customer-b", "fullName": "Applicant B"},
         ]),
-        "visatypes": Collection([{"_id": "visa-1", "name": "Synthetic visa", "active": True}]),
+        "visatypes": Collection([{"_id": "visa-1", "name": "Synthetic visa", "visa_type": "FOREIGN_VISA", "active": True}]),
         "visarequirements": Collection([{"_id": "requirement-1", "visaTypeId": "visa-1", "status": "ACTIVE", "required": True, "weight": 100}]),
         "documents": Collection([]),
+        "counters": Collection([]),
     }
     principal = {"id": "staff-a", "email": "staff@example.test", "role": "STAFF"}
     app = FastAPI()

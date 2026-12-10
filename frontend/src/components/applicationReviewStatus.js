@@ -4,9 +4,10 @@ export function getChecklistDisplayStatus(item) {
     return item?.status || "MISSING";
   }
 
-  const requirement = `${item.requirementCode || ""} ${item.requirementName || ""}`
-    .toLowerCase()
-    .replace(/[\s-]+/g, "_");
+  const requirement =
+    `${item.requirementCode || ""} ${item.requirementName || ""}`
+      .toLowerCase()
+      .replace(/[\s-]+/g, "_");
   const isBankStatement =
     item.bankStatements?.length > 0 ||
     item.bankStatementRequirementChecks?.length > 0 ||

@@ -1,16 +1,27 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   AlertCircle,
   CalendarDays,
-  ChevronDown,
   CheckCircle2,
+  ChevronDown,
   CloudUpload,
+  Globe2,
+  MapPin,
   Plus,
   Trash2,
   X,
 } from "lucide-react";
 import { getRequirementMaxFileSize } from "../pages/pageUtils";
+import {
+  VISA_TYPE_OPTIONS,
+  getEligibleVisaTypes,
+  getVisaProgramsForType,
+  getVisaTypeForNationality,
+  isVisaType,
+} from "../utils/visaTypes.js";
+import { getCountryDisplayName } from "../pages/countryDropdownUtils.js";
+import { countryFlagAsset } from "../utils/countryFlags.js";
 import { openDatePicker } from "./datePicker";
 import {
   getApplicationReviewSections,
@@ -45,6 +56,24 @@ import {
   validateConfiguredApplicantFields,
   validateRequirementFile,
 } from "./requirementSelection";
+
+const CAMBODIA_FLAG = countryFlagAsset("KH");
+
+function ApplicationVisaTypeMark({ visaType }) {
+  return visaType === "KHMER_VISA" ? (
+    <img
+      src={CAMBODIA_FLAG}
+      alt=""
+      aria-hidden="true"
+      draggable="false"
+      className="h-[18px] w-6 shrink-0 rounded-[2px] border border-slate-200 object-contain"
+    />
+  ) : (
+    <span className="grid h-6 w-6 shrink-0 place-items-center rounded-md bg-sky-600 text-white">
+      <Globe2 size={16} aria-hidden="true" />
+    </span>
+  );
+}
 
 const EMPTY_APPLICANT = {
   fullName: "",
@@ -119,7 +148,12 @@ const requirementPendingFiles = (fileState) =>
   Array.isArray(fileState?.pendingFiles)
     ? fileState.pendingFiles
     : fileState?.file
-      ? [{ file: fileState.file, replaceDocumentId: fileState.replaceDocumentId }]
+      ? [
+          {
+            file: fileState.file,
+            replaceDocumentId: fileState.replaceDocumentId,
+          },
+        ]
       : [];
 const formatPoints = (points) => Number(points.toFixed(1));
 const KHMER_DIGITS = "០១២៣៤៥៦៧៨៩";
@@ -217,7 +251,8 @@ function isoDateFromDigits(digits) {
   if (Number(year) < 1) return "";
   const value = `${year}-${month}-${day}`;
   const date = new Date(`${value}T00:00:00.000Z`);
-  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
+  return !Number.isNaN(date.getTime()) &&
+    date.toISOString().slice(0, 10) === value
     ? value
     : "";
 }
@@ -290,17 +325,25 @@ function VerificationResultPanel({
         <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 bg-slate-50 px-4 py-3">
             <div>
-              <p className="text-sm font-semibold text-slate-900">{t("documentChecklist")}</p>
+              <p className="text-sm font-semibold text-slate-900">
+                {t("documentChecklist")}
+              </p>
               <p className="text-xs text-slate-600">
-                {reviewItems.length ? t("checksToReview") : t("allChecksPassed")}
+                {reviewItems.length
+                  ? t("checksToReview")
+                  : t("allChecksPassed")}
               </p>
             </div>
             <div className="text-right">
-              <p className="text-xs font-medium text-slate-600">{t("readinessScore")}</p>
+              <p className="text-xs font-medium text-slate-600">
+                {t("readinessScore")}
+              </p>
               <p className="text-lg font-bold text-slate-900">
                 {hasReadinessScore ? `${readinessScore}%` : t("unavailable")}
                 {hasPointsSummary && (
-                  <span className="ml-2 text-xs font-medium text-slate-600">{pointsSummary}</span>
+                  <span className="ml-2 text-xs font-medium text-slate-600">
+                    {pointsSummary}
+                  </span>
                 )}
               </p>
             </div>
@@ -321,45 +364,72 @@ function VerificationResultPanel({
                         ? "bg-red-500"
                         : "bg-amber-500"
                   }`}
-                  style={{ width: `${Math.min(100, Math.max(0, readinessScore))}%` }}
+                  style={{
+                    width: `${Math.min(100, Math.max(0, readinessScore))}%`,
+                  }}
                 />
               </div>
             )}
           </div>
           <ul className="divide-y divide-slate-200">
             {visibleResults
-              .filter((item) => !item.bankStatements?.length && !item.bankStatementRequirementChecks?.length)
+              .filter(
+                (item) =>
+                  !item.bankStatements?.length &&
+                  !item.bankStatementRequirementChecks?.length,
+              )
               .map((item) => {
                 const displayStatus = getChecklistDisplayStatus(item);
-                const isComplete = ["PASS", "NOT_APPLICABLE"].includes(displayStatus);
-                const needsAttention = ["FAIL", "MISSING"].includes(displayStatus);
+                const isComplete = ["PASS", "NOT_APPLICABLE"].includes(
+                  displayStatus,
+                );
+                const needsAttention = ["FAIL", "MISSING"].includes(
+                  displayStatus,
+                );
                 return (
                   <li key={item.requirementId}>
                     <button
                       type="button"
-                      onClick={() => onViewDocument?.(applicationId, item.documentIds?.[0])}
+                      onClick={() =>
+                        onViewDocument?.(applicationId, item.documentIds?.[0])
+                      }
                       className="flex w-full gap-3 px-4 py-3 text-left hover:bg-slate-50"
                     >
-                        {isComplete ? (
-                          <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" aria-hidden="true" />
-                        ) : (
-                          <AlertCircle className={`mt-0.5 h-5 w-5 shrink-0 ${needsAttention ? "text-red-600" : "text-amber-600"}`} aria-hidden="true" />
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                            <span className="font-medium text-slate-900">{item.requirementName}</span>
-                            <span className={`text-xs font-semibold ${isComplete ? "text-emerald-700" : needsAttention ? "text-red-700" : "text-amber-800"}`}>
-                              {t({ NOT_APPLICABLE: "statusNotApplicable" }[displayStatus] || displayStatus)}
-                            </span>
-                          </div>
+                      {isComplete ? (
+                        <CheckCircle2
+                          className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <AlertCircle
+                          className={`mt-0.5 h-5 w-5 shrink-0 ${needsAttention ? "text-red-600" : "text-amber-600"}`}
+                          aria-hidden="true"
+                        />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                          <span className="font-medium text-slate-900">
+                            {item.requirementName}
+                          </span>
+                          <span
+                            className={`text-xs font-semibold ${isComplete ? "text-emerald-700" : needsAttention ? "text-red-700" : "text-amber-800"}`}
+                          >
+                            {t(
+                              { NOT_APPLICABLE: "statusNotApplicable" }[
+                                displayStatus
+                              ] || displayStatus,
+                            )}
+                          </span>
                         </div>
+                      </div>
                     </button>
                   </li>
                 );
               })}
           </ul>
           <div className="border-t border-slate-200">
-            {visibleResults.flatMap((item) => {
+            {visibleResults
+              .flatMap((item) => {
                 const analyses = item.bankStatements || [];
                 const analysesByDocumentId = new Map(
                   analyses.map((statement) => [
@@ -367,15 +437,16 @@ function VerificationResultPanel({
                     statement.analysis,
                   ]),
                 );
-                const reviewDocuments = item.bankStatementRequirementChecks || [];
-                return (reviewDocuments.length ? reviewDocuments : analyses).map(
-                  (statement) => ({
-                    ...statement,
-                    analysis:
-                      statement.analysis ||
-                      analysesByDocumentId.get(String(statement.documentId)),
-                  }),
-                );
+                const reviewDocuments =
+                  item.bankStatementRequirementChecks || [];
+                return (
+                  reviewDocuments.length ? reviewDocuments : analyses
+                ).map((statement) => ({
+                  ...statement,
+                  analysis:
+                    statement.analysis ||
+                    analysesByDocumentId.get(String(statement.documentId)),
+                }));
               })
               .map(({ documentId, documentReference, analysis }) => {
                 const score =
@@ -398,25 +469,25 @@ function VerificationResultPanel({
                     onClick={() => onViewDocument?.(applicationId, documentId)}
                     className="flex w-full flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-4 py-3 text-left hover:bg-slate-50"
                   >
-                      <span className="flex flex-col gap-1">
-                        <span className="font-medium text-slate-900">
-                          Bank statement · {documentReference}
-                        </span>
-                        <span className="text-xs font-semibold text-amber-800">
-                          {t("bankPendingReview")}
-                        </span>
+                    <span className="flex flex-col gap-1">
+                      <span className="font-medium text-slate-900">
+                        Bank statement · {documentReference}
                       </span>
-                      <span className="text-xs font-semibold text-slate-600">
-                        {scoreAvailable
-                          ? t("bankScore", {
-                              points: Number(score.points).toFixed(2),
-                              maximum: score.maximum,
-                              percentage,
-                            })
-                          : t("bankScoreUnavailable", {
-                              maximum: score?.maximum ?? 45,
-                            })}
+                      <span className="text-xs font-semibold text-amber-800">
+                        {t("bankPendingReview")}
                       </span>
+                    </span>
+                    <span className="text-xs font-semibold text-slate-600">
+                      {scoreAvailable
+                        ? t("bankScore", {
+                            points: Number(score.points).toFixed(2),
+                            maximum: score.maximum,
+                            percentage,
+                          })
+                        : t("bankScoreUnavailable", {
+                            maximum: score?.maximum ?? 45,
+                          })}
+                    </span>
                   </button>
                 );
               })}
@@ -437,9 +508,242 @@ function VerificationResultPanel({
   );
 }
 
+function ApplicationVisaTypeDropdown({
+  label,
+  options,
+  value,
+  onChange,
+  disabled,
+  t,
+  loading,
+  error,
+  onRetry,
+  loadingMessage,
+  retryLabel,
+  emptyMessage,
+}) {
+  const [isOpen, setIsOpen] = useState(false);
+  const dropdownRef = useRef(null);
+  const triggerRef = useRef(null);
+  const optionRefs = useRef([]);
+  const listboxId = useId();
+  const menuOptions = options.length ? [null, ...options] : [];
+  const selectedVisa = options.find((visa) => visa._id === value);
+  const visaCode = (visa) => visa.visa_code || visa.visaTypeCode || "";
+  const visaCountry = (visa) => getCountryDisplayName(visa, "en");
+  const visaPurpose = (visa) =>
+    visa.travel_purpose || visa.travelPurpose || visa.category || "";
+  const visaDescription = (visa) =>
+    visa.visa_description || visa.description || visa.additionalNotes || "";
+  const visaCountryFlag = (visa) =>
+    countryFlagAsset(visa.country_code || visa.countryCode);
+  const visaTypeLabel = (visa) =>
+    t(
+      VISA_TYPE_OPTIONS.find(
+        (option) => option.value === String(visa.visa_type || "").toUpperCase(),
+      )?.labelKey || "visaTypeLabel",
+    );
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const closeOnOutsidePointer = (event) => {
+      if (!dropdownRef.current?.contains(event.target)) setIsOpen(false);
+    };
+    const closeOnEscape = (event) => {
+      if (event.key !== "Escape") return;
+      setIsOpen(false);
+      triggerRef.current?.focus();
+    };
+    document.addEventListener("pointerdown", closeOnOutsidePointer);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutsidePointer);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [isOpen]);
+
+  const focusOption = (index) => {
+    if (!menuOptions.length) return;
+    const nextIndex = (index + menuOptions.length) % menuOptions.length;
+    window.requestAnimationFrame(() => optionRefs.current[nextIndex]?.focus());
+  };
+  const openDropdown = (index) => {
+    if (disabled) return;
+    setIsOpen(true);
+    if (menuOptions.length) focusOption(index);
+  };
+  const handleTriggerKeyDown = (event) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    const selectedIndex = menuOptions.findIndex(
+      (visa) => (visa?._id || "") === value,
+    );
+    openDropdown(
+      selectedIndex >= 0
+        ? selectedIndex + (event.key === "ArrowDown" ? 1 : -1)
+        : event.key === "ArrowDown"
+          ? 0
+          : menuOptions.length - 1,
+    );
+  };
+  const handleOptionKeyDown = (event, index) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      focusOption(index + (event.key === "ArrowDown" ? 1 : -1));
+    } else if (event.key === "Home" || event.key === "End") {
+      event.preventDefault();
+      focusOption(event.key === "Home" ? 0 : menuOptions.length - 1);
+    } else if (event.key === "Tab") {
+      setIsOpen(false);
+    }
+  };
+  const renderVisaLabel = (visa, showDescription = true) => (
+    <>
+      {visaCountryFlag(visa) ? (
+        <img
+          src={visaCountryFlag(visa)}
+          alt=""
+          aria-hidden="true"
+          className="h-[18px] w-6 shrink-0 rounded-[2px] border border-slate-200 object-contain"
+        />
+      ) : (
+        <MapPin
+          size={17}
+          aria-hidden="true"
+          className="shrink-0 text-slate-400"
+        />
+      )}
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-semibold text-slate-900">
+          {visaCode(visa)}
+        </span>
+        <span className="mt-1 block truncate text-xs text-slate-500">
+          {visaCountry(visa)} · {visaPurpose(visa)}
+        </span>
+        {showDescription && visaDescription(visa) && (
+          <span className="mt-0.5 block truncate text-xs text-slate-500">
+            {visaDescription(visa)}
+          </span>
+        )}
+      </span>
+    </>
+  );
+
+  return (
+    <div className="relative mt-2" ref={dropdownRef}>
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-label={`${label}: ${
+          selectedVisa
+            ? `${visaTypeLabel(selectedVisa)} · ${visaCode(selectedVisa)} · ${visaCountry(selectedVisa)}`
+            : label
+        }`}
+        aria-haspopup="listbox"
+        aria-expanded={isOpen}
+        aria-controls={listboxId}
+        aria-required="true"
+        disabled={disabled}
+        className="flex min-h-[48px] w-full items-center gap-3 rounded-lg border border-slate-300 bg-white px-3 py-2 text-left text-slate-900 shadow-sm outline-none transition hover:border-teal-500 focus:border-teal-600 focus:ring-4 focus:ring-teal-100 disabled:cursor-not-allowed disabled:bg-slate-50"
+        onClick={() => {
+          if (isOpen) {
+            setIsOpen(false);
+            return;
+          }
+          const selectedIndex = menuOptions.findIndex(
+            (visa) => (visa?._id || "") === value,
+          );
+          openDropdown(selectedIndex);
+        }}
+        onKeyDown={handleTriggerKeyDown}
+      >
+        {selectedVisa ? (
+          renderVisaLabel(selectedVisa, false)
+        ) : (
+          <span className="min-w-0 flex-1 text-slate-400">{label}</span>
+        )}
+        <ChevronDown
+          size={17}
+          aria-hidden="true"
+          className={`shrink-0 text-slate-500 transition-transform ${isOpen ? "rotate-180" : ""}`}
+        />
+      </button>
+      {isOpen && (
+        <div className="absolute left-0 right-0 top-[calc(100%+5px)] z-50 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl">
+          {loading ? (
+            <p role="status" className="px-3 py-4 text-sm text-slate-500">
+              {loadingMessage}
+            </p>
+          ) : error ? (
+            <div role="alert" className="px-3 py-3 text-sm text-red-700">
+              <p>{error}</p>
+              <button
+                type="button"
+                onClick={onRetry}
+                className="mt-2 font-semibold underline"
+              >
+                {retryLabel}
+              </button>
+            </div>
+          ) : !options.length ? (
+            <p role="status" className="px-3 py-4 text-sm text-slate-500">
+              {emptyMessage}
+            </p>
+          ) : (
+            <div
+              id={listboxId}
+              role="listbox"
+              aria-label={label}
+              className="max-h-64 overflow-y-auto"
+            >
+              {menuOptions.map((visa, index) => (
+                <button
+                  key={visa?._id || "placeholder"}
+                  ref={(element) => {
+                    optionRefs.current[index] = element;
+                  }}
+                  type="button"
+                  role="option"
+                  aria-selected={(visa?._id || "") === value}
+                  tabIndex={-1}
+                  className="flex min-h-[54px] w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left text-slate-800 hover:bg-sky-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-300 aria-selected:bg-sky-50"
+                  onClick={() => {
+                    onChange(visa?._id || "");
+                    setIsOpen(false);
+                    triggerRef.current?.focus();
+                  }}
+                  onKeyDown={(event) => handleOptionKeyDown(event, index)}
+                >
+                  {visa ? (
+                    renderVisaLabel(visa)
+                  ) : (
+                    <span className="min-w-0 flex-1 text-sm text-slate-500">
+                      {label}
+                    </span>
+                  )}
+                  {visa?._id === value && (
+                    <CheckCircle2
+                      size={16}
+                      className="shrink-0 text-teal-600"
+                      aria-hidden="true"
+                    />
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function ApplicationCreator({
   customers,
   visaTypes,
+  visaTypesLoading,
+  visaTypesError,
+  onRetryVisaTypes,
   api,
   onApplicationCreated,
   onDocumentUploaded,
@@ -457,8 +761,11 @@ export default function ApplicationCreator({
   const [employmentTypeSelection, setEmploymentTypeSelection] = useState(null);
   const [applicantFieldConfiguration, setApplicantFieldConfiguration] =
     useState([]);
-  const [requirementsConfigurationVersion, setRequirementsConfigurationVersion] =
-    useState(null);
+  const [
+    requirementsConfigurationVersion,
+    setRequirementsConfigurationVersion,
+  ] = useState(null);
+  const [visaClassification, setVisaClassification] = useState("");
   const [visaTypeId, setVisaTypeId] = useState("");
   const [travelStartDate, setTravelStartDate] = useState("");
   const [travelStartDateDraft, setTravelStartDateDraft] = useState("");
@@ -519,7 +826,21 @@ export default function ApplicationCreator({
     return nextDocuments;
   };
 
-  const selectedVisaType = visaTypes.find((item) => item._id === visaTypeId);
+  const eligibleVisaTypes = useMemo(
+    () => getEligibleVisaTypes(visaTypes, applicant.nationality),
+    [applicant.nationality, visaTypes],
+  );
+  const expectedVisaType = getVisaTypeForNationality(applicant.nationality);
+  const visaProgramsForSelectedType = useMemo(
+    () => getVisaProgramsForType(eligibleVisaTypes, visaClassification),
+    [eligibleVisaTypes, visaClassification],
+  );
+  const selectedVisaType = visaProgramsForSelectedType.find(
+    (item) => item._id === visaTypeId,
+  );
+  const hasUnclassifiedVisaTypes = visaTypes.some(
+    (item) => !isVisaType(item.visa_type),
+  );
   const selectedVisaCountryId = selectedVisaType?.countryId;
   const dateFormatHint =
     i18n.language === "kh"
@@ -604,6 +925,10 @@ export default function ApplicationCreator({
   }, [additionalDocuments, documentAvailable, files]);
 
   useEffect(() => {
+    if (activeStep === 1) void onRetryVisaTypes?.();
+  }, [activeStep, onRetryVisaTypes]);
+
+  useEffect(() => {
     const generation = ++requirementRequestGeneration.current;
     const isCurrentSelection = () =>
       generation === requirementRequestGeneration.current;
@@ -655,20 +980,32 @@ export default function ApplicationCreator({
     };
   }, [api, selectedVisaCountryId, t, visaTypeId]);
 
+  const resetVisaSelection = () => {
+    onVisaTypeChange?.("");
+    setVisaClassification("");
+    setVisaTypeId("");
+    setRequirements([]);
+    setRequirementsError("");
+    setRequirementsLoading(false);
+    setApplicantFieldConfiguration([]);
+    setRequirementsConfigurationVersion(null);
+    setTravelPurpose("");
+  };
+
   const selectCustomer = (id) => {
+    resetVisaSelection();
     setCustomerId(id);
     setCustomApplicantData({});
     setEmploymentTypeSelection(null);
     const customer = customers.find((item) => item._id === id);
-    const nextApplicant =
-      customer
-        ? Object.fromEntries(
-            Object.keys(EMPTY_APPLICANT).map((field) => {
-              const value = customer[field] ?? "";
-              return [field, value];
-            }),
-          )
-        : EMPTY_APPLICANT;
+    const nextApplicant = customer
+      ? Object.fromEntries(
+          Object.keys(EMPTY_APPLICANT).map((field) => {
+            const value = customer[field] ?? "";
+            return [field, value];
+          }),
+        )
+      : EMPTY_APPLICANT;
     setApplicant(nextApplicant);
     setDateOfBirthDraft(
       formatDateDigits(
@@ -680,6 +1017,7 @@ export default function ApplicationCreator({
   };
 
   const selectVisaType = (id) => {
+    const visa = visaProgramsForSelectedType.find((item) => item._id === id);
     onVisaTypeChange?.(id);
     setEmploymentTypeSelection(null);
     setRequirements([]);
@@ -690,11 +1028,22 @@ export default function ApplicationCreator({
     setNotice("");
     setRequirementsLoading(Boolean(id));
     setVisaTypeId(id);
+    setTravelPurpose(
+      visa
+        ? visa.travel_purpose || visa.travelPurpose || visa.category || ""
+        : "",
+    );
+  };
+
+  const selectVisaClassification = (visaType) => {
+    if (!isVisaType(visaType) || visaType !== expectedVisaType) return;
+    if (visaClassification === visaType) return;
+    resetVisaSelection();
+    setVisaClassification(visaType);
   };
 
   const handleEmploymentTypeChange = (subcategory, checked) => {
-    const currentSelection =
-      employmentTypeSelection ?? defaultEmploymentTypes;
+    const currentSelection = employmentTypeSelection ?? defaultEmploymentTypes;
     const nextSelection = updateEmploymentTypeSelection(
       currentSelection,
       subcategory,
@@ -868,14 +1217,10 @@ export default function ApplicationCreator({
       file,
       status: "Ready to upload",
       uploadStatus: "READY_TO_UPLOAD",
-      error: item?.name.trim()
-        ? ""
-        : "Enter a document name before uploading.",
+      error: item?.name.trim() ? "" : "Enter a document name before uploading.",
     };
     updateAdditionalDocumentsState((items) =>
-      items.map((item) =>
-        item.id === id ? nextItem : item,
-      ),
+      items.map((item) => (item.id === id ? nextItem : item)),
     );
     if (nextItem.name.trim()) {
       void uploadAdditionalDocument(nextItem);
@@ -1004,6 +1349,8 @@ export default function ApplicationCreator({
       const applicationResponse = await api.post("/visa-types/applications", {
         customer: savedCustomer._id,
         visaType: visaTypeId,
+        countryId: selectedVisaType?.countryId,
+        visa_type: selectedVisaType?.visa_type,
         travelStartDate,
         returnDate,
         travelPurpose: travelPurpose.trim(),
@@ -1032,7 +1379,10 @@ export default function ApplicationCreator({
     }
   };
 
-  const saveDraftApplicationDetails = async (targetApplication, targetCustomer) => {
+  const saveDraftApplicationDetails = async (
+    targetApplication,
+    targetCustomer,
+  ) => {
     const targetCustomerId =
       targetCustomer?._id ||
       customerId ||
@@ -1069,7 +1419,11 @@ export default function ApplicationCreator({
     };
   };
 
-  const uploadRequirementFile = (requirement, pendingFile, targetApplication) => {
+  const uploadRequirementFile = (
+    requirement,
+    pendingFile,
+    targetApplication,
+  ) => {
     const uploadId = pendingFile.id || pendingFile.file;
     const activeUpload = activeUploadsRef.current.get(uploadId);
     if (activeUpload) return activeUpload;
@@ -1163,9 +1517,7 @@ export default function ApplicationCreator({
               pendingFiles,
               file: pendingFiles[0]?.file || null,
               status: hasSavedDocuments ? "Uploaded" : "Upload failed",
-              uploadStatus: hasSavedDocuments
-                ? "UPLOADED"
-                : "UPLOAD_FAILED",
+              uploadStatus: hasSavedDocuments ? "UPLOADED" : "UPLOAD_FAILED",
               error: message,
             },
           };
@@ -1303,13 +1655,15 @@ export default function ApplicationCreator({
       }
     }
     const uploadResults = await Promise.all(uploadTasks);
-    const hasPendingFailures = applicableRequirements.some((requirement) =>
-      requirementPendingFiles(filesRef.current[requirement._id]).some(
-        (pendingFile) => pendingFile.uploadStatus === "UPLOAD_FAILED",
-      ),
-    ) || additionalDocumentsRef.current.some(
-      (item) => item.file && item.uploadStatus === "UPLOAD_FAILED",
-    );
+    const hasPendingFailures =
+      applicableRequirements.some((requirement) =>
+        requirementPendingFiles(filesRef.current[requirement._id]).some(
+          (pendingFile) => pendingFile.uploadStatus === "UPLOAD_FAILED",
+        ),
+      ) ||
+      additionalDocumentsRef.current.some(
+        (item) => item.file && item.uploadStatus === "UPLOAD_FAILED",
+      );
     if (uploadResults.some((result) => !result) || hasPendingFailures) {
       setError(t("someUploadsFailed"));
       return false;
@@ -1358,7 +1712,10 @@ export default function ApplicationCreator({
     for (const document of savedDocuments) {
       if (!document.requirementId) continue;
       const current = documentsByRequirement.get(document.requirementId) || [];
-      documentsByRequirement.set(document.requirementId, [...current, document]);
+      documentsByRequirement.set(document.requirementId, [
+        ...current,
+        document,
+      ]);
       onDocumentUploaded?.(document);
     }
 
@@ -1439,7 +1796,11 @@ export default function ApplicationCreator({
       }
       setReviewJobStatus(jobStatus);
       setReviewProgress(response.data.verificationProgress || null);
-      for (let attempt = 0; ["QUEUED", "PROCESSING"].includes(jobStatus); attempt += 1) {
+      for (
+        let attempt = 0;
+        ["QUEUED", "PROCESSING"].includes(jobStatus);
+        attempt += 1
+      ) {
         if (attempt >= 300) {
           throw new Error(
             "Automatic verification is still running. Return to this review to check its status.",
@@ -1465,7 +1826,9 @@ export default function ApplicationCreator({
       const finalApplication = finalApplicationResponse.data.application;
       setApplication(finalApplication);
       setReviewJobStatus(
-        String(finalApplication.verificationJobStatus || jobStatus).toUpperCase(),
+        String(
+          finalApplication.verificationJobStatus || jobStatus,
+        ).toUpperCase(),
       );
       setReviewProgress(finalApplication.verificationProgress || null);
       return {
@@ -1493,8 +1856,24 @@ export default function ApplicationCreator({
   };
 
   const validateVisaDetails = () => {
+    if (!visaClassification) {
+      setError(t("visaTypeRequired"));
+      return false;
+    }
+    if (visaClassification !== expectedVisaType) {
+      setError(t("visaProgramNotEligible"));
+      return false;
+    }
+    if (visaTypesLoading || visaTypesError) {
+      setError(visaTypesError || t("loadingVisaPrograms"));
+      return false;
+    }
     if (!visaTypeId) {
       setError(t("selectVisaCode"));
+      return false;
+    }
+    if (!visaProgramsForSelectedType.some((visa) => visa._id === visaTypeId)) {
+      setError(t("visaProgramNotEligible"));
       return false;
     }
     if (!travelStartDate || !returnDate) {
@@ -1522,9 +1901,7 @@ export default function ApplicationCreator({
 
   const validateDocuments = () => {
     if (requirementsLoading || requirementsError) {
-      setError(
-        requirementsError || t("loadingRequirements"),
-      );
+      setError(requirementsError || t("loadingRequirements"));
       return false;
     }
     if (!requirements.length) {
@@ -1534,8 +1911,7 @@ export default function ApplicationCreator({
     if (
       applicableRequirements.some(
         (requirement) =>
-          requirement.required &&
-          files[requirement._id]?.validationError,
+          requirement.required && files[requirement._id]?.validationError,
       )
     ) {
       setError(
@@ -1545,9 +1921,7 @@ export default function ApplicationCreator({
     }
     if (
       additionalDocuments.some(
-        (item) =>
-          !item.document?._id &&
-          (!item.name.trim() || !item.file),
+        (item) => !item.document?._id && (!item.name.trim() || !item.file),
       )
     ) {
       setError(
@@ -1607,10 +1981,8 @@ export default function ApplicationCreator({
         return;
       }
 
-      const {
-        application: targetApplication,
-        customer: targetCustomer,
-      } = reviewedDraft || (await ensureDraftApplication());
+      const { application: targetApplication, customer: targetCustomer } =
+        reviewedDraft || (await ensureDraftApplication());
       const uploadsComplete = await uploadPendingFiles(targetApplication);
       if (!uploadsComplete) {
         setActiveStep(2);
@@ -1627,10 +1999,7 @@ export default function ApplicationCreator({
       const submittedApplication = applicationResponse.data.application;
       setApplication(submittedApplication);
       setNotice(t("applicationSubmitted"));
-      await onApplicationSubmitted?.(
-        submittedApplication,
-        updatedCustomer,
-      );
+      await onApplicationSubmitted?.(submittedApplication, updatedCustomer);
     } catch (requestError) {
       if (
         requestError?.response?.status === 409 &&
@@ -1651,14 +2020,17 @@ export default function ApplicationCreator({
   const retryPendingUploads = async () => {
     setError("");
     setNotice("");
-    if (!validateApplicant() || !validateVisaDetails() || !validateDocuments()) {
+    if (
+      !validateApplicant() ||
+      !validateVisaDetails() ||
+      !validateDocuments()
+    ) {
       return;
     }
 
     setSubmitting(true);
     try {
-      const { application: targetApplication } =
-        await ensureDraftApplication();
+      const { application: targetApplication } = await ensureDraftApplication();
       await uploadPendingFiles(targetApplication);
     } catch (requestError) {
       setError(
@@ -1750,8 +2122,7 @@ export default function ApplicationCreator({
         .map((item) => {
           const isUploaded = Boolean(item.document?._id);
           const previewSource = item.file || item.document;
-          const previewDetails =
-            getSelectedFilePreviewDetails(previewSource);
+          const previewDetails = getSelectedFilePreviewDetails(previewSource);
           const uploadStatusKey =
             item.uploadStatus === "READY_TO_UPLOAD"
               ? "selected"
@@ -1812,10 +2183,7 @@ export default function ApplicationCreator({
                   )}
                   <button
                     type="button"
-                    disabled={
-                      submitting ||
-                      item.status === "Uploading"
-                    }
+                    disabled={submitting || item.status === "Uploading"}
                     onClick={() => removeAdditionalDocument(item)}
                     className="font-semibold text-red-700 underline disabled:opacity-50"
                   >
@@ -1836,43 +2204,46 @@ export default function ApplicationCreator({
                         api={api}
                         compact
                         onClick={() =>
-                          openDocumentPreview(item.document || item.file, item.file)
+                          openDocumentPreview(
+                            item.document || item.file,
+                            item.file,
+                          )
                         }
                         clickLabel={`${t("previewDocument")}: ${previewDetails.fileName}`}
                       />
                     </div>
                     <div className="min-w-0 text-xs">
-                        <p
-                          className="truncate font-medium text-slate-800"
-                          title={previewDetails.fileName}
-                        >
-                          {previewDetails.fileName}
-                        </p>
-                        <p className="text-slate-500">
-                          {previewDetails.fileSizeLabel} ·{" "}
-                          {previewDetails.fileType}
-                        </p>
-                      </div>
                       <p
-                        role={
-                          item.uploadStatus === "UPLOAD_FAILED"
-                            ? "alert"
-                            : item.uploadStatus === "UPLOADING"
-                              ? "status"
-                              : undefined
-                        }
-                        className={`mt-1 w-full text-xs font-medium ${
-                          item.uploadStatus === "UPLOAD_FAILED"
-                            ? "text-red-700"
-                            : item.uploadStatus === "UPLOADING"
-                              ? "text-blue-700"
-                              : item.uploadStatus === "UPLOADED"
-                                ? "text-emerald-700"
-                                : "text-slate-600"
-                        }`}
+                        className="truncate font-medium text-slate-800"
+                        title={previewDetails.fileName}
                       >
-                        {t("uploadStatus")}: {t(uploadStatusKey)}
+                        {previewDetails.fileName}
                       </p>
+                      <p className="text-slate-500">
+                        {previewDetails.fileSizeLabel} ·{" "}
+                        {previewDetails.fileType}
+                      </p>
+                    </div>
+                    <p
+                      role={
+                        item.uploadStatus === "UPLOAD_FAILED"
+                          ? "alert"
+                          : item.uploadStatus === "UPLOADING"
+                            ? "status"
+                            : undefined
+                      }
+                      className={`mt-1 w-full text-xs font-medium ${
+                        item.uploadStatus === "UPLOAD_FAILED"
+                          ? "text-red-700"
+                          : item.uploadStatus === "UPLOADING"
+                            ? "text-blue-700"
+                            : item.uploadStatus === "UPLOADED"
+                              ? "text-emerald-700"
+                              : "text-slate-600"
+                      }`}
+                    >
+                      {t("uploadStatus")}: {t(uploadStatusKey)}
+                    </p>
                   </div>
                 )}
               </div>
@@ -1890,10 +2261,7 @@ export default function ApplicationCreator({
       "jpeg",
       "png",
     ];
-    const maxFileSize = getRequirementMaxFileSize(
-      requirement,
-      MAX_FILE_SIZE,
-    );
+    const maxFileSize = getRequirementMaxFileSize(requirement, MAX_FILE_SIZE);
     const uploadedDocuments = requirementDocuments(fileState);
     const pendingFiles = requirementPendingFiles(fileState);
     const uploadStatus = getRequirementUploadStatus(fileState);
@@ -2022,18 +2390,22 @@ export default function ApplicationCreator({
                       Minimum balance: USD{" "}
                       {Number(
                         requirement.documentConfiguration.minimumBalanceUsd,
-                      ).toLocaleString(i18n.language === "kh" ? "km-KH" : "en-US")}
+                      ).toLocaleString(
+                        i18n.language === "kh" ? "km-KH" : "en-US",
+                      )}
                     </p>
                   )}
                 {requirement.documentType === "FIXED_DEPOSIT" &&
-                  requirement.documentConfiguration
-                    ?.minimumDepositAmountUsd != null && (
+                  requirement.documentConfiguration?.minimumDepositAmountUsd !=
+                    null && (
                     <p className="mt-1 text-xs font-medium text-blue-800">
                       Minimum deposit amount: USD{" "}
                       {Number(
                         requirement.documentConfiguration
                           .minimumDepositAmountUsd,
-                      ).toLocaleString(i18n.language === "kh" ? "km-KH" : "en-US")}
+                      ).toLocaleString(
+                        i18n.language === "kh" ? "km-KH" : "en-US",
+                      )}
                     </p>
                   )}
               </div>
@@ -2096,19 +2468,24 @@ export default function ApplicationCreator({
               onDragOver={(event) => event.preventDefault()}
               onDrop={(event) => {
                 event.preventDefault();
-                if (!isAvailable || submitting || creatingDraft || isUploading) {
+                if (
+                  !isAvailable ||
+                  submitting ||
+                  creatingDraft ||
+                  isUploading
+                ) {
                   return;
                 }
-                const droppedFiles = Array.from(
-                  event.dataTransfer.files || [],
-                );
+                const droppedFiles = Array.from(event.dataTransfer.files || []);
                 const replaceDocumentId =
                   !bankStatement && uploadedDocuments.length
                     ? uploadedDocuments[uploadedDocuments.length - 1]._id
                     : "";
-                (bankStatement ? droppedFiles : droppedFiles.slice(0, 1)).forEach(
-                  (file) =>
-                    selectFile(requirement, file, replaceDocumentId),
+                (bankStatement
+                  ? droppedFiles
+                  : droppedFiles.slice(0, 1)
+                ).forEach((file) =>
+                  selectFile(requirement, file, replaceDocumentId),
                 );
               }}
               className={`rounded-lg border border-dashed border-slate-300 p-4 pr-6 ${
@@ -2144,10 +2521,7 @@ export default function ApplicationCreator({
                       {bankStatement && uploadedDocuments.length ? (
                         <Plus className="h-4 w-4" aria-hidden="true" />
                       ) : (
-                        <CloudUpload
-                          className="h-4 w-4"
-                          aria-hidden="true"
-                        />
+                        <CloudUpload className="h-4 w-4" aria-hidden="true" />
                       )}
                       {bankStatement && uploadedDocuments.length
                         ? "Add file"
@@ -2182,9 +2556,7 @@ export default function ApplicationCreator({
                       >
                         <div
                           className={`h-[128px] w-[108px] shrink-0 overflow-hidden rounded border bg-slate-50 ${
-                            uploaded
-                              ? "border-emerald-100"
-                              : "border-slate-200"
+                            uploaded ? "border-emerald-100" : "border-slate-200"
                           }`}
                         >
                           <InlineDocumentPreview
@@ -2265,65 +2637,68 @@ export default function ApplicationCreator({
               </div>
             </div>
 
-        <div className="space-y-2">
-          {uploadedDocuments.map((document) => (
-              <div
-                key={document._id}
-                className="flex flex-wrap items-center justify-end gap-3"
-              >
-                <button
-                  type="button"
-                  disabled={submitting || creatingDraft || isUploading}
-                  onClick={() =>
-                    removeUploadedDocument(requirement, document)
-                  }
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-red-700 hover:text-red-900 disabled:opacity-50"
+            <div className="space-y-2">
+              {uploadedDocuments.map((document) => (
+                <div
+                  key={document._id}
+                  className="flex flex-wrap items-center justify-end gap-3"
                 >
-                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  {t("remove")}
-                </button>
-              </div>
-            ))}
-          {!uploadedDocuments.length && !pendingFiles.length && (
-            <p className="rounded-lg border border-dashed border-slate-300 px-3 py-2 text-sm text-slate-500">
-              {t("noFilesUploadedYet")}
-            </p>
-          )}
-          {pendingFiles.map((pending) => (
-            <div
-              key={pending.id || `${requirement._id}-${pending.file.name}-${pending.file.lastModified}`}
-              className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-blue-50 px-3 py-2 text-sm"
-            >
-              <span className="min-w-0 break-all text-slate-700">
-                {pending.file.name} · {humanSize(pending.file.size)} ·{" "}
-                {t(
-                  UPLOAD_STATUS_TRANSLATION_KEYS[
-                    getRequirementUploadStatus({
-                      uploadStatus: pending.uploadStatus,
-                      file: pending.file,
-                    })
-                  ],
-                )}
-              </span>
-              <button
-                type="button"
-                disabled={
-                  submitting || pending.uploadStatus === "UPLOADING"
-                }
-                onClick={() => removePendingFile(requirement, pending.file)}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-red-700 disabled:opacity-50"
-              >
-                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                {t("remove")}
-              </button>
+                  <button
+                    type="button"
+                    disabled={submitting || creatingDraft || isUploading}
+                    onClick={() =>
+                      removeUploadedDocument(requirement, document)
+                    }
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-red-700 hover:text-red-900 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    {t("remove")}
+                  </button>
+                </div>
+              ))}
+              {!uploadedDocuments.length && !pendingFiles.length && (
+                <p className="rounded-lg border border-dashed border-slate-300 px-3 py-2 text-sm text-slate-500">
+                  {t("noFilesUploadedYet")}
+                </p>
+              )}
+              {pendingFiles.map((pending) => (
+                <div
+                  key={
+                    pending.id ||
+                    `${requirement._id}-${pending.file.name}-${pending.file.lastModified}`
+                  }
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-blue-50 px-3 py-2 text-sm"
+                >
+                  <span className="min-w-0 break-all text-slate-700">
+                    {pending.file.name} · {humanSize(pending.file.size)} ·{" "}
+                    {t(
+                      UPLOAD_STATUS_TRANSLATION_KEYS[
+                        getRequirementUploadStatus({
+                          uploadStatus: pending.uploadStatus,
+                          file: pending.file,
+                        })
+                      ],
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={
+                      submitting || pending.uploadStatus === "UPLOADING"
+                    }
+                    onClick={() => removePendingFile(requirement, pending.file)}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-red-700 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    {t("remove")}
+                  </button>
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
-        {(fileState.error || validationMessage) && (
-          <p role="alert" className="text-sm text-red-700">
-            {fileState.error || validationMessage}
-          </p>
-        )}
+            {(fileState.error || validationMessage) && (
+              <p role="alert" className="text-sm text-red-700">
+                {fileState.error || validationMessage}
+              </p>
+            )}
           </div>
         )}
       </article>
@@ -2351,15 +2726,17 @@ export default function ApplicationCreator({
   }));
   const applicantInformationGroups = visibleApplicantFields.reduce(
     (groups, field) => {
-    const fieldContext = `${field.category || ""} ${field.section || ""} ${field.key} ${field.label}`;
-    if (/family|spouse|child|dependent|relative/i.test(fieldContext)) {
-      groups.family.push(field);
-    } else if (/employment|employer|occupation|company|business/i.test(fieldContext)) {
-      groups.employment.push(field);
-    } else {
-      groups.personal.push(field);
-    }
-    return groups;
+      const fieldContext = `${field.category || ""} ${field.section || ""} ${field.key} ${field.label}`;
+      if (/family|spouse|child|dependent|relative/i.test(fieldContext)) {
+        groups.family.push(field);
+      } else if (
+        /employment|employer|occupation|company|business/i.test(fieldContext)
+      ) {
+        groups.employment.push(field);
+      } else {
+        groups.personal.push(field);
+      }
+      return groups;
     },
     { personal: [], employment: [], family: [] },
   );
@@ -2439,7 +2816,11 @@ export default function ApplicationCreator({
   };
 
   const steps = [
-    { key: "personal", labelKey: "personalInfo", completion: personalCompletion },
+    {
+      key: "personal",
+      labelKey: "personalInfo",
+      completion: personalCompletion,
+    },
     { key: "visa", labelKey: "visaAndTravel", completion: visaCompletion },
     { key: "documents", labelKey: "documents", completion },
     { key: "review", labelKey: "reviewAndSubmit", completion: 0 },
@@ -2458,9 +2839,21 @@ export default function ApplicationCreator({
     <form
       noValidate
       onSubmit={(event) => event.preventDefault()}
-      className="application-creator overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"
+      className="application-creator rounded-2xl border border-slate-200 bg-white shadow-sm"
     >
-      <header className="application-form-heading"><h2>{t("newApplication")}</h2></header>
+      <header className="application-form-heading flex flex-wrap items-center justify-between gap-3 rounded-t-2xl">
+        <h2>{t("newApplication")}</h2>
+        {(application?.applicationNumber || application?.application_id) && (
+          <div className="flex flex-col rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 sm:items-end">
+            <span className="text-xs font-medium text-slate-500">
+              {t("reportApplicationId", { defaultValue: "Application ID" })}
+            </span>
+            <strong className="font-mono text-sm font-semibold text-slate-900">
+              {application.applicationNumber || application.application_id}
+            </strong>
+          </div>
+        )}
+      </header>
 
       <div className="px-4 pt-5 sm:px-8 sm:pt-6">
         <nav
@@ -2470,9 +2863,7 @@ export default function ApplicationCreator({
           {steps.map((step, index) => {
             const isActive = activeStep === index;
             const isComplete =
-              index === 2
-                ? reviewSummary.canSubmit
-                : activeStep > index;
+              index === 2 ? reviewSummary.canSubmit : activeStep > index;
             return (
               <button
                 key={step.key}
@@ -2481,7 +2872,9 @@ export default function ApplicationCreator({
                 disabled={creatingDraft || submitting || activeUploadCount > 0}
                 onClick={() => goToStep(index)}
                 className={`group relative flex min-h-14 items-center gap-2 rounded-lg px-2 py-2 text-left transition sm:px-3 ${
-                  isActive ? "bg-white shadow-sm ring-1 ring-slate-200" : "hover:bg-white/70"
+                  isActive
+                    ? "bg-white shadow-sm ring-1 ring-slate-200"
+                    : "hover:bg-white/70"
                 }`}
               >
                 {index > 0 && (
@@ -2519,479 +2912,605 @@ export default function ApplicationCreator({
       <div className="px-4 pb-5 pt-5 sm:px-8 sm:pb-8">
         <div className="mx-auto max-w-6xl min-w-0">
           {activeStep === 0 && (
-      <section className="space-y-5 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-        <div className="application-section-heading border-b border-slate-100 pb-4">
-          <p className="text-xs font-semibold uppercase tracking-wide text-blue-600">{t("stepNumber", { number: 1 })}</p>
-          <h3 className="mt-1 font-bold"> {t("applicantInformation")}</h3>
-        </div>
-        <div className="space-y-5 p-4 sm:p-5">
-        
-        <label className="block text-sm font-medium text-slate-700">
-          {t("useExistingCustomer")}
-          <select
-            aria-label={t("existingCustomer")}
-            className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
-            value={customerId}
-            disabled={Boolean(application)}
-            onChange={(event) => selectCustomer(event.target.value)}
-          >
-            <option value="">{t("enterNewApplicant")}</option>
-            {customers.map((customer) => (
-              <option key={customer._id} value={customer._id}>
-                {customer.fullName} · {customer.passportNumber || customer.email}
-              </option>
-            ))}
-          </select>
-        </label>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {[
-            ["fullName", "fullNameTitle", "text"],
-            ["email", "emailTitle", "email"],
-            ["phone", "phoneTitle", "tel"],
-            ["nationality", "nationalityTitle", "text"],
-            ["passportNumber", "passportNumberTitle", "text"],
-            ["dateOfBirth", "dateOfBirthTitle", "date"],
-          ].map(([field, label, type]) => (
-            <label key={field} className="text-sm font-medium text-slate-700">
-              {t(label)}
-              {type === "date" ? (
-                <>
-                  <div className="relative mt-1.5">
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={10}
-                      aria-describedby={
-                        dateOfBirthError
-                          ? "date-of-birth-format date-of-birth-error"
-                          : "date-of-birth-format"
-                      }
-                      placeholder={
-                        i18n.language === "kh" ? "ថ្ងៃ/ខែ/ឆ្នាំ" : "dd/mm/yyyy"
-                      }
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 pr-12 text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
-                      value={formatDateDigits(
-                        normalizeDateDigits(dateOfBirthDraft),
-                        i18n.language,
-                      )}
-                      onChange={(event) =>
-                        updateDateInput(
-                          event,
-                          i18n.language,
-                          setDateOfBirthDraft,
-                          (date) =>
-                            setApplicant((current) => ({
-                              ...current,
-                              dateOfBirth: date,
-                            })),
-                          setDateOfBirthError,
-                          dateOfBirthDraft,
-                          t("dateComponentsOutOfRange"),
-                          t("invalidCalendarDate"),
-                        )
-                      }
-                      onBlur={(event) => {
-                        const digits = normalizeDateDigits(
-                          event.currentTarget.value,
-                        );
-                        const date = isoDateFromDigits(digits);
-                        if (date) {
-                          setApplicant((current) => ({
-                            ...current,
-                            dateOfBirth: date,
-                          }));
-                          setDateOfBirthDraft(
-                            formatDateDigits(digits, i18n.language),
-                          );
-                          setDateOfBirthError("");
-                        } else if (digits.length === 8) {
-                          setDateOfBirthError(t("invalidCalendarDate"));
-                        }
-                      }}
-                    />
-                    <button
-                      type="button"
-                      aria-label={t("dateOfBirthTitle")}
-                      onClick={() =>
-                        openDatePicker(dateOfBirthInputRef.current)
-                      }
-                      className="absolute right-1 top-1/2 z-20 inline-flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-teal-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
-                    >
-                      <CalendarDays aria-hidden="true" size={18} />
-                    </button>
-                    <input
-                      ref={dateOfBirthInputRef}
-                      type="date"
-                      aria-hidden="true"
-                      tabIndex={-1}
-                      max={MAX_DATE}
-                      className="pointer-events-none absolute right-2 top-1/2 h-5 w-5 -translate-y-1/2 opacity-0"
-                      value={applicant.dateOfBirth}
-                      onChange={(event) => {
-                        const value = event.target.value;
-                        setApplicant((current) => ({
-                          ...current,
-                          dateOfBirth: value,
-                        }));
-                        setDateOfBirthDraft(
-                          formatDateDigits(
-                            dateDigitsFromIso(value),
-                            i18n.language,
-                          ),
-                        );
-                        setDateOfBirthError("");
-                      }}
-                    />
-                  </div>
-                  <span
-                    id="date-of-birth-format"
-                    className="mt-1.5 block text-xs font-normal text-slate-500"
+            <section className="space-y-5 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+              <div className="application-section-heading border-b border-slate-100 pb-4">
+                <p className="text-xs font-semibold uppercase tracking-wide text-blue-600">
+                  {t("stepNumber", { number: 1 })}
+                </p>
+                <h3 className="mt-1 font-bold"> {t("applicantInformation")}</h3>
+              </div>
+              <div className="space-y-5 p-4 sm:p-5">
+                <label className="block text-sm font-medium text-slate-700">
+                  {t("useExistingCustomer")}
+                  <select
+                    aria-label={t("existingCustomer")}
+                    className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
+                    value={customerId}
+                    disabled={Boolean(application)}
+                    onChange={(event) => selectCustomer(event.target.value)}
                   >
-                    {dateFormatHint}
-                  </span>
-                  {dateOfBirthError && (
-                    <p
-                      id="date-of-birth-error"
-                      role="alert"
-                      className="mt-1 text-xs font-normal text-red-600"
-                    >
-                      {dateOfBirthError}
-                    </p>
-                  )}
-                </>
-              ) : (
-                <input
-                  type={type}
-                  autoComplete={field === "fullName" ? "name" : undefined}
-                  className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-4 focus:ring-blue-100 disabled:bg-slate-50"
-                  value={applicant[field]}
-                  onChange={(event) =>
-                    setApplicant((current) => ({
-                      ...current,
-                      [field]: event.target.value,
-                    }))
-                  }
-                />
-              )}
-            </label>
-          ))}
-          <label className="text-sm font-medium text-slate-700 sm:col-span-2 lg:col-span-3">
-            {t("addressTitle")}
-            <input
-              autoComplete="street-address"
-              className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-slate-900 outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100 disabled:bg-slate-50"
-              value={applicant.address}
-              onChange={(event) =>
-                setApplicant((current) => ({
-                  ...current,
-                  address: event.target.value,
-                }))
-              }
-            />
-          </label>
-        </div>
-        </div>
-      </section>
-          )}
-
-          {activeStep === 1 && (
-        <section className="space-y-5 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-          <div className="application-section-heading">
-            <h3 className="font-bold">2. Visa &amp; Travel Details</h3>
-          </div>
-          <div className="space-y-5 p-4 sm:p-5">
-          <div>
-            <label className="block text-sm font-semibold text-slate-700">
-              {t("selectVisaCode")}
-            </label>
-            <select
-              required
-              aria-label={t("selectVisaCode")}
-              className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-3 py-3 text-slate-900 shadow-sm outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
-              value={visaTypeId}
-              disabled={Boolean(application) || submitting}
-              onChange={(event) => selectVisaType(event.target.value)}
-            >
-              <option value="">{t("selectVisaCode")}</option>
-              {visaTypes.map((visaType) => (
-                <option key={visaType._id} value={visaType._id}>
-                  {visaType.visaTypeCode} · {visaType.name}
-                </option>
-              ))}
-            </select>
-            {selectedVisaType && (
-              <p className="mt-2 inline-flex rounded-full bg-blue-50 px-3 py-1 text-sm font-medium text-blue-800">
-                {selectedVisaType.destination} · {selectedVisaType.category}
-              </p>
-            )}
-          </div>
-          {visaTypeId && visibleApplicantFields.length > 0 && (
-            <section className="rounded-xl border border-blue-100 bg-blue-50/50 p-4">
-              <h4 className="mb-3 font-semibold text-slate-800">
-                {t("additionalApplicantInformation")}
-              </h4>
-              <div className="grid gap-3 sm:grid-cols-2">
-                {visibleApplicantFields.map((field) => {
-                  const validation = field.validation || {};
-                  const value = customApplicantData[field.key] ?? "";
-                  return (
+                    <option value="">{t("enterNewApplicant")}</option>
+                    {customers.map((customer) => (
+                      <option key={customer._id} value={customer._id}>
+                        {customer.fullName} ·{" "}
+                        {customer.passportNumber || customer.email}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {[
+                    ["fullName", "fullNameTitle", "text"],
+                    ["email", "emailTitle", "email"],
+                    ["phone", "phoneTitle", "tel"],
+                    ["nationality", "nationalityTitle", "text"],
+                    ["passportNumber", "passportNumberTitle", "text"],
+                    ["dateOfBirth", "dateOfBirthTitle", "date"],
+                  ].map(([field, label, type]) => (
                     <label
-                      key={field.key}
+                      key={field}
                       className="text-sm font-medium text-slate-700"
                     >
-                      {field.label}
-                      {field.required ? " *" : ""}
-                      {field.inputType === "textarea" ? (
-                        <textarea
-                          aria-label={field.label}
-                          required={field.required}
-                          minLength={validation.minLength ?? undefined}
-                          maxLength={validation.maxLength ?? undefined}
-                          className="mt-1.5 w-full rounded-xl border border-slate-300 px-3 py-2.5"
-                          value={value}
-                          onChange={(event) =>
-                            updateCustomApplicantField(
-                              field,
-                              event.target.value,
-                            )
-                          }
-                        />
-                      ) : field.inputType === "select" ? (
-                        <select
-                          aria-label={field.label}
-                          required={field.required}
-                          className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5"
-                          value={value}
-                          onChange={(event) =>
-                            updateCustomApplicantField(
-                              field,
-                              event.target.value,
-                            )
-                          }
-                        >
-                          <option value="">{t("selectAnOption")}</option>
-                          {(field.options || []).map((option) => (
-                            <option key={option} value={option}>
-                              {option}
-                            </option>
-                          ))}
-                        </select>
+                      {t(label)}
+                      {type === "date" ? (
+                        <>
+                          <div className="relative mt-1.5">
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              maxLength={10}
+                              aria-describedby={
+                                dateOfBirthError
+                                  ? "date-of-birth-format date-of-birth-error"
+                                  : "date-of-birth-format"
+                              }
+                              placeholder={
+                                i18n.language === "kh"
+                                  ? "ថ្ងៃ/ខែ/ឆ្នាំ"
+                                  : "dd/mm/yyyy"
+                              }
+                              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 pr-12 text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
+                              value={formatDateDigits(
+                                normalizeDateDigits(dateOfBirthDraft),
+                                i18n.language,
+                              )}
+                              onChange={(event) =>
+                                updateDateInput(
+                                  event,
+                                  i18n.language,
+                                  setDateOfBirthDraft,
+                                  (date) =>
+                                    setApplicant((current) => ({
+                                      ...current,
+                                      dateOfBirth: date,
+                                    })),
+                                  setDateOfBirthError,
+                                  dateOfBirthDraft,
+                                  t("dateComponentsOutOfRange"),
+                                  t("invalidCalendarDate"),
+                                )
+                              }
+                              onBlur={(event) => {
+                                const digits = normalizeDateDigits(
+                                  event.currentTarget.value,
+                                );
+                                const date = isoDateFromDigits(digits);
+                                if (date) {
+                                  setApplicant((current) => ({
+                                    ...current,
+                                    dateOfBirth: date,
+                                  }));
+                                  setDateOfBirthDraft(
+                                    formatDateDigits(digits, i18n.language),
+                                  );
+                                  setDateOfBirthError("");
+                                } else if (digits.length === 8) {
+                                  setDateOfBirthError(t("invalidCalendarDate"));
+                                }
+                              }}
+                            />
+                            <button
+                              type="button"
+                              aria-label={t("dateOfBirthTitle")}
+                              onClick={() =>
+                                openDatePicker(dateOfBirthInputRef.current)
+                              }
+                              className="absolute right-1 top-1/2 z-20 inline-flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-teal-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+                            >
+                              <CalendarDays aria-hidden="true" size={18} />
+                            </button>
+                            <input
+                              ref={dateOfBirthInputRef}
+                              type="date"
+                              aria-hidden="true"
+                              tabIndex={-1}
+                              max={MAX_DATE}
+                              className="pointer-events-none absolute right-2 top-1/2 h-5 w-5 -translate-y-1/2 opacity-0"
+                              value={applicant.dateOfBirth}
+                              onChange={(event) => {
+                                const value = event.target.value;
+                                setApplicant((current) => ({
+                                  ...current,
+                                  dateOfBirth: value,
+                                }));
+                                setDateOfBirthDraft(
+                                  formatDateDigits(
+                                    dateDigitsFromIso(value),
+                                    i18n.language,
+                                  ),
+                                );
+                                setDateOfBirthError("");
+                              }}
+                            />
+                          </div>
+                          <span
+                            id="date-of-birth-format"
+                            className="mt-1.5 block text-xs font-normal text-slate-500"
+                          >
+                            {dateFormatHint}
+                          </span>
+                          {dateOfBirthError && (
+                            <p
+                              id="date-of-birth-error"
+                              role="alert"
+                              className="mt-1 text-xs font-normal text-red-600"
+                            >
+                              {dateOfBirthError}
+                            </p>
+                          )}
+                        </>
                       ) : (
                         <input
-                          type={field.inputType}
-                          aria-label={field.label}
-                          required={field.required}
-                          minLength={validation.minLength ?? undefined}
-                          maxLength={validation.maxLength ?? undefined}
-                          min={
-                            field.inputType === "number"
-                              ? validation.min ?? undefined
-                              : undefined
+                          type={type}
+                          autoComplete={
+                            field === "fullName" ? "name" : undefined
                           }
-                          max={
-                            field.inputType === "number"
-                              ? validation.max ?? undefined
-                              : undefined
-                          }
-                          step={
-                            field.inputType === "number" ? "any" : undefined
-                          }
-                          className="mt-1.5 w-full rounded-xl border border-slate-300 px-3 py-2.5"
-                          value={value}
-                          onChange={(event) =>
-                            updateCustomApplicantField(
-                              field,
-                              event.target.value,
-                            )
-                          }
+                          className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-4 focus:ring-blue-100 disabled:bg-slate-50"
+                          value={applicant[field]}
+                          onChange={(event) => {
+                            if (
+                              field === "nationality" &&
+                              event.target.value !== applicant.nationality
+                            ) {
+                              resetVisaSelection();
+                            }
+                            setApplicant((current) => ({
+                              ...current,
+                              [field]: event.target.value,
+                            }));
+                          }}
                         />
                       )}
                     </label>
-                  );
-                })}
+                  ))}
+                  <label className="text-sm font-medium text-slate-700 sm:col-span-2 lg:col-span-3">
+                    {t("addressTitle")}
+                    <input
+                      autoComplete="street-address"
+                      className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-slate-900 outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100 disabled:bg-slate-50"
+                      value={applicant.address}
+                      onChange={(event) =>
+                        setApplicant((current) => ({
+                          ...current,
+                          address: event.target.value,
+                        }))
+                      }
+                    />
+                  </label>
+                </div>
               </div>
             </section>
           )}
-          {visaTypeId && (
-            <section className="grid gap-4 sm:grid-cols-2">
-              <label className="text-sm font-medium text-slate-700">
-                {t("travelStartDate")}
-                <div className="relative mt-1.5">
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={10}
-                    aria-describedby="travel-start-date-format"
-                    placeholder={
-                      i18n.language === "kh" ? "ថ្ងៃ/ខែ/ឆ្នាំ" : "DD/MM/YYYY"
-                    }
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-3 pr-12 text-slate-900 outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100 disabled:bg-slate-50"
-                    value={formatDateDigits(
-                      normalizeDateDigits(travelStartDateDraft),
-                      i18n.language,
-                    )}
-                    onChange={(event) =>
-                      updateDateInput(
-                        event,
-                        i18n.language,
-                        setTravelStartDateDraft,
-                        setTravelStartDate,
-                        setDateInputError,
-                        travelStartDateDraft,
-                        t("dateComponentsOutOfRange"),
-                        t("invalidCalendarDate"),
-                      )
-                    }
-                    onBlur={() => {
-                      const date = isoDateFromDigits(
-                        normalizeDateDigits(travelStartDateDraft),
-                      );
-                      if (date) {
-                        setTravelStartDate(date);
-                        setTravelStartDateDraft(
-                          formatDateDigits(
-                            dateDigitsFromIso(date),
-                            i18n.language,
-                          ),
-                        );
-                        setDateInputError("");
-                      }
-                    }}
-                  />
-                  <button
-                    type="button"
-                    aria-label={t("travelStartDate")}
-                    onClick={() =>
-                      openDatePicker(travelStartDateInputRef.current)
-                    }
-                    className="absolute right-1 top-1/2 z-20 inline-flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-teal-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 disabled:cursor-not-allowed disabled:opacity-50"
+
+          {activeStep === 1 && (
+            <section className="space-y-5 rounded-xl border border-slate-200 bg-white shadow-sm">
+              <div className="application-section-heading">
+                <h3 className="font-bold">2. Visa &amp; Travel Details</h3>
+              </div>
+              <div className="space-y-5 p-4 sm:p-5">
+                <div>
+                  <label className="block text-sm font-semibold text-slate-700">
+                    {t("visaTypeLabel")} *
+                  </label>
+                  <div
+                    role="radiogroup"
+                    aria-label={t("visaTypeLabel")}
+                    className="mt-2 grid gap-3 sm:grid-cols-2"
                   >
-                    <CalendarDays aria-hidden="true" size={18} />
-                  </button>
-                  <input
-                    ref={travelStartDateInputRef}
-                    type="date"
-                    aria-hidden="true"
-                    tabIndex={-1}
-                    lang={i18n.language === "kh" ? "km-KH-u-nu-khmr" : undefined}
-                    className="pointer-events-none absolute right-2 top-1/2 h-5 w-5 -translate-y-1/2 opacity-0"
-                    value={travelStartDate}
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      setTravelStartDate(value);
-                      setTravelStartDateDraft(
-                        formatDateDigits(dateDigitsFromIso(value), i18n.language),
+                    {VISA_TYPE_OPTIONS.map((option) => {
+                      const isCompatible = option.value === expectedVisaType;
+                      const isSelected = visaClassification === option.value;
+                      return (
+                        <button
+                          key={option.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={isSelected}
+                          disabled={
+                            Boolean(application) ||
+                            submitting ||
+                            visaTypesLoading ||
+                            Boolean(visaTypesError) ||
+                            !isCompatible
+                          }
+                          onClick={() => selectVisaClassification(option.value)}
+                          className={`flex min-h-[86px] items-center gap-3 rounded-xl border p-4 text-left transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-600 disabled:cursor-not-allowed disabled:opacity-50 ${
+                            isSelected
+                              ? "border-teal-600 bg-teal-50 ring-2 ring-teal-100"
+                              : "border-slate-200 bg-white hover:border-teal-300 hover:bg-teal-50/40"
+                          }`}
+                        >
+                          <ApplicationVisaTypeMark visaType={option.value} />
+                          <span className="min-w-0 flex-1">
+                            <span className="block font-semibold text-slate-900">
+                              {t(option.labelKey)}
+                            </span>
+                            <span className="mt-1 block text-xs font-normal text-slate-600">
+                              {t(option.descriptionKey)}
+                            </span>
+                          </span>
+                          <span
+                            aria-hidden="true"
+                            className={`grid h-5 w-5 shrink-0 place-items-center rounded-full border ${
+                              isSelected
+                                ? "border-teal-600 bg-teal-600"
+                                : "border-slate-300 bg-white"
+                            }`}
+                          >
+                            {isSelected && (
+                              <span className="h-2 w-2 rounded-full bg-white" />
+                            )}
+                          </span>
+                        </button>
                       );
-                      setDateInputError("");
-                    }}
-                  />
+                    })}
+                  </div>
+                  {!expectedVisaType && (
+                    <p role="status" className="mt-2 text-sm text-amber-700">
+                      {t("applicantNationalityRequiredForVisaType")}
+                    </p>
+                  )}
+                  {visaTypesLoading && (
+                    <p role="status" className="mt-3 text-sm text-slate-500">
+                      {t("loadingVisaPrograms")}
+                    </p>
+                  )}
+                  {visaTypesError && (
+                    <div
+                      role="alert"
+                      className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700"
+                    >
+                      <p>{visaTypesError}</p>
+                      <button
+                        type="button"
+                        onClick={onRetryVisaTypes}
+                        className="mt-2 font-semibold underline"
+                      >
+                        {t("retry")}
+                      </button>
+                    </div>
+                  )}
                 </div>
-                <span
-                  id="travel-start-date-format"
-                  className="mt-1.5 block text-xs font-normal text-slate-500"
-                >
-                  {dateFormatHint}
-                </span>
-              </label>
-              <label className="text-sm font-medium text-slate-700">
-                {t("returnDate")}
-                <div className="relative mt-1.5">
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={10}
-                    aria-describedby="return-date-format"
-                    placeholder={
-                      i18n.language === "kh" ? "ថ្ងៃ/ខែ/ឆ្នាំ" : "DD/MM/YYYY"
-                    }
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-3 pr-12 text-slate-900 outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100 disabled:bg-slate-50"
-                    value={formatDateDigits(
-                      normalizeDateDigits(returnDateDraft),
-                      i18n.language,
-                    )}
-                    onChange={(event) =>
-                      updateDateInput(
-                        event,
-                        i18n.language,
-                        setReturnDateDraft,
-                        setReturnDate,
-                        setDateInputError,
-                        returnDateDraft,
-                        t("dateComponentsOutOfRange"),
-                        t("invalidCalendarDate"),
-                      )
-                    }
-                    onBlur={() => {
-                      const date = isoDateFromDigits(
-                        normalizeDateDigits(returnDateDraft),
-                      );
-                      if (date) {
-                        setReturnDate(date);
-                        setReturnDateDraft(
-                          formatDateDigits(
-                            dateDigitsFromIso(date),
-                            i18n.language,
-                          ),
-                        );
-                        setDateInputError("");
-                      }
-                    }}
-                  />
-                  <button
-                    type="button"
-                    aria-label={t("returnDate")}
-                    onClick={() => openDatePicker(returnDateInputRef.current)}
-                    className="absolute right-1 top-1/2 z-20 inline-flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-teal-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 disabled:cursor-not-allowed disabled:opacity-50"
+                {visaClassification && (
+                  <div>
+                    <label className="block text-sm font-semibold text-slate-700">
+                      {t("selectVisaCode")} *
+                    </label>
+                    <ApplicationVisaTypeDropdown
+                      label={t("selectVisaCode")}
+                      options={visaProgramsForSelectedType}
+                      value={visaTypeId}
+                      disabled={Boolean(application) || submitting}
+                      onChange={selectVisaType}
+                      t={t}
+                      loading={false}
+                      error=""
+                      onRetry={onRetryVisaTypes}
+                      loadingMessage={t("loadingVisaPrograms")}
+                      retryLabel={t("retry")}
+                      emptyMessage={t("noVisaCodesForType")}
+                    />
+                  </div>
+                )}
+                {hasUnclassifiedVisaTypes && (
+                  <p
+                    role="status"
+                    className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800"
                   >
-                    <CalendarDays aria-hidden="true" size={18} />
-                  </button>
-                  <input
-                    ref={returnDateInputRef}
-                    type="date"
-                    aria-hidden="true"
-                    tabIndex={-1}
-                    min={travelStartDate || undefined}
-                    lang={i18n.language === "kh" ? "km-KH-u-nu-khmr" : undefined}
-                    className="pointer-events-none absolute right-2 top-1/2 h-5 w-5 -translate-y-1/2 opacity-0"
-                    value={returnDate}
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      setReturnDate(value);
-                      setReturnDateDraft(
-                        formatDateDigits(dateDigitsFromIso(value), i18n.language),
-                      );
-                      setDateInputError("");
-                    }}
-                  />
-                </div>
-                <span
-                  id="return-date-format"
-                  className="mt-1.5 block text-xs font-normal text-slate-500"
-                >
-                  {dateFormatHint}
-                </span>
-              </label>
-              <label className="text-sm font-medium text-slate-700 sm:col-span-2">
-                {t("travelPurpose")}
-                <textarea
-                  maxLength={500}
-                  className="mt-1.5 min-h-24 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-slate-900 outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
-                  value={travelPurpose}
-                  onChange={(event) => setTravelPurpose(event.target.value)}
-                />
-              </label>
-              {dateInputError && (
-                <p
-                  role="alert"
-                  className="sm:col-span-2 text-sm text-red-600"
-                >
-                  {dateInputError}
-                </p>
-              )}
+                    {t("unclassifiedVisaProgramsHidden")}
+                  </p>
+                )}
+                {visaTypeId && visibleApplicantFields.length > 0 && (
+                  <section className="rounded-xl border border-blue-100 bg-blue-50/50 p-4">
+                    <h4 className="mb-3 font-semibold text-slate-800">
+                      {t("additionalApplicantInformation")}
+                    </h4>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      {visibleApplicantFields.map((field) => {
+                        const validation = field.validation || {};
+                        const value = customApplicantData[field.key] ?? "";
+                        return (
+                          <label
+                            key={field.key}
+                            className="text-sm font-medium text-slate-700"
+                          >
+                            {field.label}
+                            {field.required ? " *" : ""}
+                            {field.inputType === "textarea" ? (
+                              <textarea
+                                aria-label={field.label}
+                                required={field.required}
+                                minLength={validation.minLength ?? undefined}
+                                maxLength={validation.maxLength ?? undefined}
+                                className="mt-1.5 w-full rounded-xl border border-slate-300 px-3 py-2.5"
+                                value={value}
+                                onChange={(event) =>
+                                  updateCustomApplicantField(
+                                    field,
+                                    event.target.value,
+                                  )
+                                }
+                              />
+                            ) : field.inputType === "select" ? (
+                              <select
+                                aria-label={field.label}
+                                required={field.required}
+                                className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5"
+                                value={value}
+                                onChange={(event) =>
+                                  updateCustomApplicantField(
+                                    field,
+                                    event.target.value,
+                                  )
+                                }
+                              >
+                                <option value="">{t("selectAnOption")}</option>
+                                {(field.options || []).map((option) => (
+                                  <option key={option} value={option}>
+                                    {option}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              <input
+                                type={field.inputType}
+                                aria-label={field.label}
+                                required={field.required}
+                                minLength={validation.minLength ?? undefined}
+                                maxLength={validation.maxLength ?? undefined}
+                                min={
+                                  field.inputType === "number"
+                                    ? (validation.min ?? undefined)
+                                    : undefined
+                                }
+                                max={
+                                  field.inputType === "number"
+                                    ? (validation.max ?? undefined)
+                                    : undefined
+                                }
+                                step={
+                                  field.inputType === "number"
+                                    ? "any"
+                                    : undefined
+                                }
+                                className="mt-1.5 w-full rounded-xl border border-slate-300 px-3 py-2.5"
+                                value={value}
+                                onChange={(event) =>
+                                  updateCustomApplicantField(
+                                    field,
+                                    event.target.value,
+                                  )
+                                }
+                              />
+                            )}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
+                {visaTypeId && (
+                  <section className="grid gap-4 sm:grid-cols-2">
+                    <label className="text-sm font-medium text-slate-700">
+                      {t("travelStartDate")}
+                      <div className="relative mt-1.5">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={10}
+                          aria-describedby="travel-start-date-format"
+                          placeholder={
+                            i18n.language === "kh"
+                              ? "ថ្ងៃ/ខែ/ឆ្នាំ"
+                              : "DD/MM/YYYY"
+                          }
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-3 pr-12 text-slate-900 outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100 disabled:bg-slate-50"
+                          value={formatDateDigits(
+                            normalizeDateDigits(travelStartDateDraft),
+                            i18n.language,
+                          )}
+                          onChange={(event) =>
+                            updateDateInput(
+                              event,
+                              i18n.language,
+                              setTravelStartDateDraft,
+                              setTravelStartDate,
+                              setDateInputError,
+                              travelStartDateDraft,
+                              t("dateComponentsOutOfRange"),
+                              t("invalidCalendarDate"),
+                            )
+                          }
+                          onBlur={() => {
+                            const date = isoDateFromDigits(
+                              normalizeDateDigits(travelStartDateDraft),
+                            );
+                            if (date) {
+                              setTravelStartDate(date);
+                              setTravelStartDateDraft(
+                                formatDateDigits(
+                                  dateDigitsFromIso(date),
+                                  i18n.language,
+                                ),
+                              );
+                              setDateInputError("");
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          aria-label={t("travelStartDate")}
+                          onClick={() =>
+                            openDatePicker(travelStartDateInputRef.current)
+                          }
+                          className="absolute right-1 top-1/2 z-20 inline-flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-teal-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <CalendarDays aria-hidden="true" size={18} />
+                        </button>
+                        <input
+                          ref={travelStartDateInputRef}
+                          type="date"
+                          aria-hidden="true"
+                          tabIndex={-1}
+                          lang={
+                            i18n.language === "kh"
+                              ? "km-KH-u-nu-khmr"
+                              : undefined
+                          }
+                          className="pointer-events-none absolute right-2 top-1/2 h-5 w-5 -translate-y-1/2 opacity-0"
+                          value={travelStartDate}
+                          onChange={(event) => {
+                            const value = event.target.value;
+                            setTravelStartDate(value);
+                            setTravelStartDateDraft(
+                              formatDateDigits(
+                                dateDigitsFromIso(value),
+                                i18n.language,
+                              ),
+                            );
+                            setDateInputError("");
+                          }}
+                        />
+                      </div>
+                      <span
+                        id="travel-start-date-format"
+                        className="mt-1.5 block text-xs font-normal text-slate-500"
+                      >
+                        {dateFormatHint}
+                      </span>
+                    </label>
+                    <label className="text-sm font-medium text-slate-700">
+                      {t("returnDate")}
+                      <div className="relative mt-1.5">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={10}
+                          aria-describedby="return-date-format"
+                          placeholder={
+                            i18n.language === "kh"
+                              ? "ថ្ងៃ/ខែ/ឆ្នាំ"
+                              : "DD/MM/YYYY"
+                          }
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-3 pr-12 text-slate-900 outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100 disabled:bg-slate-50"
+                          value={formatDateDigits(
+                            normalizeDateDigits(returnDateDraft),
+                            i18n.language,
+                          )}
+                          onChange={(event) =>
+                            updateDateInput(
+                              event,
+                              i18n.language,
+                              setReturnDateDraft,
+                              setReturnDate,
+                              setDateInputError,
+                              returnDateDraft,
+                              t("dateComponentsOutOfRange"),
+                              t("invalidCalendarDate"),
+                            )
+                          }
+                          onBlur={() => {
+                            const date = isoDateFromDigits(
+                              normalizeDateDigits(returnDateDraft),
+                            );
+                            if (date) {
+                              setReturnDate(date);
+                              setReturnDateDraft(
+                                formatDateDigits(
+                                  dateDigitsFromIso(date),
+                                  i18n.language,
+                                ),
+                              );
+                              setDateInputError("");
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          aria-label={t("returnDate")}
+                          onClick={() =>
+                            openDatePicker(returnDateInputRef.current)
+                          }
+                          className="absolute right-1 top-1/2 z-20 inline-flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-teal-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <CalendarDays aria-hidden="true" size={18} />
+                        </button>
+                        <input
+                          ref={returnDateInputRef}
+                          type="date"
+                          aria-hidden="true"
+                          tabIndex={-1}
+                          min={travelStartDate || undefined}
+                          lang={
+                            i18n.language === "kh"
+                              ? "km-KH-u-nu-khmr"
+                              : undefined
+                          }
+                          className="pointer-events-none absolute right-2 top-1/2 h-5 w-5 -translate-y-1/2 opacity-0"
+                          value={returnDate}
+                          onChange={(event) => {
+                            const value = event.target.value;
+                            setReturnDate(value);
+                            setReturnDateDraft(
+                              formatDateDigits(
+                                dateDigitsFromIso(value),
+                                i18n.language,
+                              ),
+                            );
+                            setDateInputError("");
+                          }}
+                        />
+                      </div>
+                      <span
+                        id="return-date-format"
+                        className="mt-1.5 block text-xs font-normal text-slate-500"
+                      >
+                        {dateFormatHint}
+                      </span>
+                    </label>
+                    <label className="text-sm font-medium text-slate-700 sm:col-span-2">
+                      {t("travelPurpose")}
+                      <textarea
+                        maxLength={500}
+                        className="mt-1.5 min-h-24 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-slate-900 outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
+                        value={travelPurpose}
+                        onChange={(event) =>
+                          setTravelPurpose(event.target.value)
+                        }
+                      />
+                    </label>
+                    {dateInputError && (
+                      <p
+                        role="alert"
+                        className="sm:col-span-2 text-sm text-red-600"
+                      >
+                        {dateInputError}
+                      </p>
+                    )}
+                  </section>
+                )}
+              </div>
             </section>
-          )}
-          </div>
-        </section>
           )}
 
           {activeStep === 2 && (
@@ -3008,7 +3527,7 @@ export default function ApplicationCreator({
                 {selectedVisaType && (
                   <p className="text-sm text-slate-500">
                     {selectedVisaType.visaTypeCode} ·{" "}
-                    {selectedVisaType.destination}
+                    {getCountryDisplayName(selectedVisaType, "en")}
                   </p>
                 )}
                 <div className="space-y-2">
@@ -3086,7 +3605,12 @@ export default function ApplicationCreator({
                           className="space-y-3 py-4 first:pt-0 last:pb-0"
                         >
                           <h4 className="text-base font-semibold text-slate-900">
-                            {category.romanNumeral}. {t(DOCUMENT_CATEGORY_TRANSLATION_KEYS[category.key] || "documentCategoryOther")}
+                            {category.romanNumeral}.{" "}
+                            {t(
+                              DOCUMENT_CATEGORY_TRANSLATION_KEYS[
+                                category.key
+                              ] || "documentCategoryOther",
+                            )}
                           </h4>
                           {isEmployment ? (
                             <div className="space-y-4">
@@ -3136,7 +3660,9 @@ export default function ApplicationCreator({
                                         className="space-y-2"
                                       >
                                         <h5 className="text-sm font-medium text-slate-700">
-                                          {t(`employmentSubcategory${subcategory.key[0].toUpperCase()}${subcategory.key.slice(1)}`)}
+                                          {t(
+                                            `employmentSubcategory${subcategory.key[0].toUpperCase()}${subcategory.key.slice(1)}`,
+                                          )}
                                         </h5>
                                         <div className="space-y-2">
                                           {subcategory.requirements.map(
@@ -3182,20 +3708,82 @@ export default function ApplicationCreator({
                 <div className="grid gap-6 border-b border-slate-200 py-5 lg:grid-cols-2">
                   <div className="lg:border-r lg:border-slate-200 lg:pr-6">
                     <div className="mb-4 flex items-center justify-between gap-3">
-                      <h4 className="font-bold text-slate-900">{t("applicantInformation")}</h4>
-                      <button type="button" onClick={() => goToStep(0)} className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-blue-700 shadow-sm hover:border-blue-200 hover:bg-blue-50">{t("edit")}</button>
+                      <h4 className="font-bold text-slate-900">
+                        {t("applicantInformation")}
+                      </h4>
+                      <button
+                        type="button"
+                        onClick={() => goToStep(0)}
+                        className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-blue-700 shadow-sm hover:border-blue-200 hover:bg-blue-50"
+                      >
+                        {t("edit")}
+                      </button>
                     </div>
                     <dl className="grid gap-x-5 gap-y-3 text-sm sm:grid-cols-2">
-                      <div><dt className="text-xs font-medium text-slate-500">{t("fullNameTitle")}</dt><dd className="mt-0.5 font-semibold text-slate-800">{applicant.fullName || "—"}</dd></div>
-                      <div><dt className="text-xs font-medium text-slate-500">{t("emailTitle")}</dt><dd className="mt-0.5 break-all text-slate-800">{applicant.email || "—"}</dd></div>
-                      <div><dt className="text-xs font-medium text-slate-500">{t("phoneTitle")}</dt><dd className="mt-0.5 text-slate-800">{applicant.phone || "—"}</dd></div>
-                      <div><dt className="text-xs font-medium text-slate-500">{t("nationalityTitle")}</dt><dd className="mt-0.5 text-slate-800">{applicant.nationality || "—"}</dd></div>
-                      <div><dt className="text-xs font-medium text-slate-500">{t("passportNumberTitle")}</dt><dd className="mt-0.5 text-slate-800">{applicant.passportNumber || "—"}</dd></div>
-                      <div><dt className="text-xs font-medium text-slate-500">{t("dateOfBirthTitle")}</dt><dd className="mt-0.5 text-slate-800">{formatTravelDate(applicant.dateOfBirth, i18n.language)}</dd></div>
-                      <div><dt className="text-xs font-medium text-slate-500">{t("addressTitle")}</dt><dd className="mt-0.5 text-slate-800">{applicant.address || "—"}</dd></div>
+                      <div>
+                        <dt className="text-xs font-medium text-slate-500">
+                          {t("fullNameTitle")}
+                        </dt>
+                        <dd className="mt-0.5 font-semibold text-slate-800">
+                          {applicant.fullName || "—"}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs font-medium text-slate-500">
+                          {t("emailTitle")}
+                        </dt>
+                        <dd className="mt-0.5 break-all text-slate-800">
+                          {applicant.email || "—"}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs font-medium text-slate-500">
+                          {t("phoneTitle")}
+                        </dt>
+                        <dd className="mt-0.5 text-slate-800">
+                          {applicant.phone || "—"}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs font-medium text-slate-500">
+                          {t("nationalityTitle")}
+                        </dt>
+                        <dd className="mt-0.5 text-slate-800">
+                          {applicant.nationality || "—"}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs font-medium text-slate-500">
+                          {t("passportNumberTitle")}
+                        </dt>
+                        <dd className="mt-0.5 text-slate-800">
+                          {applicant.passportNumber || "—"}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs font-medium text-slate-500">
+                          {t("dateOfBirthTitle")}
+                        </dt>
+                        <dd className="mt-0.5 text-slate-800">
+                          {formatTravelDate(
+                            applicant.dateOfBirth,
+                            i18n.language,
+                          )}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs font-medium text-slate-500">
+                          {t("addressTitle")}
+                        </dt>
+                        <dd className="mt-0.5 text-slate-800">
+                          {applicant.address || "—"}
+                        </dd>
+                      </div>
                       {applicantInformationGroups.personal.map((field) => (
                         <div key={field.key}>
-                          <dt className="text-xs font-medium text-slate-500">{field.label}</dt>
+                          <dt className="text-xs font-medium text-slate-500">
+                            {field.label}
+                          </dt>
                           <dd className="mt-0.5 text-slate-800">
                             {getApplicantFieldValue(field)}
                           </dd>
@@ -3205,18 +3793,88 @@ export default function ApplicationCreator({
                   </div>
                   <div>
                     <div className="mb-4 flex items-center justify-between gap-3">
-                      <h4 className="font-bold text-slate-900">{t("visaAndTravel")}</h4>
-                      <button type="button" onClick={() => goToStep(1)} className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-blue-700 shadow-sm hover:border-blue-200 hover:bg-blue-50">{t("edit")}</button>
+                      <h4 className="font-bold text-slate-900">
+                        {t("visaAndTravel")}
+                      </h4>
+                      <button
+                        type="button"
+                        onClick={() => goToStep(1)}
+                        className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-blue-700 shadow-sm hover:border-blue-200 hover:bg-blue-50"
+                      >
+                        {t("edit")}
+                      </button>
                     </div>
                     <dl className="grid gap-x-5 gap-y-3 text-sm sm:grid-cols-2">
-                      <div><dt className="text-xs font-medium text-slate-500">{t("visaType")}</dt><dd className="mt-0.5 font-semibold text-slate-800">{selectedVisaType ? `${selectedVisaType.visaTypeCode} · ${selectedVisaType.name}` : "—"}</dd></div>
-                      <div><dt className="text-xs font-medium text-slate-500">{t("country")}</dt><dd className="mt-0.5 text-slate-800">{selectedVisaType?.destination || "—"}</dd></div>
-                      <div><dt className="text-xs font-medium text-slate-500">{t("visaCategory")}</dt><dd className="mt-0.5 text-slate-800">{selectedVisaType?.category || "—"}</dd></div>
-                      <div><dt className="text-xs font-medium text-slate-500">{t("travelPurpose")}</dt><dd className="mt-0.5 text-slate-800">{travelPurpose || "—"}</dd></div>
-                      <div><dt className="text-xs font-medium text-slate-500">{t("travelStartDate")}</dt><dd className="mt-0.5 text-slate-800">{formatTravelDate(travelStartDate, i18n.language)}</dd></div>
-                      <div><dt className="text-xs font-medium text-slate-500">{t("returnDate")}</dt><dd className="mt-0.5 text-slate-800">{formatTravelDate(returnDate, i18n.language)}</dd></div>
-                      {selectedVisaType?.entryType && <div><dt className="text-xs font-medium text-slate-500">{t("entryType")}</dt><dd className="mt-0.5 text-slate-800">{selectedVisaType.entryType}</dd></div>}
-                      {selectedVisaType?.allowedStayDays && <div><dt className="text-xs font-medium text-slate-500">{t("allowedStay")}</dt><dd className="mt-0.5 text-slate-800">{selectedVisaType.allowedStayDays}</dd></div>}
+                      <div>
+                        <dt className="text-xs font-medium text-slate-500">
+                          {t("visaType")}
+                        </dt>
+                        <dd className="mt-0.5 font-semibold text-slate-800">
+                          {selectedVisaType?.visaTypeCode || "—"}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs font-medium text-slate-500">
+                          {t("country")}
+                        </dt>
+                        <dd className="mt-0.5 text-slate-800">
+                          {selectedVisaType
+                            ? getCountryDisplayName(selectedVisaType, "en")
+                            : "—"}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs font-medium text-slate-500">
+                          {t("visaCategory")}
+                        </dt>
+                        <dd className="mt-0.5 text-slate-800">
+                          {selectedVisaType?.category || "—"}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs font-medium text-slate-500">
+                          {t("travelPurpose")}
+                        </dt>
+                        <dd className="mt-0.5 text-slate-800">
+                          {travelPurpose || "—"}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs font-medium text-slate-500">
+                          {t("travelStartDate")}
+                        </dt>
+                        <dd className="mt-0.5 text-slate-800">
+                          {formatTravelDate(travelStartDate, i18n.language)}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs font-medium text-slate-500">
+                          {t("returnDate")}
+                        </dt>
+                        <dd className="mt-0.5 text-slate-800">
+                          {formatTravelDate(returnDate, i18n.language)}
+                        </dd>
+                      </div>
+                      {selectedVisaType?.entryType && (
+                        <div>
+                          <dt className="text-xs font-medium text-slate-500">
+                            {t("entryType")}
+                          </dt>
+                          <dd className="mt-0.5 text-slate-800">
+                            {selectedVisaType.entryType}
+                          </dd>
+                        </div>
+                      )}
+                      {selectedVisaType?.allowedStayDays && (
+                        <div>
+                          <dt className="text-xs font-medium text-slate-500">
+                            {t("allowedStay")}
+                          </dt>
+                          <dd className="mt-0.5 text-slate-800">
+                            {selectedVisaType.allowedStayDays}
+                          </dd>
+                        </div>
+                      )}
                     </dl>
                   </div>
                 </div>
@@ -3312,7 +3970,10 @@ export default function ApplicationCreator({
                       </span>
                     </div>
                     {!reviewSummary.canSubmit && (
-                      <div role="alert" className="space-y-2 text-sm text-red-800">
+                      <div
+                        role="alert"
+                        className="space-y-2 text-sm text-red-800"
+                      >
                         <p className="font-semibold">
                           {t("missingRequiredDocuments")}
                         </p>
@@ -3371,137 +4032,152 @@ export default function ApplicationCreator({
             </section>
           )}
 
-      {previewDocument && (
-        <div
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 p-3 sm:p-6"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) {
-              setPreviewDocument(null);
-            }
-          }}
-        >
-          <section
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="document-preview-title"
-            className="max-h-[94vh] w-full max-w-5xl overflow-y-auto rounded-2xl bg-white shadow-2xl"
-          >
-            <header className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3">
-              <h3
-                id="document-preview-title"
-                className="min-w-0 truncate font-semibold text-slate-900"
-              >
-                {previewDocument.file?.name ||
-                  previewDocument.document?.fileName ||
-                  t("documentReview")}
-              </h3>
-              <button
-                type="button"
-                aria-label={t("closePreview")}
-                onClick={() => setPreviewDocument(null)}
-                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-100"
-              >
-                <X className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </header>
-            <div className="p-3 sm:p-5">
-              <InlineDocumentPreview
-                key={
-                  previewDocument.document?._id ||
-                  previewDocument.file?.name ||
-                  "document-preview"
+          {previewDocument && (
+            <div
+              className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 p-3 sm:p-6"
+              onMouseDown={(event) => {
+                if (event.target === event.currentTarget) {
+                  setPreviewDocument(null);
                 }
-                document={previewDocument.document}
-                file={previewDocument.file}
-                api={api}
-              />
+              }}
+            >
+              <section
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="document-preview-title"
+                className="max-h-[94vh] w-full max-w-5xl overflow-y-auto rounded-2xl bg-white shadow-2xl"
+              >
+                <header className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3">
+                  <h3
+                    id="document-preview-title"
+                    className="min-w-0 truncate font-semibold text-slate-900"
+                  >
+                    {previewDocument.file?.name ||
+                      previewDocument.document?.fileName ||
+                      t("documentReview")}
+                  </h3>
+                  <button
+                    type="button"
+                    aria-label={t("closePreview")}
+                    onClick={() => setPreviewDocument(null)}
+                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-100"
+                  >
+                    <X className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </header>
+                <div className="p-3 sm:p-5">
+                  <InlineDocumentPreview
+                    key={
+                      previewDocument.document?._id ||
+                      previewDocument.file?.name ||
+                      "document-preview"
+                    }
+                    document={previewDocument.document}
+                    file={previewDocument.file}
+                    api={api}
+                  />
+                </div>
+              </section>
             </div>
-          </section>
-        </div>
-      )}
+          )}
 
-      {error && (
-        <p role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">
-          {error}
-        </p>
-      )}
-      {notice && (
-        <p role="status" className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
-          {notice}
-        </p>
-      )}
-      <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4">
-        <button
-          type="button"
-          onClick={() => goToStep(Math.max(0, activeStep - 1))}
-          disabled={
-            activeStep === 0 ||
-            creatingDraft ||
-            submitting ||
-            activeUploadCount > 0
-          }
-          className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:invisible"
-        >
-          {t("back")}
-        </button>
-        <div className="flex flex-wrap items-center justify-end gap-3">
-        {application && (
-          <button
-            type="button"
-            onClick={reset}
-            disabled={
-              creatingDraft ||
-              submitting ||
-              reviewVerifying ||
-              activeUploadCount > 0
-            }
-            className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700"
-          >
-            {t("startAnotherApplication")}
-          </button>
-        )}
-        {activeStep === 2 && hasFailedUploads && (
-          <button
-            type="button"
-            onClick={() => void retryPendingUploads()}
-            disabled={creatingDraft || submitting || activeUploadCount > 0}
-            className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 font-semibold text-amber-900 disabled:opacity-50"
-          >
-            {t("retryFailedUploads")}
-          </button>
-        )}
-        {activeStep < steps.length - 1 && (
-          <button
-            type="button"
-            onClick={() => goToStep(activeStep + 1)}
-            disabled={creatingDraft || submitting || activeUploadCount > 0}
-            className="rounded-lg bg-blue-700 px-5 py-2.5 font-semibold text-white shadow-sm transition hover:bg-blue-800 focus:outline-none focus:ring-4 focus:ring-blue-200"
-          >
-            {activeStep === 2
-              ? t("continueToReviewAndVerify")
-              : <>{t("continue")} <span aria-hidden="true">→</span></>}
-          </button>
-        )}
-        {activeStep === steps.length - 1 &&
-          application?.status !== "SUBMITTED" && (
+          {error && (
+            <p
+              role="alert"
+              className="mt-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700"
+            >
+              {error}
+            </p>
+          )}
+          {notice && (
+            <p
+              role="status"
+              className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800"
+            >
+              {notice}
+            </p>
+          )}
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4">
             <button
               type="button"
-              onClick={() => void submitApplication()}
+              onClick={() => goToStep(Math.max(0, activeStep - 1))}
               disabled={
-                submitting ||
+                activeStep === 0 ||
                 creatingDraft ||
-                activeUploadCount > 0 ||
-                requirementsLoading ||
-                Boolean(requirementsError)
+                submitting ||
+                activeUploadCount > 0
               }
-              className="rounded-lg bg-emerald-600 px-5 py-2.5 font-semibold text-white shadow-sm transition hover:bg-emerald-700 focus:outline-none focus:ring-4 focus:ring-emerald-200 disabled:cursor-not-allowed disabled:opacity-50"
+              className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:invisible"
             >
-              {submitting ? t("submittingApplication") : t("submitApplication")}
+              {t("back")}
             </button>
-          )}
-        </div>
-      </div>
-
+            <div className="flex flex-wrap items-center justify-end gap-3">
+              {application && (
+                <button
+                  type="button"
+                  onClick={reset}
+                  disabled={
+                    creatingDraft ||
+                    submitting ||
+                    reviewVerifying ||
+                    activeUploadCount > 0
+                  }
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700"
+                >
+                  {t("startAnotherApplication")}
+                </button>
+              )}
+              {activeStep === 2 && hasFailedUploads && (
+                <button
+                  type="button"
+                  onClick={() => void retryPendingUploads()}
+                  disabled={
+                    creatingDraft || submitting || activeUploadCount > 0
+                  }
+                  className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 font-semibold text-amber-900 disabled:opacity-50"
+                >
+                  {t("retryFailedUploads")}
+                </button>
+              )}
+              {activeStep < steps.length - 1 && (
+                <button
+                  type="button"
+                  onClick={() => goToStep(activeStep + 1)}
+                  disabled={
+                    creatingDraft || submitting || activeUploadCount > 0
+                  }
+                  className="rounded-lg bg-blue-700 px-5 py-2.5 font-semibold text-white shadow-sm transition hover:bg-blue-800 focus:outline-none focus:ring-4 focus:ring-blue-200"
+                >
+                  {activeStep === 2 ? (
+                    t("continueToReviewAndVerify")
+                  ) : (
+                    <>
+                      {t("continue")} <span aria-hidden="true">→</span>
+                    </>
+                  )}
+                </button>
+              )}
+              {activeStep === steps.length - 1 &&
+                application?.status !== "SUBMITTED" && (
+                  <button
+                    type="button"
+                    onClick={() => void submitApplication()}
+                    disabled={
+                      submitting ||
+                      creatingDraft ||
+                      activeUploadCount > 0 ||
+                      requirementsLoading ||
+                      Boolean(requirementsError)
+                    }
+                    className="rounded-lg bg-emerald-600 px-5 py-2.5 font-semibold text-white shadow-sm transition hover:bg-emerald-700 focus:outline-none focus:ring-4 focus:ring-emerald-200 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {submitting
+                      ? t("submittingApplication")
+                      : t("submitApplication")}
+                  </button>
+                )}
+            </div>
+          </div>
         </div>
       </div>
     </form>

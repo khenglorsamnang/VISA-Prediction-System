@@ -5,7 +5,10 @@ const MIN_PREVIEW_ZOOM = 50;
 const MAX_PREVIEW_ZOOM = 200;
 const PREVIEW_ZOOM_STEP = 20;
 
-export function getDocumentUploadPreviewItems(pendingFiles = [], documents = []) {
+export function getDocumentUploadPreviewItems(
+  pendingFiles = [],
+  documents = [],
+) {
   return [
     ...pendingFiles.map((pending) => ({
       key: pending.id,
@@ -240,10 +243,7 @@ export function getPdfPreviewScale(
   return fitScale * (safeZoom / 100);
 }
 
-export function cleanupPdfThumbnailResources({
-  loadingTask,
-  renderTask,
-} = {}) {
+export function cleanupPdfThumbnailResources({ loadingTask, renderTask } = {}) {
   if (typeof renderTask?.cancel === "function") {
     renderTask.cancel();
   }
@@ -267,9 +267,6 @@ export function stepPdfZoom(zoom, direction) {
   const zoomDirection = Number.isFinite(direction) ? Math.sign(direction) : 0;
   return Math.max(
     MIN_PREVIEW_ZOOM,
-    Math.min(
-      MAX_PREVIEW_ZOOM,
-      currentZoom + zoomDirection * PREVIEW_ZOOM_STEP,
-    ),
+    Math.min(MAX_PREVIEW_ZOOM, currentZoom + zoomDirection * PREVIEW_ZOOM_STEP),
   );
 }

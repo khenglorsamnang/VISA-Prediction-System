@@ -15,6 +15,7 @@ import {
   getChecklistRequirementDocuments,
   getVisaDocumentChecklistSummary,
 } from "../components/visaDocumentChecklist";
+import { getCountryDisplayName } from "./countryDropdownUtils.js";
 import {
   api,
   getRequirementMaxFileSize,
@@ -49,6 +50,8 @@ export default function ApplicationsPage() {
   }, [createdApplications, initialApplications]);
   const [customers, setCustomers] = useState([]);
   const [visaTypes, setVisaTypes] = useState([]);
+  const [visaTypesLoading, setVisaTypesLoading] = useState(true);
+  const [visaTypesError, setVisaTypesError] = useState("");
   const [error, setError] = useState("");
   const [selectedApplication, setSelectedApplication] = useState(null);
   const [requirements, setRequirements] = useState([]);
@@ -60,8 +63,38 @@ export default function ApplicationsPage() {
   const [checklistLoading, setChecklistLoading] = useState(false);
   const [checklistLoadError, setChecklistLoadError] = useState("");
   const loadedChecklistId = useRef("");
+  const visaTypesRequestRef = useRef(null);
   const verificationInFlight = useRef(new Set());
   const verificationGeneration = useRef(0);
+
+  const loadVisaTypes = useCallback(() => {
+    if (visaTypesRequestRef.current) return visaTypesRequestRef.current;
+    setVisaTypesLoading(true);
+    setVisaTypesError("");
+    const request = api
+      .get("/visa-types/types", { params: { active: true } })
+      .then((response) => {
+        const availableVisaTypes = response.data?.visaTypes;
+        if (!Array.isArray(availableVisaTypes)) {
+          throw new Error(t("unableLoadOptions"));
+        }
+        setVisaTypes(availableVisaTypes);
+      })
+      .catch((requestError) => {
+        setVisaTypes([]);
+        setVisaTypesError(
+          requestError?.response?.data?.message ||
+            requestError?.message ||
+            t("unableLoadOptions"),
+        );
+      })
+      .finally(() => {
+        setVisaTypesLoading(false);
+        visaTypesRequestRef.current = null;
+      });
+    visaTypesRequestRef.current = request;
+    return request;
+  }, [t]);
 
   const selectedVisaType = visaTypes.find(
     (item) =>
@@ -157,13 +190,10 @@ export default function ApplicationsPage() {
     .map((document) => document._id)
     .join(",");
   useEffect(() => {
-    Promise.all([
-      api.get("/customers"),
-      api.get("/visa-types/types", { params: { active: true } }),
-    ])
-      .then(([customersResponse, visaTypesResponse]) => {
+    api
+      .get("/customers")
+      .then((customersResponse) => {
         setCustomers(customersResponse.data.customers || []);
-        setVisaTypes(visaTypesResponse.data.visaTypes || []);
       })
       .catch((requestError) =>
         setError(
@@ -171,6 +201,10 @@ export default function ApplicationsPage() {
         ),
       );
   }, [t]);
+
+  useEffect(() => {
+    void loadVisaTypes();
+  }, [loadVisaTypes]);
 
   useEffect(() => {
     if (!pendingOcrDocumentIds) return undefined;
@@ -730,6 +764,9 @@ export default function ApplicationsPage() {
         <ApplicationCreator
           customers={customers}
           visaTypes={visaTypes}
+          visaTypesLoading={visaTypesLoading}
+          visaTypesError={visaTypesError}
+          onRetryVisaTypes={loadVisaTypes}
           api={api}
           verificationResult={verificationResult}
           verifying={verifying}
@@ -833,9 +870,12 @@ export default function ApplicationsPage() {
               {
                 label: t("destination"),
                 value:
-                  selectedApplication.destination ||
-                  selectedVisaType?.destination ||
-                  "—",
+                  getCountryDisplayName(
+                    selectedApplication.destination ||
+                      selectedVisaType?.destination ||
+                      "—",
+                    "en",
+                  ),
                 detail:
                   selectedVisaType?.name ||
                   selectedApplication.visaCategory ||
@@ -876,6 +916,21 @@ export default function ApplicationsPage() {
                 <p className="mt-1 max-w-2xl text-sm text-blue-100">
                   {t("checklistDescription")}
                 </p>
+                {(selectedApplication.applicationNumber ||
+                  selectedApplication.application_id) && (
+                  <p className="mt-2 text-sm text-white">
+                    <span className="text-blue-100">
+                      {t("reportApplicationId", {
+                        defaultValue: "Application ID",
+                      })}
+                      :{" "}
+                    </span>
+                    <strong className="font-mono">
+                      {selectedApplication.applicationNumber ||
+                        selectedApplication.application_id}
+                    </strong>
+                  </p>
+                )}
               </div>
             </div>
             <button

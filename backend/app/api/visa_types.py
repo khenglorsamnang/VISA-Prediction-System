@@ -15,6 +15,8 @@ from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from ..core.errors import APIError
+from ..services.application_ids import generate_application_id
+from ..services.business_rules import _is_cambodian
 from ..services.evidence_scoring import SCORING_FIELDS, normalize_scoring_fields
 from ..services.policy_profiles import requirement_snapshot
 from . import requirements as requirements_api
@@ -28,6 +30,7 @@ applications_router = APIRouter()
 VISA_FIELDS = (
     "name",
     "visaTypeCode",
+    "visa_type",
     "countryId",
     "countryCode",
     "destination",
@@ -45,6 +48,7 @@ VISA_FIELDS = (
     "applicantFieldConfiguration",
     "active",
 )
+VISA_TYPE_VALUES = frozenset({"FOREIGN_VISA", "KHMER_VISA"})
 
 APPLICANT_INPUT_TYPES = {
     "text",
@@ -73,10 +77,60 @@ def _as_object_id(value: str) -> Any:
         return value
 
 
+def _normalize_visa_type(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    normalized = value.strip().upper()
+    return normalized if normalized in VISA_TYPE_VALUES else None
+
+
+def _public_visa_type(visa_type: dict[str, Any]) -> dict[str, Any]:
+    serialized = public_document(visa_type)
+    serialized["visa_type"] = _normalize_visa_type(visa_type.get("visa_type"))
+    return serialized
+
+
+def _visa_type_is_active(visa_type: dict[str, Any]) -> bool:
+    active = visa_type.get("active")
+    if isinstance(active, bool):
+        return active
+    if active is not None:
+        return str(active).strip().casefold() in {"true", "1", "yes", "active"}
+    status = str(visa_type.get("status") or "").strip().casefold()
+    return not status or status == "active"
+
+
 def _visa_code(data: dict[str, Any]) -> str:
     country = re.sub(r"[^A-Z0-9]", "", str(data.get("countryCode") or "XX").upper())
     category = re.sub(r"[^A-Z0-9]", "", str(data.get("categoryCode") or data.get("category") or "GEN").upper())
     return f"VISA-{country}-{category[:8]}-{uuid4().hex[:8].upper()}"
+
+
+def _visa_code_country_prefix_error(
+    visa_code: str, country: dict[str, Any]
+) -> str | None:
+    country_code = str(country.get("isoCode") or "").upper()
+    if not re.fullmatch(r"[A-Z]{2}", country_code):
+        return "Selected country does not have a valid ISO code"
+    prefix = f"VISA-{country_code}-"
+    if not visa_code.upper().startswith(prefix):
+        return f"VISA code must start with {prefix} for the selected country"
+    return None
+
+
+async def _visa_code_duplicate_exists(
+    collection: Any, visa_code: str, exclude_visa_id: Any = None
+) -> bool:
+    existing_visas = await collection.find({}).to_list(length=None)
+    return any(
+        str(visa.get("visaTypeCode") or "").strip().casefold()
+        == visa_code.strip().casefold()
+        and (
+            exclude_visa_id is None
+            or str(visa.get("_id")) != str(exclude_visa_id)
+        )
+        for visa in existing_visas
+    )
 
 
 def _validate_applicant_field_configuration(configuration: Any) -> str | None:
@@ -225,6 +279,10 @@ def _validate_visa_payload(payload: dict[str, Any], creating: bool = False) -> s
         return "Visa type name is required"
     if creating and not payload.get("countryId"):
         return "Country is required"
+    if creating and _normalize_visa_type(payload.get("visa_type")) is None:
+        return "visa_type must be FOREIGN_VISA or KHMER_VISA"
+    if "visa_type" in payload and _normalize_visa_type(payload["visa_type"]) is None:
+        return "visa_type must be FOREIGN_VISA or KHMER_VISA"
     if "active" in payload and not isinstance(payload["active"], bool):
         return "Active status must be true or false"
     if "applicantFieldConfiguration" in payload:
@@ -285,6 +343,10 @@ async def _save_visa_and_requirements(
         return JSONResponse(status_code=400, content={"message": "At least one requirement is required"})
 
     visa_payload = {key: value for key, value in payload.items() if key != "requirements"}
+    if "visa_type" in visa_payload:
+        normalized_visa_type = _normalize_visa_type(visa_payload["visa_type"])
+        if normalized_visa_type is not None:
+            visa_payload["visa_type"] = normalized_visa_type
     error_message = _validate_visa_payload(visa_payload, creating=visa_type_id is None)
     if error_message:
         return JSONResponse(status_code=400, content={"message": error_message})
@@ -354,6 +416,33 @@ async def _save_visa_and_requirements(
             current_visa = await visa_collection.find_one(id_query(visa_type_id))
             if not current_visa:
                 return JSONResponse(status_code=404, content={"message": "Visa type not found"})
+        visa_code = str(
+            visa_payload.get("visaTypeCode")
+            or (current_visa or {}).get("visaTypeCode")
+            or (
+                _visa_code({**visa_payload, "countryCode": country.get("isoCode", "")})
+                if not current_visa
+                else ""
+            )
+        ).strip().upper()
+        if not visa_code:
+            return JSONResponse(
+                status_code=400, content={"message": "VISA code is required"}
+            )
+        prefix_error = _visa_code_country_prefix_error(visa_code, country)
+        if prefix_error:
+            return JSONResponse(status_code=400, content={"message": prefix_error})
+        visa_payload["visaTypeCode"] = visa_code
+        visa_payload["countryCode"] = str(country.get("isoCode") or "").upper()
+        if await _visa_code_duplicate_exists(
+            visa_collection,
+            visa_code,
+            current_visa.get("_id") if current_visa else None,
+        ):
+            return JSONResponse(
+                status_code=409,
+                content={"message": "Visa type code already exists"},
+            )
         original_requirements = await requirement_collection.find(
             reference_query("visaTypeId", str(current_visa["_id"]) if current_visa else visa_type_id or "")
         ).to_list(length=None) if current_visa else []
@@ -380,9 +469,9 @@ async def _save_visa_and_requirements(
                 {
                     "_id": ObjectId(),
                     "countryId": country["_id"],
-                    "countryCode": visa_payload.get("countryCode") or country.get("isoCode", ""),
+                    "countryCode": country.get("isoCode", ""),
                     "destination": visa_payload.get("destination") or country.get("name", ""),
-                    "visaTypeCode": str(visa_payload.get("visaTypeCode") or _visa_code(visa_payload)),
+                    "visaTypeCode": visa_code,
                     "active": visa_payload.get("active", True),
                     "requirementsConfigurationVersion": configuration_version,
                     "requirementsConfigurationUpdatedAt": now,
@@ -390,9 +479,6 @@ async def _save_visa_and_requirements(
                     "updatedAt": now,
                 }
             )
-            duplicate = await visa_collection.find_one({"visaTypeCode": visa_type["visaTypeCode"]})
-            if duplicate:
-                return JSONResponse(status_code=409, content={"message": "Visa type code already exists"})
             await visa_collection.insert_one(visa_type)
             created_visa = True
 
@@ -590,6 +676,8 @@ async def _save_visa_and_requirements(
         if (
             not reloaded_visa
             or reloaded_visa.get("visaTypeCode") != visa_type.get("visaTypeCode")
+            or _normalize_visa_type(reloaded_visa.get("visa_type"))
+            != _normalize_visa_type(visa_type.get("visa_type"))
             or reloaded_visa.get("applicantFieldConfiguration", [])
             != visa_type.get("applicantFieldConfiguration", [])
         ):
@@ -629,8 +717,14 @@ async def _save_visa_and_requirements(
     return JSONResponse(
         status_code=201 if created_visa else 200,
         content={
-            "visaType": public_document(reloaded_visa),
-            "requirements": [requirements_api._public_requirement(item) for item in persisted_requirements],
+            "visaType": _public_visa_type(reloaded_visa),
+            "requirements": [
+                {
+                    **requirements_api._public_requirement(item),
+                    "visa_type": _normalize_visa_type(reloaded_visa.get("visa_type")),
+                }
+                for item in persisted_requirements
+            ],
         },
     )
 
@@ -661,28 +755,106 @@ async def list_visa_types(
     database: AsyncDatabase = Depends(get_mongo_database),
     country_id: str | None = Query(default=None, alias="countryId"),
     active: str | None = Query(default=None),
+    visa_type_filter: str | None = Query(default=None, alias="visa_type"),
     search: str = Query(default=""),
 ) -> JSONResponse:
+    normalized_type_filter = (
+        _normalize_visa_type(visa_type_filter)
+        if visa_type_filter is not None
+        else None
+    )
+    if visa_type_filter is not None and normalized_type_filter is None:
+        return JSONResponse(
+            status_code=400,
+            content={"message": "visa_type must be FOREIGN_VISA or KHMER_VISA"},
+        )
     try:
         documents = await database["visatypes"].find({}).to_list(length=None)
+        countries = await database["countries"].find({}).to_list(length=None)
+        requirements = await database["visarequirements"].find({}).to_list(
+            length=None
+        )
     except PyMongoError as error:
         logger.exception("Could not load visa types: %s", error.__class__.__name__)
         raise APIError(503, "Visa types are unavailable") from error
 
+    countries_by_id = {str(item.get("_id")): item for item in countries}
+    requirements_by_visa_id: dict[str, list[dict[str, Any]]] = {}
+    for requirement in requirements:
+        if str(requirement.get("status", "ACTIVE")).strip().upper() != "ACTIVE":
+            continue
+        requirements_by_visa_id.setdefault(
+            str(requirement.get("visaTypeId") or ""), []
+        ).append(requirement)
+
     normalized_search = search.strip().casefold()
     result = []
     for visa_type in documents:
+        if (
+            normalized_type_filter
+            and _normalize_visa_type(visa_type.get("visa_type"))
+            != normalized_type_filter
+        ):
+            continue
         if country_id and str(visa_type.get("countryId")) != country_id:
             continue
-        if active is not None and str(visa_type.get("active", True)).casefold() != active.casefold():
+        if active is not None and _visa_type_is_active(visa_type) != (
+            active.strip().casefold() in {"true", "1", "yes", "active"}
+        ):
             continue
         searchable = " ".join(
             str(visa_type.get(field) or "")
-            for field in ("name", "visaTypeCode", "destination", "category")
+            for field in (
+                "name",
+                "visaTypeCode",
+                "visa_code",
+                "destination",
+                "category",
+                "travelPurpose",
+                "travel_purpose",
+            )
         ).casefold()
         if normalized_search and normalized_search not in searchable:
             continue
-        result.append(public_document(visa_type))
+        serialized = _public_visa_type(visa_type)
+        country = countries_by_id.get(str(visa_type.get("countryId")), {})
+        country_name = country.get("name") or visa_type.get("destination") or ""
+        country_code = (
+            country.get("isoCode")
+            or visa_type.get("countryCode")
+            or visa_type.get("country_code")
+            or ""
+        )
+        visa_code = visa_type.get("visaTypeCode") or visa_type.get("visa_code") or ""
+        travel_purpose = (
+            visa_type.get("travelPurpose")
+            or visa_type.get("travel_purpose")
+            or visa_type.get("category")
+            or ""
+        )
+        serialized.update(
+            {
+                "visaTypeCode": visa_code,
+                "visa_code": visa_code,
+                "country": country_name,
+                "country_code": str(country_code).upper(),
+                "travel_purpose": travel_purpose,
+                "visa_description": visa_type.get("description")
+                or visa_type.get("visa_description")
+                or visa_type.get("additionalNotes")
+                or "",
+                "status": "ACTIVE"
+                if _visa_type_is_active(visa_type)
+                else "INACTIVE",
+                "requirements": [
+                    requirements_api._public_requirement(item)
+                    for item in requirements_by_visa_id.get(
+                        str(visa_type.get("_id")), []
+                    )
+                ],
+            }
+        )
+        result.append(serialized)
     return JSONResponse(content={"visaTypes": result, "count": len(result)})
 
 
@@ -696,7 +868,7 @@ async def get_visa_type(
         raise APIError(503, "Visa type is unavailable") from error
     if not visa_type:
         return JSONResponse(status_code=404, content={"message": "Visa type not found"})
-    return JSONResponse(content={"visaType": public_document(visa_type)})
+    return JSONResponse(content={"visaType": _public_visa_type(visa_type)})
 
 
 @router.post("/", status_code=201)
@@ -707,6 +879,11 @@ async def create_visa_type(
     database: AsyncDatabase = Depends(get_mongo_database),
     _principal: dict[str, str] = Depends(require_roles("ADMIN")),
 ) -> JSONResponse:
+    payload = dict(payload)
+    if "visa_type" in payload:
+        normalized_visa_type = _normalize_visa_type(payload["visa_type"])
+        if normalized_visa_type is not None:
+            payload["visa_type"] = normalized_visa_type
     error_message = _validate_visa_payload(payload, creating=True)
     if error_message:
         return JSONResponse(status_code=400, content={"message": error_message})
@@ -716,15 +893,27 @@ async def create_visa_type(
         country = await database["countries"].find_one(id_query(str(country_id)))
         if not country:
             return JSONResponse(status_code=400, content={"message": "Country not found"})
+        visa_code = str(
+            payload.get("visaTypeCode")
+            or _visa_code({**payload, "countryCode": country.get("isoCode", "")})
+        ).strip().upper()
+        prefix_error = _visa_code_country_prefix_error(visa_code, country)
+        if prefix_error:
+            return JSONResponse(status_code=400, content={"message": prefix_error})
+        if await _visa_code_duplicate_exists(database["visatypes"], visa_code):
+            return JSONResponse(
+                status_code=409,
+                content={"message": "Visa type code already exists"},
+            )
         now = datetime.now(timezone.utc)
         data = {field: payload[field] for field in VISA_FIELDS if field in payload}
         data.update(
             {
                 "_id": ObjectId(),
                 "countryId": country["_id"],
-                "countryCode": payload.get("countryCode") or country.get("isoCode", ""),
+                "countryCode": country.get("isoCode", ""),
                 "destination": payload.get("destination") or country.get("name", ""),
-                "visaTypeCode": str(payload.get("visaTypeCode") or _visa_code(payload)),
+                "visaTypeCode": visa_code,
                 "active": payload.get("active", True),
                 "applicantFieldConfiguration": payload.get(
                     "applicantFieldConfiguration", []
@@ -734,15 +923,13 @@ async def create_visa_type(
                 "updatedAt": now,
             }
         )
-        if await database["visatypes"].find_one({"visaTypeCode": data["visaTypeCode"]}):
-            return JSONResponse(status_code=409, content={"message": "Visa type code already exists"})
         await database["visatypes"].insert_one(data)
     except DuplicateKeyError:
         return JSONResponse(status_code=409, content={"message": "Visa type code already exists"})
     except PyMongoError as error:
         logger.exception("Could not create visa type: %s", error.__class__.__name__)
         raise APIError(503, "Visa type could not be saved") from error
-    return JSONResponse(status_code=201, content={"visaType": public_document(data)})
+    return JSONResponse(status_code=201, content={"visaType": _public_visa_type(data)})
 
 
 @router.put("/{visa_type_id}")
@@ -752,6 +939,11 @@ async def update_visa_type(
     database: AsyncDatabase = Depends(get_mongo_database),
     _principal: dict[str, str] = Depends(require_roles("ADMIN")),
 ) -> JSONResponse:
+    payload = dict(payload)
+    if "visa_type" in payload:
+        normalized_visa_type = _normalize_visa_type(payload["visa_type"])
+        if normalized_visa_type is not None:
+            payload["visa_type"] = normalized_visa_type
     error_message = _validate_visa_payload(payload)
     if error_message:
         return JSONResponse(status_code=400, content={"message": error_message})
@@ -764,28 +956,36 @@ async def update_visa_type(
         for field in VISA_FIELDS:
             if field in payload:
                 updated[field] = payload[field]
-        if "visaTypeCode" in payload:
-            visa_type_code = str(payload["visaTypeCode"]).strip()
-            existing_code = await collection.find_one(
-                {"visaTypeCode": visa_type_code}
-            )
-            if (
-                existing_code
-                and str(existing_code.get("_id")) != str(current.get("_id"))
-            ):
-                return JSONResponse(
-                    status_code=409,
-                    content={"message": "Visa type code already exists"},
-                )
-            updated["visaTypeCode"] = visa_type_code
+        country = None
         if "countryId" in payload:
             country_id = _as_object_id(str(payload["countryId"]))
             country = await database["countries"].find_one(id_query(str(country_id)))
             if not country:
                 return JSONResponse(status_code=400, content={"message": "Country not found"})
             updated["countryId"] = country["_id"]
-            updated["countryCode"] = payload.get("countryCode") or country.get("isoCode", "")
+            updated["countryCode"] = country.get("isoCode", "")
             updated["destination"] = payload.get("destination") or country.get("name", "")
+        elif "visaTypeCode" in payload:
+            country = await database["countries"].find_one(
+                id_query(str(updated.get("countryId") or ""))
+            )
+            if not country:
+                return JSONResponse(status_code=400, content={"message": "Country not found"})
+        if "visaTypeCode" in payload:
+            updated["visaTypeCode"] = str(payload["visaTypeCode"]).strip().upper()
+        if "countryId" in payload or "visaTypeCode" in payload:
+            prefix_error = _visa_code_country_prefix_error(
+                str(updated.get("visaTypeCode") or ""), country or {}
+            )
+            if prefix_error:
+                return JSONResponse(status_code=400, content={"message": prefix_error})
+            if await _visa_code_duplicate_exists(
+                collection, str(updated["visaTypeCode"]), current.get("_id")
+            ):
+                return JSONResponse(
+                    status_code=409,
+                    content={"message": "Visa type code already exists"},
+                )
         updated["updatedAt"] = datetime.now(timezone.utc)
         if (
             "applicantFieldConfiguration" in payload
@@ -807,7 +1007,7 @@ async def update_visa_type(
     except PyMongoError as error:
         logger.exception("Could not update visa type: %s", error.__class__.__name__)
         raise APIError(503, "Visa type changes could not be saved") from error
-    return JSONResponse(content={"visaType": public_document(updated)})
+    return JSONResponse(content={"visaType": _public_visa_type(updated)})
 
 
 @router.patch("/{visa_type_id}/archive")
@@ -951,7 +1151,7 @@ async def duplicate_visa_type(
                 f"VISA Type duplication failed and rollback was unsuccessful: {rollback_error}",
             ) from error
         raise APIError(503, "Visa type could not be duplicated") from error
-    return JSONResponse(status_code=201, content={"visaType": public_document(duplicate)})
+    return JSONResponse(status_code=201, content={"visaType": _public_visa_type(duplicate)})
 
 
 @router.delete("/{visa_type_id}")
@@ -1008,6 +1208,12 @@ async def _enrich_application(
                 {"_id": application["_id"]}
             ) or application
     result = public_document(application)
+    application_number = application.get("application_id") or application.get(
+        "applicationNumber"
+    )
+    if application_number:
+        result["applicationNumber"] = str(application_number)
+        result["application_id"] = str(application_number)
     customer_id = application.get("customer") or application.get("customerId")
     visa_type_id = application.get("visaTypeId") or application.get("visaType")
     customer = (
@@ -1020,6 +1226,9 @@ async def _enrich_application(
         if visa_type_id
         else None
     )
+    result["visa_type"] = _normalize_visa_type(application.get("visa_type"))
+    if result["visa_type"] is None and visa_type:
+        result["visa_type"] = _normalize_visa_type(visa_type.get("visa_type"))
     result["applicant"] = customer.get("fullName", "") if customer else ""
     result["visaType"] = str(visa_type_id or "")
     result["visaTypeName"] = visa_type.get("name", "") if visa_type else ""
@@ -1105,8 +1314,57 @@ async def create_application(
         visa_type = await database["visatypes"].find_one(id_query(visa_type_id))
         if not customer:
             return JSONResponse(status_code=404, content={"message": "Customer not found"})
-        if not visa_type or not visa_type.get("active", True):
+        if not visa_type or not _visa_type_is_active(visa_type):
             return JSONResponse(status_code=404, content={"message": "Active visa type not found"})
+        visa_type_value = _normalize_visa_type(visa_type.get("visa_type"))
+        if visa_type_value is None:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "message": "VISA program must be classified before applications can be created"
+                },
+            )
+        requested_visa_type = payload.get("visa_type")
+        if requested_visa_type is not None:
+            normalized_requested_type = _normalize_visa_type(requested_visa_type)
+            if normalized_requested_type is None:
+                return JSONResponse(
+                    status_code=400,
+                    content={"message": "visa_type must be FOREIGN_VISA or KHMER_VISA"},
+                )
+            if normalized_requested_type != visa_type_value:
+                return JSONResponse(
+                    status_code=409,
+                    content={
+                        "message": "Selected VISA Type does not match the selected VISA Code"
+                    },
+                )
+        requested_country_id = payload.get("countryId")
+        if requested_country_id is not None and str(
+            requested_country_id
+        ) != str(visa_type.get("countryId") or ""):
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "message": "Selected country does not match the selected VISA Code"
+                },
+            )
+        nationality = str(customer.get("nationality") or "").strip()
+        if not nationality:
+            return JSONResponse(
+                status_code=400,
+                content={"message": "Applicant nationality is required"},
+            )
+        expected_visa_type = (
+            "KHMER_VISA" if _is_cambodian(nationality) else "FOREIGN_VISA"
+        )
+        if visa_type_value != expected_visa_type:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "message": "Selected VISA Code is not available for the applicant nationality"
+                },
+            )
         configuration_version = int(
             visa_type.get("requirementsConfigurationVersion", 0) or 0
         )
@@ -1172,14 +1430,16 @@ async def create_application(
                 content={"message": "Applicable requirement IDs must belong to this VISA type"},
             )
         now = datetime.now(timezone.utc)
-        application_id = str(uuid4())
+        application_id = await generate_application_id(database, now.year)
         application = {
-            "_id": application_id,
-            "applicationNumber": f"VD-{now.strftime('%Y%m%d%H%M%S')}-{uuid4().hex[:4].upper()}",
+            "_id": str(uuid4()),
+            "application_id": application_id,
+            "applicationNumber": application_id,
             "customer": str(customer["_id"]),
             "countryId": visa_type.get("countryId"),
             "visaTypeId": visa_type["_id"],
             "visaTypeCode": visa_type.get("visaTypeCode"),
+            "visa_type": visa_type_value,
             "destination": visa_type.get("destination"),
             "visaCategory": visa_type.get("category"),
             "requirementSnapshot": requirement_snapshots,

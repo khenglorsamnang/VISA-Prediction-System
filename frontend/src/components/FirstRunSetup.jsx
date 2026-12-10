@@ -88,9 +88,7 @@ export default function FirstRunSetup({ onComplete }) {
             </p>
           )}
           <button type="submit" className="integration-action" disabled={busy}>
-            {busy
-              ? t("creatingWorkspace")
-              : t("createAdministratorContinue")}
+            {busy ? t("creatingWorkspace") : t("createAdministratorContinue")}
           </button>
         </form>
         <p className="integration-note mt-5">{t("firstRunPrivacyNote")}</p>

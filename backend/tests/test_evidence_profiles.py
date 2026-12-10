@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 import asyncio
 import json
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -192,12 +193,33 @@ class Cursor:
 
 
 class Collection:
-    def __init__(self):self.rows=[]
-    def find(self,query):return Cursor([r for r in self.rows if self.matches(r,query)])
+    def __init__(self):self.rows=[];self._lock=asyncio.Lock()
+    def find(self,query,projection=None):return Cursor([r for r in self.rows if self.matches(r,query)])
     @staticmethod
     def matches(row,query):
-        return all((row.get(key) in value['$in'] if isinstance(value,dict) and '$in' in value else row.get(key)==value) for key,value in query.items())
+        return all(
+            re.search(value["$regex"], str(row.get(key) or "")) is not None
+            if isinstance(value,dict) and "$regex" in value
+            else row.get(key) in value["$in"]
+            if isinstance(value,dict) and "$in" in value
+            else row.get(key)==value
+            for key,value in query.items()
+        )
     async def find_one(self,query):return deepcopy(next((r for r in self.rows if self.matches(r,query)),None))
+    async def find_one_and_update(self,query,update,upsert=False,return_document=None):
+        async with self._lock:
+            row=next((r for r in self.rows if self.matches(r,query)),None)
+            inserted=row is None
+            if inserted:
+                if not upsert:return None
+                row=deepcopy(query)
+                self.rows.append(row)
+            before=deepcopy(row)
+            if inserted:
+                row.update(deepcopy(update.get("$setOnInsert",{})))
+            for key,value in update.get("$inc",{}).items():
+                row[key]=row.get(key,0)+value
+            return deepcopy(row if return_document else before)
     async def insert_one(self,row):
         if any(r['_id']==row['_id'] for r in self.rows):raise DuplicateKeyError('duplicate')
         self.rows.append(deepcopy(row));return SimpleNamespace(inserted_id=row['_id'])
@@ -381,19 +403,29 @@ def test_effective_profile_read_exposes_only_current_published_snapshot_to_staff
 
 
 def test_application_creation_uses_latest_requirements_not_policy_profiles():
-    from backend.app.api.visa_types import create_application
+    from backend.app.api.visa_types import _enrich_application, create_application
     async def scenario():
         db=Database()
-        await db["customers"].insert_one({"_id":"customer","fullName":"Synthetic applicant"})
-        await db["visatypes"].insert_one({"_id":"visa","countryId":"country","active":True,"name":"Visitor"})
+        await db["customers"].insert_one({"_id":"customer","fullName":"Synthetic applicant","nationality":"United States"})
+        await db["visatypes"].insert_one({"_id":"visa","countryId":"country","active":True,"name":"Visitor","visa_type":"FOREIGN_VISA"})
         await db["visarequirements"].insert_one({"_id":"changed","visaTypeId":"visa","status":"ACTIVE","weight":1,"name":"Changed live row"})
         first=json.loads((await create_application({"customer":"customer","visaTypeId":"visa"},db)).body)["application"]
+        application_year = first["createdAt"][:4]
+        assert first["applicationNumber"]==f"APP-{application_year}-000001"
+        assert first["application_id"]==first["applicationNumber"]
+        assert first["visa_type"]=="FOREIGN_VISA"
         assert first["requirementSnapshot"][0]["requirementId"]=="changed"
         assert first["requirementSnapshot"][0]["weight"]==1
         assert "evidencePolicySnapshot" not in first
         assert "policyVersionId" not in first
+        db["visatypes"].rows[0]["visa_type"]="KHMER_VISA"
+        db["customers"].rows[0]["nationality"]="KHM"
+        reloaded_first=await _enrich_application(db, first)
+        assert reloaded_first["visa_type"]=="FOREIGN_VISA"
         db["visarequirements"].rows[0]["weight"]=2
         second=json.loads((await create_application({"customer":"customer","visaTypeId":"visa"},db)).body)["application"]
+        assert second["applicationNumber"]==f"APP-{application_year}-000002"
+        assert second["visa_type"]=="KHMER_VISA"
         assert second["requirementSnapshot"][0]["weight"]==2
         assert first["requirementSnapshot"][0]["weight"]==1
     asyncio.run(scenario())

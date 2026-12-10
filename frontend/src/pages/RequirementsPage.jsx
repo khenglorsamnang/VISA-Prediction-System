@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "./pageUtils";
+import { getCountryDisplayName } from "./countryDropdownUtils.js";
 
 export default function RequirementsPage() {
   const { t, i18n } = useTranslation();
@@ -130,9 +131,17 @@ export default function RequirementsPage() {
     event.preventDefault();
     setError("");
     try {
+      const countryBeingEdited = countries.find(
+        (country) => country._id === editingCountryId,
+      );
+      const payload =
+        countryBeingEdited &&
+        countryForm.name === getCountryDisplayName(countryBeingEdited, "en")
+          ? { ...countryForm, name: countryBeingEdited.name }
+          : countryForm;
       const response = editingCountryId
-        ? await api.put(`/countries/${editingCountryId}`, countryForm)
-        : await api.post("/countries", countryForm);
+        ? await api.put(`/countries/${editingCountryId}`, payload)
+        : await api.post("/countries", payload);
       setCountries((current) =>
         editingCountryId
           ? current.map((item) =>
@@ -522,7 +531,7 @@ export default function RequirementsPage() {
           />
           {countries
             .filter((country) =>
-              `${country.name} ${country.isoCode} ${country.nationality}`
+              `${getCountryDisplayName(country, "en")} ${country.name} ${country.isoCode} ${country.nationality}`
                 .toLowerCase()
                 .includes(countrySearch.toLowerCase()),
             )
@@ -538,16 +547,16 @@ export default function RequirementsPage() {
                     setSelectedCountryId(country._id);
                   }}
                 >
-                  {country.flag} {country.name} ({country.isoCode})
+                  {country.flag} {getCountryDisplayName(country, "en")} ({country.isoCode})
                   {country.active ? "" : ` · ${t("inactive")}`}
                 </button>
                 <button
                   type="button"
-                  aria-label={`${t("edit")} ${country.name}`}
+                  aria-label={`${t("edit")} ${getCountryDisplayName(country, "en")}`}
                   onClick={() => {
                     setEditingCountryId(country._id);
                     setCountryForm({
-                      name: country.name,
+                      name: getCountryDisplayName(country, "en"),
                       isoCode: country.isoCode,
                       flag: country.flag || "",
                       nationality: country.nationality || "",
@@ -561,7 +570,7 @@ export default function RequirementsPage() {
                 </button>
                 <button
                   type="button"
-                  aria-label={`Delete ${country.name}`}
+                  aria-label={`Delete ${getCountryDisplayName(country, "en")}`}
                   onClick={() => deleteCountry(country)}
                 >
                   ×
@@ -590,7 +599,7 @@ export default function RequirementsPage() {
               .filter((country) => country.active)
               .map((country) => (
                 <option key={country._id} value={country._id}>
-                  {country.name}
+                  {getCountryDisplayName(country, "en")}
                 </option>
               ))}
           </select>
@@ -739,7 +748,7 @@ export default function RequirementsPage() {
                   {item.visaTypeCode}
                 </span>
                 <span className="ml-2 text-sm text-slate-500">
-                  {item.destination} · {item.category} · {item.entryType} ·{" "}
+                  {getCountryDisplayName(item.destination, "en")} · {item.category} · {item.entryType} ·{" "}
                   {item.applicantNationality}
                   {item.active ? "" : ` · ${t("archived")}`}
                 </span>

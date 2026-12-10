@@ -486,6 +486,7 @@ async def list_requirements(
         serialized["visaType"] = serialized["visaTypeId"]
         visa_type = visa_types.get(str(item.get("visaTypeId")), {})
         serialized["visaTypeCode"] = visa_type.get("visaTypeCode")
+        serialized["visa_type"] = visa_type.get("visa_type")
         serialized["active"] = str(item.get("status", "ACTIVE")).upper() == "ACTIVE"
         result.append(serialized)
     result.sort(key=lambda item: (item.get("displayOrder", 0), item.get("name", "")))
@@ -505,6 +506,7 @@ async def list_requirements(
                 raise APIError(503, "VISA field configuration is unavailable") from error
         if selected_visa:
             response["visaTypeCode"] = selected_visa.get("visaTypeCode")
+            response["visa_type"] = selected_visa.get("visa_type")
             response["applicantFieldConfiguration"] = selected_visa.get(
                 "applicantFieldConfiguration", []
             )

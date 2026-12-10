@@ -28,6 +28,7 @@ import {
   isBankStatementRequirement,
   useSecureData,
 } from "./pageUtils";
+import { getCountryDisplayName } from "./countryDropdownUtils.js";
 import {
   BriefcaseBusiness,
   ChevronDown,
@@ -303,6 +304,17 @@ const resources = {
       requirementsFromAdmin:
         "Requirements come from Admin configuration for the selected VISA type.",
       selectVisaCode: "Select VISA Type Code",
+      noVisaCodesForType:
+        "No active VISA codes are configured for this VISA Type.",
+      applicantNationalityRequiredForVisaType:
+        "Enter the applicant's nationality in Step 1 to choose a VISA Type.",
+      loadingVisaPrograms: "Loading active VISA programs…",
+      noActiveVisaPrograms:
+        "No active VISA programs are available. Please ask an administrator to review the VISA Code Directory.",
+      noEligibleVisaPrograms:
+        "No active, classified VISA programs match this applicant's nationality.",
+      visaProgramNotEligible:
+        "Choose an active VISA program classified for this applicant's nationality.",
       applicantInformation: "Applicant Information",
       useExistingCustomer: "Use existing customer (optional)",
       enterNewApplicant: "Enter a new applicant",
@@ -517,7 +529,7 @@ const resources = {
       selectCountry: "Select a country",
       searchCountries: "Search by country name or code",
       noCountriesFound: "No countries match your search.",
-      visaCodeExample: "VISA-JP-TOU-SIN-V90D-15D-VS-KHM",
+      enterVisaCode: "Enter VISA code",
       addNewCountry: "+ Add new country",
       countryName: "Country name",
       iso2Code: "ISO-2 code",
@@ -558,7 +570,9 @@ const resources = {
       clearSearch: "Clear search",
       filterCountry: "Filter by country",
       allCountries: "All countries",
-      filterVisaType: "Filter by VISA type",
+      filterTravelPurpose: "Filter by travel purpose",
+      filterVisaClassification: "Filter by VISA Type",
+      allVisaTypes: "All VISA Types",
       allPurposes: "All purposes",
       filterVisaStatus: "Filter by VISA status",
       activeOnly: "Active only",
@@ -570,7 +584,15 @@ const resources = {
       visaCode: "VISA code",
       countryColumn: "Country",
       travelPurposeColumn: "Travel purpose",
+      visaTypeColumn: "VISA Type",
       requirementsColumn: "Requirements",
+      classificationRequired: "Classification Required",
+      classifyVisaType: "Classify VISA Type",
+      classifyVisaTypeTitle: "Classify legacy VISA program",
+      classifyVisaTypeDescription:
+        "Select the correct category. Existing applications and document requirements will not be changed.",
+      classificationSaved: "VISA Type classification saved.",
+      unableClassifyVisaType: "Unable to save the VISA Type classification.",
       lastUpdated: "Last updated",
       actions: "Actions",
       active: "Active",
@@ -708,6 +730,33 @@ const resources = {
       chooseCountryBeforeSave: "Choose a country before saving.",
       checkVisaCode:
         "Enter a VISA code using only letters, numbers, and hyphens.",
+      visaCodeRequired: "Enter a VISA code.",
+      countryIsoCodeUnavailable:
+        "The selected country does not have a valid ISO code.",
+      visaTypeLabel: "VISA Type",
+      selectVisaType: "Select a VISA Type",
+      selectVisaTypeFirst: "Select a VISA Type first.",
+      chooseVisaTypeDescription: "Choose the applicant program category.",
+      visaTypeRequired: "Select a VISA Type before saving.",
+      foreignVisa: "Foreign VISA",
+      foreignVisaDescription:
+        "For foreign nationals applying for a visa.",
+      khmerVisa: "Khmer VISA",
+      khmerVisaDescription:
+        "For Cambodian citizens applying for a visa abroad.",
+      unclassifiedVisaProgramsHidden:
+        "Unclassified legacy VISA programs are hidden. An administrator must classify them before they can be used.",
+      visaCodeCountryMismatch:
+        "VISA code must start with {{prefix}} for the selected country.",
+      visaCodeInvalidCountryPrefix:
+        "VISA code must start with VISA- followed by a two-letter ISO country code.",
+      visaCodeUnknownCountryPrefix:
+        "No active country matches the VISA code prefix {{prefix}}.",
+      visaCodeCountryNotSupportedForType:
+        "Country code {{prefix}} is not supported for the selected VISA Type.",
+      visaCodeDuplicate: "This VISA code is already in use.",
+      replaceCustomVisaCode:
+        "Changing the country will update the country prefix in your custom VISA code. Continue?",
       checkVisaDetails:
         "Check the duration, stay length, class, and nationality code.",
       completeEachRequirement:
@@ -716,6 +765,8 @@ const resources = {
       requirementNamesUnique:
         "Each document requirement must have a unique name.",
       chooseActiveCountry: "Choose a valid active country before saving.",
+      countryNotSupportedForVisaType:
+        "Choose a supported country for the selected VISA Type.",
       partialRequirementsUpdate:
         "VISA code {{code}} was saved, but its requirements were only partially updated. {{error}}",
       reviewRequirementsRetry: "Review the requirements and retry.",
@@ -1741,6 +1792,17 @@ const resources = {
       requirementsFromAdmin:
         "តម្រូវការត្រូវបានកំណត់ដោយអ្នកគ្រប់គ្រងសម្រាប់ប្រភេទVISAដែលបានជ្រើសរើស។",
       selectVisaCode: "ជ្រើសរើសកូដប្រភេទVISA",
+      noVisaCodesForType:
+        "មិនមានកូដ VISA សកម្មសម្រាប់ប្រភេទ VISA នេះទេ។",
+      applicantNationalityRequiredForVisaType:
+        "សូមបញ្ចូលសញ្ជាតិអ្នកដាក់ពាក្យនៅជំហានទី១ ដើម្បីជ្រើសរើសប្រភេទ VISA។",
+      loadingVisaPrograms: "កំពុងផ្ទុកកម្មវិធី VISA សកម្ម…",
+      noActiveVisaPrograms:
+        "មិនមានកម្មវិធី VISA សកម្មទេ។ សូមស្នើអ្នកគ្រប់គ្រងពិនិត្យបញ្ជីកូដ VISA។",
+      noEligibleVisaPrograms:
+        "មិនមានកម្មវិធី VISA សកម្ម និងបានចាត់ថ្នាក់ដែលត្រូវនឹងសញ្ជាតិអ្នកដាក់ពាក្យទេ។",
+      visaProgramNotEligible:
+        "សូមជ្រើសរើសកម្មវិធី VISA សកម្មដែលបានចាត់ថ្នាក់តាមសញ្ជាតិអ្នកដាក់ពាក្យ។",
       applicantInformation: "ព័ត៌មានអ្នកដាក់ពាក្យ",
       useExistingCustomer: "ប្រើអតិថិជនដែលមានស្រាប់ (មិនចាំបាច់)",
       enterNewApplicant: "បញ្ចូលអ្នកដាក់ពាក្យថ្មី",
@@ -1954,7 +2016,7 @@ const resources = {
       selectCountry: "ជ្រើសរើសប្រទេស",
       searchCountries: "ស្វែងរកតាមឈ្មោះប្រទេស ឬកូដ",
       noCountriesFound: "រកមិនឃើញប្រទេសដែលត្រូវនឹងការស្វែងរកទេ។",
-      visaCodeExample: "VISA-JP-TOU-SIN-V90D-15D-VS-KHM",
+      enterVisaCode: "បញ្ចូលកូដ VISA",
       addNewCountry: "+ បន្ថែមប្រទេសថ្មី",
       countryName: "ឈ្មោះប្រទេស",
       iso2Code: "កូដ ISO-2",
@@ -1995,7 +2057,9 @@ const resources = {
       clearSearch: "សម្អាតការស្វែងរក",
       filterCountry: "ត្រងតាមប្រទេស",
       allCountries: "ប្រទេសទាំងអស់",
-      filterVisaType: "ត្រងតាមប្រភេទVISA",
+      filterTravelPurpose: "ត្រងតាមគោលបំណងធ្វើដំណើរ",
+      filterVisaClassification: "ត្រងតាមប្រភេទ VISA",
+      allVisaTypes: "ប្រភេទ VISA ទាំងអស់",
       allPurposes: "គោលបំណងទាំងអស់",
       filterVisaStatus: "ត្រងតាមស្ថានភាពVISA",
       activeOnly: "សកម្មប៉ុណ្ណោះ",
@@ -2007,7 +2071,15 @@ const resources = {
       visaCode: "កូដVISA",
       countryColumn: "ប្រទេស",
       travelPurposeColumn: "គោលបំណងធ្វើដំណើរ",
+      visaTypeColumn: "ប្រភេទ VISA",
       requirementsColumn: "តម្រូវការ",
+      classificationRequired: "ត្រូវការកំណត់ប្រភេទ",
+      classifyVisaType: "កំណត់ប្រភេទ VISA",
+      classifyVisaTypeTitle: "កំណត់ប្រភេទកម្មវិធី VISA ចាស់",
+      classifyVisaTypeDescription:
+        "ជ្រើសរើសប្រភេទដែលត្រឹមត្រូវ។ កម្មវិធី និងតម្រូវការឯកសារដែលមានស្រាប់នឹងមិនត្រូវបានផ្លាស់ប្តូរទេ។",
+      classificationSaved: "បានរក្សាទុកប្រភេទ VISA។",
+      unableClassifyVisaType: "មិនអាចរក្សាទុកប្រភេទ VISA បានទេ។",
       lastUpdated: "កែប្រែចុងក្រោយ",
       actions: "សកម្មភាព",
       active: "សកម្ម",
@@ -2146,6 +2218,31 @@ const resources = {
       chooseCountryBeforeSave: "សូមជ្រើសរើសប្រទេសមុនពេលរក្សាទុក។",
       checkVisaCode:
         "សូមបញ្ចូលកូដ VISA ដែលមានតែអក្សរ លេខ និងសញ្ញាដក (-) ប៉ុណ្ណោះ។",
+      visaCodeRequired: "សូមបញ្ចូលកូដ VISA។",
+      countryIsoCodeUnavailable: "ប្រទេសដែលបានជ្រើសរើសមិនមានកូដ ISO ត្រឹមត្រូវទេ។",
+      visaTypeLabel: "ប្រភេទ VISA",
+      selectVisaType: "ជ្រើសរើសប្រភេទ VISA",
+      selectVisaTypeFirst: "សូមជ្រើសរើសប្រភេទ VISA ជាមុនសិន។",
+      chooseVisaTypeDescription: "សូមជ្រើសរើសប្រភេទកម្មវិធីរបស់អ្នកដាក់ពាក្យ។",
+      visaTypeRequired: "សូមជ្រើសរើសប្រភេទ VISA មុនពេលរក្សាទុក។",
+      foreignVisa: "Foreign VISA",
+      foreignVisaDescription: "សម្រាប់ជនបរទេសដែលដាក់ពាក្យសុំទិដ្ឋាការ។",
+      khmerVisa: "Khmer VISA",
+      khmerVisaDescription:
+        "សម្រាប់ពលរដ្ឋខ្មែរដែលដាក់ពាក្យសុំទិដ្ឋាការទៅបរទេស។",
+      unclassifiedVisaProgramsHidden:
+        "កម្មវិធី VISA ចាស់ដែលមិនទាន់បានចាត់ថ្នាក់ត្រូវបានលាក់។ អ្នកគ្រប់គ្រងត្រូវចាត់ថ្នាក់មុនពេលប្រើប្រាស់។",
+      visaCodeCountryMismatch:
+        "កូដ VISA ត្រូវចាប់ផ្តើមដោយ {{prefix}} សម្រាប់ប្រទេសដែលបានជ្រើសរើស។",
+      visaCodeInvalidCountryPrefix:
+        "កូដ VISA ត្រូវចាប់ផ្តើមដោយ VISA- បន្ទាប់មកជាកូដ ISO ប្រទេសពីរតួអក្សរ។",
+      visaCodeUnknownCountryPrefix:
+        "មិនមានប្រទេសសកម្មដែលត្រូវនឹងកូដ {{prefix}} ក្នុងកូដ VISA ទេ។",
+      visaCodeCountryNotSupportedForType:
+        "កូដប្រទេស {{prefix}} មិនត្រូវបានគាំទ្រសម្រាប់ប្រភេទ VISA ដែលបានជ្រើសរើសទេ។",
+      visaCodeDuplicate: "កូដ VISA នេះមានរួចហើយ។",
+      replaceCustomVisaCode:
+        "ការប្តូរប្រទេសនឹងធ្វើបច្ចុប្បន្នភាពតែកូដប្រទេសក្នុងកូដ VISA ផ្ទាល់ខ្លួនរបស់អ្នក។ បន្តទេ?",
       checkVisaDetails: "សូមពិនិត្យរយៈពេល រយៈពេលស្នាក់នៅ ថ្នាក់ និងកូដសញ្ជាតិ។",
       completeEachRequirement:
         "សូមបំពេញតម្រូវការនីមួយៗ ដោយកំណត់ពិន្ទុជាចំនួនវិជ្ជមាន ឬសូន្យ និងលំដាប់បង្ហាញជាចំនួនគត់។",
@@ -2153,6 +2250,8 @@ const resources = {
       requirementNamesUnique: "ឈ្មោះតម្រូវការឯកសារនីមួយៗត្រូវតែខុសគ្នា។",
       chooseActiveCountry:
         "សូមជ្រើសរើសប្រទេសសកម្មដែលត្រឹមត្រូវ មុនពេលរក្សាទុក។",
+      countryNotSupportedForVisaType:
+        "សូមជ្រើសរើសប្រទេសដែលគាំទ្រសម្រាប់ប្រភេទ VISA ដែលបានជ្រើសរើស។",
       partialRequirementsUpdate:
         "បានរក្សាទុកកូដVISA {{code}} ប៉ុន្តែបានកែប្រែតម្រូវការមិនទាន់ពេញលេញ។ {{error}}",
       reviewRequirementsRetry: "សូមពិនិត្យតម្រូវការ ហើយព្យាយាមម្តងទៀត។",
@@ -3662,7 +3761,8 @@ function VerificationPage() {
           <option value="">{t("selectApplication")}</option>
           {applications.map((application) => (
             <option key={application._id} value={application._id}>
-              {application.applicationNumber} · {application.destination}
+              {application.applicationNumber} ·{" "}
+              {getCountryDisplayName(application.destination, "en")}
             </option>
           ))}
         </select>

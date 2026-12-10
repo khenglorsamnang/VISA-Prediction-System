@@ -778,6 +778,18 @@
 .workspace-ui .vreq-page .vreq-filter-trigger:focus-visible {
   outline: none;
 }
+.workspace-ui .vreq-page .vreq-filter-selection,
+.workspace-ui .vreq-page .vreq-filter-option-content {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
+}
+.workspace-ui .vreq-page .vreq-filter-selection > span:last-child,
+.workspace-ui .vreq-page .vreq-filter-option-content > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .workspace-ui .vreq-page .vreq-filter-chevron {
   flex: 0 0 auto;
   color: var(--workspace-subtle);

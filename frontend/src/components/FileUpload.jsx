@@ -63,10 +63,19 @@ export default function FileUpload({
         onClick={() => input.current?.click()}
         className="min-h-11 rounded-lg border border-blue-200 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50"
       >
-        {progress > 0 && progress < 100 ? `${t("uploading")} ${progress}%` : t(label)}
+        {progress > 0 && progress < 100
+          ? `${t("uploading")} ${progress}%`
+          : t(label)}
       </button>
       {progress > 0 && (
-        <div className="mt-2 h-1.5 w-32 overflow-hidden rounded bg-slate-200" role="progressbar" aria-valuenow={progress} aria-valuemin="0" aria-valuemax="100" aria-label={t("uploading")}>
+        <div
+          className="mt-2 h-1.5 w-32 overflow-hidden rounded bg-slate-200"
+          role="progressbar"
+          aria-valuenow={progress}
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-label={t("uploading")}
+        >
           <div
             className="h-full bg-blue-600"
             style={{ width: `${progress}%` }}

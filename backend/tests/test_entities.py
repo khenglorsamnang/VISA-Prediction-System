@@ -184,7 +184,11 @@ class FakeCollection:
         self.name = name
         self.documents: list[dict[str, Any]] = []
 
-    def find(self, _query: dict[str, Any]) -> FakeCursor:
+    def find(
+        self,
+        _query: dict[str, Any],
+        _projection: dict[str, Any] | None = None,
+    ) -> FakeCursor:
         return FakeCursor(self.documents)
 
     @staticmethod
@@ -238,6 +242,28 @@ class FakeCollection:
                     return result
                 return document.copy()
         return None
+
+    async def find_one_and_update(
+        self,
+        query: dict[str, Any],
+        update: dict[str, Any],
+        upsert: bool = False,
+        return_document: Any = None,
+    ) -> dict[str, Any] | None:
+        document = next(
+            (item for item in self.documents if self._matches(item, query)),
+            None,
+        )
+        if document is None:
+            if not upsert:
+                return None
+            document = {"_id": query.get("_id")}
+            document.update(update.get("$setOnInsert", {}))
+            self.documents.append(document)
+        for field, increment in update.get("$inc", {}).items():
+            document[field] = document.get(field, 0) + increment
+        document.update(update.get("$set", {}))
+        return document.copy()
 
     async def insert_one(self, document: dict[str, Any]) -> None:
         unique_fields = {
@@ -924,6 +950,7 @@ def test_visa_type_create_and_update_preserve_the_previewed_code(
     visa_code = "VISA-JP-TOU-SIN-V90D-15D-S-KHM"
     payload = {
         "name": "Japan Tourist Visa",
+        "visa_type": "FOREIGN_VISA",
         "countryId": country_id,
         "category": "Tourist",
         "entryType": "Single",
@@ -934,20 +961,75 @@ def test_visa_type_create_and_update_preserve_the_previewed_code(
         "visaTypeCode": visa_code,
     }
 
+    wrong_country_code = client.post(
+        "/api/visa-types",
+        json={**payload, "visaTypeCode": "VISA-TH-TOU-SIN-V90D-15D-S-KHM"},
+        headers=headers,
+    )
+    assert wrong_country_code.status_code == 400
+    assert "VISA-JP-" in wrong_country_code.json()["message"]
+
     created = client.post("/api/visa-types", json=payload, headers=headers)
     assert created.status_code == 201
     visa_id = created.json()["visaType"]["_id"]
     assert created.json()["visaType"]["visaTypeCode"] == visa_code
+    assert created.json()["visaType"]["visa_type"] == "FOREIGN_VISA"
 
-    other_payload = {**payload, "visaTypeCode": f"{visa_code}-OTHER"}
+    duplicate_create = client.post(
+        "/api/visa-types",
+        json={**payload, "visaTypeCode": visa_code.lower()},
+        headers=headers,
+    )
+    assert duplicate_create.status_code == 409
+
+    other_payload = {
+        **payload,
+        "visa_type": "KHMER_VISA",
+        "visaTypeCode": f"{visa_code}-OTHER",
+    }
     other = client.post("/api/visa-types", json=other_payload, headers=headers)
     assert other.status_code == 201
+    assert other.json()["visaType"]["visa_type"] == "KHMER_VISA"
+    filtered = client.get(
+        "/api/visa-types",
+        params={"visa_type": "KHMER_VISA"},
+        headers=headers,
+    )
+    assert [visa["_id"] for visa in filtered.json()["visaTypes"]] == [
+        other.json()["visaType"]["_id"]
+    ]
+    foreign_filtered = client.get(
+        "/api/visa-types",
+        params={"visa_type": "FOREIGN_VISA"},
+        headers=headers,
+    )
+    assert [
+        visa["_id"] for visa in foreign_filtered.json()["visaTypes"]
+    ] == [visa_id]
+    all_types = client.get("/api/visa-types", headers=headers).json()["visaTypes"]
+    assert {visa["visa_type"] for visa in all_types} == {
+        "FOREIGN_VISA",
+        "KHMER_VISA",
+    }
     duplicate_code = client.put(
         f"/api/visa-types/{visa_id}",
         json={**payload, "visaTypeCode": other_payload["visaTypeCode"]},
         headers=headers,
     )
     assert duplicate_code.status_code == 409
+
+    thailand = client.post(
+        "/api/countries",
+        json={"name": "Thailand", "isoCode": "TH", "nationality": "THA"},
+        headers=headers,
+    ).json()["country"]
+    wrong_country_update = client.put(
+        f"/api/visa-types/{visa_id}",
+        json={**payload, "countryId": thailand["_id"]},
+        headers=headers,
+    )
+    assert wrong_country_update.status_code == 400
+    assert "VISA-TH-" in wrong_country_update.json()["message"]
 
     updated_code = f"{visa_code}-V2"
     updated = client.put(
@@ -957,6 +1039,375 @@ def test_visa_type_create_and_update_preserve_the_previewed_code(
     )
     assert updated.status_code == 200
     assert updated.json()["visaType"]["visaTypeCode"] == updated_code
+    assert updated.json()["visaType"]["visa_type"] == "FOREIGN_VISA"
+    invalid_type = client.put(
+        f"/api/visa-types/{visa_id}",
+        json={"visa_type": "DOMESTIC_VISA"},
+        headers=headers,
+    )
+    assert invalid_type.status_code == 400
+
+    missing_type = client.post(
+        "/api/visa-types",
+        json={key: value for key, value in payload.items() if key != "visa_type"},
+        headers=headers,
+    )
+    assert missing_type.status_code == 400
+
+
+def test_available_visa_programs_include_codes_country_and_active_requirements(
+    entity_client: tuple[TestClient, FakeDatabase],
+) -> None:
+    client, database = entity_client
+    headers = _headers("ADMIN")
+    japan_id = ObjectId()
+    thailand_id = ObjectId()
+    foreign_id = ObjectId()
+    khmer_id = ObjectId()
+    inactive_id = ObjectId()
+    legacy_id = ObjectId()
+    database["countries"].documents.extend(
+        [
+            {"_id": japan_id, "name": "Japan", "isoCode": "JP"},
+            {"_id": thailand_id, "name": "Thailand", "isoCode": "TH"},
+        ]
+    )
+    database["visatypes"].documents.extend(
+        [
+            {
+                "_id": foreign_id,
+                "name": "Japan Tourist",
+                "visaTypeCode": "VISA-JP-TOU",
+                "visa_type": "FOREIGN_VISA",
+                "countryId": japan_id,
+                "countryCode": "JP",
+                "destination": "Japan",
+                "category": "Tourist",
+                "additionalNotes": "Short stay visitor program",
+                "active": True,
+            },
+            {
+                "_id": khmer_id,
+                "name": "Thailand Work",
+                "visa_code": "VISA-TH-WORK",
+                "visa_type": "KHMER_VISA",
+                "countryId": thailand_id,
+                "category": "Work",
+                "active": True,
+            },
+            {
+                "_id": inactive_id,
+                "name": "Inactive program",
+                "visaTypeCode": "VISA-TH-OLD",
+                "visa_type": "FOREIGN_VISA",
+                "countryId": thailand_id,
+                "status": "INACTIVE",
+            },
+            {
+                "_id": legacy_id,
+                "name": "Unclassified legacy",
+                "visaTypeCode": "VISA-JP-LEGACY",
+                "countryId": japan_id,
+                "active": True,
+            },
+        ]
+    )
+    database["visarequirements"].documents.extend(
+        [
+            {
+                "_id": ObjectId(),
+                "visaTypeId": foreign_id,
+                "name": "Passport",
+                "status": "ACTIVE",
+                "weight": 100,
+            },
+            {
+                "_id": ObjectId(),
+                "visaTypeId": foreign_id,
+                "name": "Archived proof",
+                "status": "ARCHIVED",
+                "weight": 0,
+            },
+        ]
+    )
+
+    response = client.get(
+        "/api/visa-types/types",
+        params={"active": "true"},
+        headers=headers,
+    )
+    assert response.status_code == 200
+    programs = {item["_id"]: item for item in response.json()["visaTypes"]}
+    assert set(programs) == {str(foreign_id), str(khmer_id), str(legacy_id)}
+    japan = programs[str(foreign_id)]
+    assert japan["visa_code"] == "VISA-JP-TOU"
+    assert japan["country"] == "Japan"
+    assert japan["country_code"] == "JP"
+    assert japan["visa_type"] == "FOREIGN_VISA"
+    assert japan["travel_purpose"] == "Tourist"
+    assert japan["visa_description"] == "Short stay visitor program"
+    assert japan["status"] == "ACTIVE"
+    assert [item["name"] for item in japan["requirements"]] == ["Passport"]
+    assert programs[str(khmer_id)]["country"] == "Thailand"
+    assert programs[str(khmer_id)]["country_code"] == "TH"
+    assert programs[str(khmer_id)]["visaTypeCode"] == "VISA-TH-WORK"
+    assert programs[str(legacy_id)]["visa_type"] is None
+
+    inactive = client.get(
+        "/api/visa-types/types",
+        params={"active": "false"},
+        headers=headers,
+    )
+    assert [item["_id"] for item in inactive.json()["visaTypes"]] == [
+        str(inactive_id)
+    ]
+
+
+def test_available_visa_program_list_handles_empty_and_database_error(
+    entity_client: tuple[TestClient, FakeDatabase],
+    monkeypatch,
+) -> None:
+    client, database = entity_client
+    headers = _headers("ADMIN")
+    empty = client.get(
+        "/api/visa-types/types",
+        params={"active": "true"},
+        headers=headers,
+    )
+    assert empty.status_code == 200
+    assert empty.json() == {"visaTypes": [], "count": 0}
+
+    def unavailable(_query):
+        raise PyMongoError("simulated VISA program database failure")
+
+    monkeypatch.setattr(database["visatypes"], "find", unavailable)
+    failed = client.get(
+        "/api/visa-types/types",
+        params={"active": "true"},
+        headers=headers,
+    )
+    assert failed.status_code == 503
+    assert "unavailable" in failed.json()["message"].casefold()
+
+
+def test_new_applications_require_program_classification_to_match_nationality(
+    entity_client: tuple[TestClient, FakeDatabase],
+    monkeypatch,
+) -> None:
+    from backend.app.api import visa_types as visa_types_api
+
+    sequence = iter(range(1, 4))
+
+    async def next_application_id(_database, year):
+        return f"APP-{year}-{next(sequence):06d}"
+
+    monkeypatch.setattr(
+        visa_types_api, "generate_application_id", next_application_id
+    )
+    client, database = entity_client
+    headers = _headers("ADMIN")
+    cambodian_id = "cambodian-applicant"
+    foreign_id = "foreign-applicant"
+    inactive_id = ObjectId()
+    database["customers"].documents.extend(
+        [
+            {"_id": cambodian_id, "fullName": "Cambodian Applicant", "nationality": "KHM"},
+            {"_id": foreign_id, "fullName": "Foreign Applicant", "nationality": "United States"},
+            {"_id": "unknown-nationality", "fullName": "Unknown Applicant"},
+        ]
+    )
+    foreign_visa_id = ObjectId()
+    khmer_visa_id = ObjectId()
+    database["visatypes"].documents.extend(
+        [
+            {
+                "_id": foreign_visa_id,
+                "visaTypeCode": "VISA-KH-FOREIGN",
+                "visa_type": "FOREIGN_VISA",
+                "countryId": "KH",
+                "active": True,
+            },
+            {
+                "_id": khmer_visa_id,
+                "visaTypeCode": "VISA-JP-KHMER",
+                "visa_type": "KHMER_VISA",
+                "countryId": "JP",
+                "active": True,
+            },
+            {
+                "_id": inactive_id,
+                "visaTypeCode": "VISA-TH-INACTIVE",
+                "visa_type": "FOREIGN_VISA",
+                "countryId": "TH",
+                "active": False,
+            },
+        ]
+    )
+    database["visarequirements"].documents.extend(
+        [
+            {
+                "_id": ObjectId(),
+                "visaTypeId": visa_id,
+                "name": "Passport",
+                "status": "ACTIVE",
+                "required": True,
+                "weight": 100,
+            }
+            for visa_id in (foreign_visa_id, khmer_visa_id)
+        ]
+    )
+
+    mismatch = client.post(
+        "/api/visa-types/applications",
+        headers=headers,
+        json={
+            "customer": cambodian_id,
+            "visaType": str(foreign_visa_id),
+            "countryId": "KH",
+        },
+    )
+    assert mismatch.status_code == 409
+    assert "nationality" in mismatch.json()["message"]
+
+    khmer_application = client.post(
+        "/api/visa-types/applications",
+        headers=headers,
+        json={
+            "customer": cambodian_id,
+            "visaType": str(khmer_visa_id),
+            "countryId": "JP",
+        },
+    )
+    assert khmer_application.status_code == 201
+    assert khmer_application.json()["application"]["visa_type"] == "KHMER_VISA"
+    assert khmer_application.json()["application"]["visaTypeCode"] == "VISA-JP-KHMER"
+
+    wrong_country = client.post(
+        "/api/visa-types/applications",
+        headers=headers,
+        json={
+            "customer": foreign_id,
+            "visaType": str(foreign_visa_id),
+            "countryId": "TH",
+        },
+    )
+    assert wrong_country.status_code == 409
+    assert "country" in wrong_country.json()["message"].casefold()
+
+    foreign_application = client.post(
+        "/api/visa-types/applications",
+        headers=headers,
+        json={
+            "customer": foreign_id,
+            "visaType": str(foreign_visa_id),
+            "countryId": "KH",
+        },
+    )
+    assert foreign_application.status_code == 201
+    assert foreign_application.json()["application"]["visa_type"] == "FOREIGN_VISA"
+    assert foreign_application.json()["application"]["visaTypeCode"] == "VISA-KH-FOREIGN"
+    inactive_application = client.post(
+        "/api/visa-types/applications",
+        headers=headers,
+        json={
+            "customer": foreign_id,
+            "visaType": str(inactive_id),
+            "countryId": "TH",
+        },
+    )
+    assert inactive_application.status_code == 404
+    missing_nationality = client.post(
+        "/api/visa-types/applications",
+        headers=headers,
+        json={
+            "customer": "unknown-nationality",
+            "visaType": str(foreign_visa_id),
+            "countryId": "KH",
+        },
+    )
+    assert missing_nationality.status_code == 400
+
+
+def test_legacy_visa_types_require_manual_classification_before_application_use(
+    entity_client: tuple[TestClient, FakeDatabase],
+) -> None:
+    client, database = entity_client
+    headers = _headers("ADMIN")
+    country = client.post(
+        "/api/countries",
+        json={"name": "Japan", "isoCode": "JP", "nationality": "JPN"},
+        headers=headers,
+    ).json()["country"]
+    legacy_id = ObjectId()
+    database["visatypes"].documents.append(
+        {
+            "_id": legacy_id,
+            "name": "Legacy Japan visa",
+            "visaTypeCode": "VISA-JP-LEGACY",
+            "countryId": country["_id"],
+            "active": True,
+        }
+    )
+    database["customers"].documents.append(
+        {"_id": "legacy-applicant", "fullName": "Legacy Applicant"}
+    )
+
+    legacy = client.get(
+        f"/api/visa-types/{legacy_id}",
+        headers=headers,
+    )
+    assert legacy.status_code == 200
+    assert legacy.json()["visaType"]["visa_type"] is None
+    directory = client.get("/api/visa-types", headers=headers).json()["visaTypes"]
+    assert next(item for item in directory if item["_id"] == str(legacy_id))[
+        "visa_type"
+    ] is None
+    assert str(legacy_id) not in {
+        item["_id"]
+        for item in client.get(
+            "/api/visa-types",
+            params={"visa_type": "FOREIGN_VISA"},
+            headers=headers,
+        ).json()["visaTypes"]
+    }
+
+    blocked = client.post(
+        "/api/visa-types/applications",
+        headers=headers,
+        json={
+            "customerId": "legacy-applicant",
+            "visaTypeId": str(legacy_id),
+        },
+    )
+    assert blocked.status_code == 409
+    assert "classified" in blocked.json()["message"]
+
+    classified = client.put(
+        f"/api/visa-types/{legacy_id}",
+        headers=headers,
+        json={"visa_type": "KHMER_VISA"},
+    )
+    assert classified.status_code == 200
+    assert classified.json()["visaType"]["visa_type"] == "KHMER_VISA"
+    khmer_filtered = client.get(
+        "/api/visa-types",
+        params={"visa_type": "KHMER_VISA"},
+        headers=headers,
+    )
+    assert str(legacy_id) in {
+        item["_id"] for item in khmer_filtered.json()["visaTypes"]
+    }
+    mismatched_type = client.post(
+        "/api/visa-types/applications",
+        headers=headers,
+        json={
+            "customerId": "legacy-applicant",
+            "visaTypeId": str(legacy_id),
+            "visa_type": "FOREIGN_VISA",
+        },
+    )
+    assert mismatched_type.status_code == 409
+    assert "does not match" in mismatched_type.json()["message"]
 
 
 def test_visa_type_and_requirements_save_together_or_roll_back(
@@ -972,6 +1423,7 @@ def test_visa_type_and_requirements_save_together_or_roll_back(
     ).json()["country"]
     payload = {
         "name": "Japan Tourist Visa",
+        "visa_type": "FOREIGN_VISA",
         "countryId": country["_id"],
         "visaTypeCode": "VISA-JP-TOU-SIN-V90D-15D-S-KHM",
         "category": "Tourist",
@@ -1031,6 +1483,18 @@ def test_visa_type_and_requirements_save_together_or_roll_back(
     requirements = database["visarequirements"]
     insert_requirement = requirements.insert_one
 
+    wrong_country_code = client.post(
+        "/api/visa-types/with-requirements",
+        json={
+            **payload,
+            "visaTypeCode": "VISA-TH-TOU-SIN-V90D-15D-S-KHM",
+        },
+        headers=headers,
+    )
+    assert wrong_country_code.status_code == 400
+    assert "VISA-JP-" in wrong_country_code.json()["message"]
+    assert database["visatypes"].documents == []
+
     invalid_formats = {
         **payload,
         "requirements": [
@@ -1076,6 +1540,21 @@ def test_visa_type_and_requirements_save_together_or_roll_back(
         headers=headers,
     )
     assert saved.status_code == 201
+    duplicate_saved = client.post(
+        "/api/visa-types/with-requirements",
+        json=payload,
+        headers=headers,
+    )
+    assert duplicate_saved.status_code == 409
+    saved_visa_id = saved.json()["visaType"]["_id"]
+    updated_saved = client.put(
+        f"/api/visa-types/{saved_visa_id}/requirements",
+        json=payload,
+        headers=headers,
+    )
+    assert updated_saved.status_code == 200
+    assert updated_saved.json()["visaType"]["visaTypeCode"] == payload["visaTypeCode"]
+    assert saved.json()["visaType"]["visa_type"] == "FOREIGN_VISA"
     saved_requirements = saved.json()["requirements"]
     assert len(saved_requirements) == 4
     assert set(saved_requirements[0]["acceptedFormats"]) == {"jpg", "jpeg", "png"}
@@ -1089,7 +1568,7 @@ def test_visa_type_and_requirements_save_together_or_roll_back(
     assert saved_requirements[2]["category"] == "employment"
     assert saved_requirements[2]["employmentSubcategory"] == "employee"
     assert saved_requirements[3]["maxFiles"] == 2
-    saved_visa_id = saved.json()["visaType"]["_id"]
+    assert saved_requirements[0]["visa_type"] == "FOREIGN_VISA"
     configured_requirements = client.get(
         "/api/requirements",
         params={
@@ -1145,6 +1624,7 @@ def test_duplicating_visa_type_copies_thresholds_to_independent_requirements(
         headers=headers,
         json={
             "name": "Japan Tourist Visa",
+            "visa_type": "FOREIGN_VISA",
             "countryId": country["_id"],
             "visaTypeCode": "VISA-JP-TOU-SIN-V90D-15D-S-KHM",
             "category": "Tourist",
@@ -1261,12 +1741,17 @@ def test_requirement_versions_preserve_application_snapshot_until_admin_recalcul
         {
             "_id": "requirements-visa",
             "name": "Visitor",
+            "visa_type": "FOREIGN_VISA",
             "active": True,
             "requirementsConfigurationVersion": 0,
         }
     )
     database["customers"].documents.append(
-        {"_id": "requirements-customer", "fullName": "Snapshot Applicant"}
+        {
+            "_id": "requirements-customer",
+            "fullName": "Snapshot Applicant",
+            "nationality": "USA",
+        }
     )
 
     created = client.post(
@@ -1316,6 +1801,7 @@ def test_requirement_versions_preserve_application_snapshot_until_admin_recalcul
         json={
             "customerId": "requirements-customer",
             "visaTypeId": "requirements-visa",
+            "visa_type": "FOREIGN_VISA",
         },
     )
     assert application_response.status_code == 201
@@ -1323,6 +1809,7 @@ def test_requirement_versions_preserve_application_snapshot_until_admin_recalcul
     application_id = application["_id"]
     assert application["requirementSnapshot"][0]["weight"] == 50
     assert application["requirementsConfigurationVersion"] == 1
+    assert application["visa_type"] == "FOREIGN_VISA"
 
     database["documents"].documents.append(
         {
@@ -2764,6 +3251,7 @@ def test_document_configuration_isolated_by_visa_code_and_snapshotted(
             "/api/visa-types/with-requirements",
             json={
                 "name": f"{code} visa",
+                "visa_type": "FOREIGN_VISA",
                 "countryId": country_id,
                 "visaTypeCode": code,
                 "category": "Tourist",
@@ -2929,7 +3417,11 @@ def test_document_configuration_isolated_by_visa_code_and_snapshotted(
     }
 
     database["customers"].documents.append(
-        {"_id": "configuration-customer", "fullName": "Snapshot Applicant"}
+        {
+            "_id": "configuration-customer",
+            "fullName": "Snapshot Applicant",
+            "nationality": "USA",
+        }
     )
     jp_rows = [
         requirement
