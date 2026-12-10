@@ -8,7 +8,8 @@ export { isBankStatementRequirement } from "../utils/documentProcessingPolicy.js
 const businessApiBase = import.meta.env.VITE_API_BASE_URL || "/api";
 
 const aiApiBase =
-  import.meta.env.VITE_AI_API_BASE_URL || "http://127.0.0.1:8002";
+  import.meta.env.VITE_AI_API_BASE_URL ||
+  (import.meta.env.DEV ? "http://127.0.0.1:8002" : "/api");
 
 // Business API may need longer processing time.
 // AI API keeps a separate timeout.

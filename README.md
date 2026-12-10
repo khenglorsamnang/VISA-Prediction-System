@@ -6,6 +6,8 @@ The ABA reader and versioned 100-point evidence policy are integrated in this pr
 
 Read [the integrated setup, workflow, architecture, API and limitations](docs/INTEGRATION.md) before using the release. The original scaffold documentation follows for historical context; the integration guide takes precedence where score semantics or setup differ. Approval probability remains unavailable until a real-data model has been validated, approved and activated.
 
+For production Docker deployment, database migration, HTTPS, and backup/restore procedures, see the [Docker deployment guide](DEPLOYMENT.md).
+
 ---
 
 # VisaDoc AI

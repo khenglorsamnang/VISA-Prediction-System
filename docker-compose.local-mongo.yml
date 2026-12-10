@@ -1,0 +1,45 @@
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    command: ["mongod", "--bind_ip_all"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:?Set the local MongoDB root username}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?Set the local MongoDB root password}
+      MONGO_INITDB_DATABASE: ${MONGODB_DATABASE:?Set MONGODB_DATABASE}
+      MONGO_APP_USERNAME: ${MONGO_APP_USERNAME:?Set the local MongoDB application username}
+      MONGO_APP_PASSWORD: ${MONGO_APP_PASSWORD:?Set the local MongoDB application password}
+    volumes:
+      - mongo_data_secure:/data/db
+      - ./deploy/mongo/10-create-app-user.js:/docker-entrypoint-initdb.d/10-create-app-user.js:ro
+    networks:
+      - private
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "mongosh --quiet --username \"$${MONGO_INITDB_ROOT_USERNAME}\" --password \"$${MONGO_INITDB_ROOT_PASSWORD}\" --authenticationDatabase admin --eval \"db.adminCommand('ping').ok\" | grep 1",
+        ]
+      interval: 20s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  backend:
+    depends_on:
+      mongo:
+        condition: service_healthy
+    environment:
+      MONGODB_URI: "mongodb://${MONGO_APP_USERNAME}:${MONGO_APP_PASSWORD}@mongo:27017/${MONGODB_DATABASE}?authSource=${MONGODB_DATABASE}"
+
+  mongo-tools:
+    environment:
+      MONGODB_URI: "mongodb://${MONGO_APP_USERNAME}:${MONGO_APP_PASSWORD}@mongo:27017/${MONGODB_DATABASE}?authSource=${MONGODB_DATABASE}"
+
+  mongo-restore:
+    environment:
+      MONGODB_URI: "mongodb://${MONGO_APP_USERNAME}:${MONGO_APP_PASSWORD}@mongo:27017/${MONGODB_DATABASE}?authSource=${MONGODB_DATABASE}"
+
+volumes:
+  mongo_data_secure:
+    name: visadoc-mongo-secure

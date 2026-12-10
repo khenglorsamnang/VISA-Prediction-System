@@ -1,6 +1,7 @@
 .venv/
 .runtime/
 .env
+.env.production
 node_modules/
 dist/
 __pycache__/
@@ -14,6 +15,7 @@ ai_service/ocr_results/
 ai_service/passport.jpg
 ai_service/bank_statement.pdf
 .impeccable/review/
+backups/
 
 # Python virtual environments
 .venv312/
