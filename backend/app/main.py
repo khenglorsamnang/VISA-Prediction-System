@@ -18,6 +18,7 @@ from .api.health import router as health_router
 from .api.dashboard import router as dashboard_router
 from .api.visa_types import applications_router, router as visa_types_router
 from .api.requirements import router as requirements_router
+from .api.conditional_requirements import router as conditional_requirements_router
 from .api.documents import router as documents_router
 from .api.verification import router as verification_router
 from .api.verification_reports import (
@@ -462,6 +463,13 @@ app.include_router(
     requirements_router,
     prefix="/api/requirements",
     tags=["requirements"],
+    dependencies=[Depends(get_current_principal)],
+)
+
+app.include_router(
+    conditional_requirements_router,
+    prefix="/api/conditional-requirements",
+    tags=["conditional-requirements"],
     dependencies=[Depends(get_current_principal)],
 )
 

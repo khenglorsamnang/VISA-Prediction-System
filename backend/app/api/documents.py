@@ -56,6 +56,7 @@ from ..services.cross_document_consistency import (
     document_kind,
     has_bank_statement_blocking_checks,
 )
+from ..services.document_applicability import applicable_document_requirements
 from .document_workflow import (
     document_workflow_status,
     has_completed_ocr,
@@ -1949,6 +1950,15 @@ async def upload_document(
     except PyMongoError as error:
         logger.exception("Could not verify document upload: %s", error.__class__.__name__)
         raise APIError(503, "Document upload could not be verified") from error
+
+    if requirement and requirement.get("applicabilityConditions"):
+        context = dict(application.get("applicantContext") or {})
+        context["gender"] = context.get("gender") or application.get("gender") or ""
+        if not applicable_document_requirements([requirement], context):
+            return JSONResponse(
+                status_code=409,
+                content={"message": "Requirement does not apply to this applicant"},
+            )
 
     detected_type = "other" if is_additional_document else _document_type(requirement)
     is_bank_statement = _is_bank_requirement(

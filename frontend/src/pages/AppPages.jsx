@@ -528,7 +528,7 @@ const resources = {
       country: "Country",
       selectCountry: "Select a country",
       searchCountries: "Search by country name or code",
-      noCountriesFound: "No countries match your search.",
+      noCountriesFound: "No countries found.",
       enterVisaCode: "Enter VISA code",
       addNewCountry: "+ Add new country",
       countryName: "Country name",
@@ -540,8 +540,12 @@ const resources = {
         "New country, VISA code, and checklist save together.",
       travelPurpose: "Travel purpose",
       visaDuration: "VISA duration",
+      embassyDeterminedDuration: "As determined by Embassy",
       allowedStay: "Allowed stay",
       days: "days",
+      months: "months",
+      year: "year",
+      years: "years",
       entryType: "Entry type",
       nationalityCode: "Nationality code",
       documentRequirements: "Document requirements",
@@ -582,6 +586,8 @@ const resources = {
       latestUpdated: "Latest updated",
       loadingVisaCodes: "Loading VISA codes",
       visaCode: "VISA code",
+      visaCodePrefixHelp:
+        "Keep the country prefix (e.g. VISA-CN) so the system can identify the destination correctly.",
       countryColumn: "Country",
       travelPurposeColumn: "Travel purpose",
       visaTypeColumn: "VISA Type",
@@ -674,6 +680,9 @@ const resources = {
       validPassportPlaceholder: "e.g. Valid passport",
       exampleKhm: "e.g. KHM",
       visaClass: "VISA class",
+      visaFormat: "VISA format",
+      electronicVisa: "Electronic Visa (e-Visa)",
+      stickerVisa: "Sticker Visa",
       effectiveDate: "Effective date",
       officialSourceUrl: "Official source URL",
       entryLabel: "entry",
@@ -690,6 +699,7 @@ const resources = {
       unableRetry: "Please retry.",
       tourist: "Tourist",
       business: "Business",
+      visit: "Visit",
       student: "Student",
       work: "Work",
       transit: "Transit",
@@ -703,6 +713,8 @@ const resources = {
       "180Days": "180 Days",
       "1Year": "1 Year",
       "2Years": "2 Years",
+      "5Years": "5 Years",
+      "10Years": "10 Years",
       fileRequired: "File is required",
       countCharacters: "characters",
       customer: "Customer",
@@ -728,8 +740,6 @@ const resources = {
       validCountryAndIso:
         "Enter a country name and a valid two-letter ISO code.",
       chooseCountryBeforeSave: "Choose a country before saving.",
-      checkVisaCode:
-        "Enter a VISA code using only letters, numbers, and hyphens.",
       visaCodeRequired: "Enter a VISA code.",
       countryIsoCodeUnavailable:
         "The selected country does not have a valid ISO code.",
@@ -746,15 +756,26 @@ const resources = {
         "For Cambodian citizens applying for a visa abroad.",
       unclassifiedVisaProgramsHidden:
         "Unclassified legacy VISA programs are hidden. An administrator must classify them before they can be used.",
-      visaCodeCountryMismatch:
-        "VISA code must start with {{prefix}} for the selected country.",
-      visaCodeInvalidCountryPrefix:
-        "VISA code must start with VISA- followed by a two-letter ISO country code.",
-      visaCodeUnknownCountryPrefix:
-        "No active country matches the VISA code prefix {{prefix}}.",
-      visaCodeCountryNotSupportedForType:
-        "Country code {{prefix}} is not supported for the selected VISA Type.",
       visaCodeDuplicate: "This VISA code is already in use.",
+      visaCodeSegmentInvalid:
+        "One or more VISA code segments are invalid. Review the purpose, entry, duration, stay, format, and nationality segments.",
+      visaCodeInvalidPurpose: "The travel-purpose segment is invalid.",
+      visaCodeInvalidEntryType: "The entry-type segment is invalid.",
+      visaCodeInvalidDuration: "The VISA-duration segment is invalid.",
+      visaCodeInvalidStay: "The allowed-stay segment is invalid.",
+      visaCodeInvalidFormat: "The VISA-format segment is invalid.",
+      visaCodeInvalidNationality: "The nationality segment is invalid.",
+      visaCodeInvalidStructure: "The VISA code structure is invalid.",
+      visaCodeIncomplete:
+        "Complete the VISA code format before saving, including the country, purpose, entry, duration, stay, format, and nationality.",
+      visaCodeUnknownPurposeCode:
+        "The travel-purpose code {{code}} is not configured. Select a purpose from the list.",
+      visaCodeConfigurationMismatch:
+        "The VISA code does not match the selected travel configuration. Update the code or configuration before saving.",
+      visaCodeUnknownCountryPrefix:
+        "The VISA code has an unknown country prefix ({{prefix}}). Correct the prefix or select a valid country.",
+      visaCodeCountryNotSupportedForType:
+        "The VISA code identifies {{country}}, which is not supported for the selected VISA Type.",
       replaceCustomVisaCode:
         "Changing the country will update the country prefix in your custom VISA code. Continue?",
       checkVisaDetails:
@@ -767,6 +788,8 @@ const resources = {
       chooseActiveCountry: "Choose a valid active country before saving.",
       countryNotSupportedForVisaType:
         "Choose a supported country for the selected VISA Type.",
+      visaCodeCountryConflict:
+        "This VISA code identifies {{country}}. Change the country or update the VISA code before saving.",
       partialRequirementsUpdate:
         "VISA code {{code}} was saved, but its requirements were only partially updated. {{error}}",
       reviewRequirementsRetry: "Review the requirements and retry.",
@@ -777,6 +800,26 @@ const resources = {
       pleaseRetry: "Please retry.",
       unableSaveVisaRequirements: "Unable to save VISA requirements.",
       createdVisaCode: "Created {{code}}.",
+      gender: "Gender / ភេទ",
+      maleGender: "Male (ប្រុស)",
+      femaleGender: "Female (ស្រី)",
+      genderRequiredForChinaVisa:
+        "Select Male or Female for this VISA-CN application.",
+      documentApplicability: "Optional document display conditions",
+      documentApplicabilityDescription:
+        "Leave a condition blank to show this document to everyone. Multiple conditions must all match.",
+      allApplicants: "Everyone",
+      ageRange: "Age range (years)",
+      minimumAge: "Minimum age",
+      maximumAge: "Maximum age",
+      maritalStatus: "Marital status",
+      maritalSingle: "Single",
+      maritalMarried: "Married",
+      previousTravelHistory: "Previous travel history",
+      yes: "Yes",
+      no: "No",
+      applicantConditionRequired:
+        "Complete the applicant information used by the configured document conditions.",
       travelStartDate: "Travel start date",
       returnDate: "Return date",
       japanTravelDatesRequired:
@@ -813,6 +856,11 @@ const resources = {
       visaCategory: "VISA category",
       verificationSummary: "Verification summary",
       missingRequiredDocuments: "Missing required documents",
+      missingRequiredDocumentsCount: "Missing required documents: {{count}}",
+      documentCompletenessLabel: "Document completeness",
+      missingDocumentPointsLabel: "Missing-document deduction",
+      currentDocumentScoreLabel: "Current score",
+      scoreCalculatedOnSubmission: "Calculated on submission",
       editDocuments: "Edit documents",
       noDocumentsForCategory: "No documents in this category.",
       manualReviewRequired: "Items requiring manual review",
@@ -1523,6 +1571,7 @@ const resources = {
       reqDocumentSection: "Document section",
       reqEmploymentSubcategory: "Employment subcategory",
       reqDocumentCategoryType: "Document category / type",
+      reqMinimumDepositAmountUsd: "Minimum Deposit Amount (USD)",
       reqIso2Example: "ISO-2 (JP)",
       reqConditional: "Conditional",
       reqApplicable: "Applicable",
@@ -2015,7 +2064,7 @@ const resources = {
       country: "ប្រទេស",
       selectCountry: "ជ្រើសរើសប្រទេស",
       searchCountries: "ស្វែងរកតាមឈ្មោះប្រទេស ឬកូដ",
-      noCountriesFound: "រកមិនឃើញប្រទេសដែលត្រូវនឹងការស្វែងរកទេ។",
+      noCountriesFound: "រកមិនឃើញប្រទេសទេ។",
       enterVisaCode: "បញ្ចូលកូដ VISA",
       addNewCountry: "+ បន្ថែមប្រទេសថ្មី",
       countryName: "ឈ្មោះប្រទេស",
@@ -2027,8 +2076,12 @@ const resources = {
         "ប្រទេសថ្មី កូដVISA និងបញ្ជីឯកសារ នឹងរក្សាទុករួមគ្នា។",
       travelPurpose: "គោលបំណងធ្វើដំណើរ",
       visaDuration: "រយៈពេលVISA",
+      embassyDeterminedDuration: "កំណត់ដោយស្ថានទូត",
       allowedStay: "រយៈពេលអនុញ្ញាតស្នាក់នៅ",
       days: "ថ្ងៃ",
+      months: "ខែ",
+      year: "ឆ្នាំ",
+      years: "ឆ្នាំ",
       entryType: "ប្រភេទចូល",
       nationalityCode: "កូដសញ្ជាតិ",
       documentRequirements: "តម្រូវការឯកសារ",
@@ -2069,6 +2122,8 @@ const resources = {
       latestUpdated: "កែប្រែថ្មីៗ",
       loadingVisaCodes: "កំពុងផ្ទុកកូដVISA",
       visaCode: "កូដVISA",
+      visaCodePrefixHelp:
+        "រក្សាទុកបុព្វបទប្រទេស (ឧ. VISA-CN) ដើម្បីឱ្យប្រព័ន្ធស្គាល់ប្រទេសបានត្រឹមត្រូវ។",
       countryColumn: "ប្រទេស",
       travelPurposeColumn: "គោលបំណងធ្វើដំណើរ",
       visaTypeColumn: "ប្រភេទ VISA",
@@ -2162,6 +2217,9 @@ const resources = {
       validPassportPlaceholder: "ឧ. លិខិតឆ្លងដែនមានសុពលភាព",
       exampleKhm: "ឧ. KHM",
       visaClass: "ថ្នាក់VISA",
+      visaFormat: "ទម្រង់ VISA",
+      electronicVisa: "ទិដ្ឋាការអេឡិចត្រូនិក (e-Visa)",
+      stickerVisa: "ទិដ្ឋាការបិទស្ទីកเกอร์",
       effectiveDate: "ថ្ងៃចាប់ផ្តើមមានប្រសិទ្ធភាព",
       officialSourceUrl: "តំណប្រភពផ្លូវការ",
       entryLabel: "ចូល",
@@ -2178,6 +2236,7 @@ const resources = {
       unableRetry: "សូមព្យាយាមម្តងទៀត។",
       tourist: "ទេសចរណ៍",
       business: "ជំនួញ",
+      visit: "ទស្សនា",
       student: "សិក្សា",
       work: "ការងារ",
       transit: "ឆ្លងកាត់",
@@ -2191,6 +2250,8 @@ const resources = {
       "180Days": "១៨០ ថ្ងៃ",
       "1Year": "១ ឆ្នាំ",
       "2Years": "២ ឆ្នាំ",
+      "5Years": "៥ ឆ្នាំ",
+      "10Years": "១០ ឆ្នាំ",
       fileRequired: "ត្រូវការឯកសារ",
       countCharacters: "តួអក្សរ",
       customer: "អតិថិជន",
@@ -2216,8 +2277,6 @@ const resources = {
       validCountryAndIso:
         "សូមបញ្ចូលឈ្មោះប្រទេស និងកូដ ISO ពីរតួអក្សរដែលត្រឹមត្រូវ។",
       chooseCountryBeforeSave: "សូមជ្រើសរើសប្រទេសមុនពេលរក្សាទុក។",
-      checkVisaCode:
-        "សូមបញ្ចូលកូដ VISA ដែលមានតែអក្សរ លេខ និងសញ្ញាដក (-) ប៉ុណ្ណោះ។",
       visaCodeRequired: "សូមបញ្ចូលកូដ VISA។",
       countryIsoCodeUnavailable: "ប្រទេសដែលបានជ្រើសរើសមិនមានកូដ ISO ត្រឹមត្រូវទេ។",
       visaTypeLabel: "ប្រភេទ VISA",
@@ -2232,15 +2291,26 @@ const resources = {
         "សម្រាប់ពលរដ្ឋខ្មែរដែលដាក់ពាក្យសុំទិដ្ឋាការទៅបរទេស។",
       unclassifiedVisaProgramsHidden:
         "កម្មវិធី VISA ចាស់ដែលមិនទាន់បានចាត់ថ្នាក់ត្រូវបានលាក់។ អ្នកគ្រប់គ្រងត្រូវចាត់ថ្នាក់មុនពេលប្រើប្រាស់។",
-      visaCodeCountryMismatch:
-        "កូដ VISA ត្រូវចាប់ផ្តើមដោយ {{prefix}} សម្រាប់ប្រទេសដែលបានជ្រើសរើស។",
-      visaCodeInvalidCountryPrefix:
-        "កូដ VISA ត្រូវចាប់ផ្តើមដោយ VISA- បន្ទាប់មកជាកូដ ISO ប្រទេសពីរតួអក្សរ។",
-      visaCodeUnknownCountryPrefix:
-        "មិនមានប្រទេសសកម្មដែលត្រូវនឹងកូដ {{prefix}} ក្នុងកូដ VISA ទេ។",
-      visaCodeCountryNotSupportedForType:
-        "កូដប្រទេស {{prefix}} មិនត្រូវបានគាំទ្រសម្រាប់ប្រភេទ VISA ដែលបានជ្រើសរើសទេ។",
       visaCodeDuplicate: "កូដ VISA នេះមានរួចហើយ។",
+      visaCodeSegmentInvalid:
+        "ផ្នែកមួយឬច្រើននៃកូដ VISA មិនត្រឹមត្រូវទេ។ សូមពិនិត្យគោលបំណង ការចូល រយៈពេល ការស្នាក់នៅ ទម្រង់ និងសញ្ជាតិ។",
+      visaCodeInvalidPurpose: "ផ្នែកគោលបំណងធ្វើដំណើរមិនត្រឹមត្រូវទេ។",
+      visaCodeInvalidEntryType: "ផ្នែកប្រភេទចូលមិនត្រឹមត្រូវទេ។",
+      visaCodeInvalidDuration: "ផ្នែករយៈពេល VISA មិនត្រឹមត្រូវទេ។",
+      visaCodeInvalidStay: "ផ្នែករយៈពេលស្នាក់នៅមិនត្រឹមត្រូវទេ។",
+      visaCodeInvalidFormat: "ផ្នែកទម្រង់ VISA មិនត្រឹមត្រូវទេ។",
+      visaCodeInvalidNationality: "ផ្នែកសញ្ជាតិមិនត្រឹមត្រូវទេ។",
+      visaCodeInvalidStructure: "ទម្រង់រចនាសម្ព័ន្ធកូដ VISA មិនត្រឹមត្រូវទេ។",
+      visaCodeIncomplete:
+        "សូមបំពេញទម្រង់កូដ VISA មុនពេលរក្សាទុក រួមមានប្រទេស គោលបំណង ការចូល រយៈពេល ការស្នាក់នៅ ទម្រង់ និងសញ្ជាតិ។",
+      visaCodeUnknownPurposeCode:
+        "កូដគោលបំណង {{code}} មិនត្រូវបានកំណត់រចនាសម្ព័ន្ធទេ។ សូមជ្រើសរើសគោលបំណងពីបញ្ជី។",
+      visaCodeConfigurationMismatch:
+        "កូដ VISA មិនត្រូវនឹងការកំណត់ការធ្វើដំណើរដែលបានជ្រើសរើសទេ។ សូមកែសម្រួលកូដ ឬការកំណត់មុនពេលរក្សាទុក។",
+      visaCodeUnknownCountryPrefix:
+        "កូដ VISA មានបុព្វបទប្រទេសមិនស្គាល់ ({{prefix}})។ សូមកែបុព្វបទ ឬជ្រើសរើសប្រទេសត្រឹមត្រូវ។",
+      visaCodeCountryNotSupportedForType:
+        "កូដ VISA សំដៅលើ {{country}} ដែលមិនគាំទ្រសម្រាប់ប្រភេទ VISA ដែលបានជ្រើសរើស។",
       replaceCustomVisaCode:
         "ការប្តូរប្រទេសនឹងធ្វើបច្ចុប្បន្នភាពតែកូដប្រទេសក្នុងកូដ VISA ផ្ទាល់ខ្លួនរបស់អ្នក។ បន្តទេ?",
       checkVisaDetails: "សូមពិនិត្យរយៈពេល រយៈពេលស្នាក់នៅ ថ្នាក់ និងកូដសញ្ជាតិ។",
@@ -2252,6 +2322,8 @@ const resources = {
         "សូមជ្រើសរើសប្រទេសសកម្មដែលត្រឹមត្រូវ មុនពេលរក្សាទុក។",
       countryNotSupportedForVisaType:
         "សូមជ្រើសរើសប្រទេសដែលគាំទ្រសម្រាប់ប្រភេទ VISA ដែលបានជ្រើសរើស។",
+      visaCodeCountryConflict:
+        "កូដ VISA នេះបង្ហាញថាជាប្រទេស {{country}}។ សូមប្តូរប្រទេស ឬកែសម្រួលកូដ VISA មុនពេលរក្សាទុក។",
       partialRequirementsUpdate:
         "បានរក្សាទុកកូដVISA {{code}} ប៉ុន្តែបានកែប្រែតម្រូវការមិនទាន់ពេញលេញ។ {{error}}",
       reviewRequirementsRetry: "សូមពិនិត្យតម្រូវការ ហើយព្យាយាមម្តងទៀត។",
@@ -2262,6 +2334,26 @@ const resources = {
       pleaseRetry: "សូមព្យាយាមម្តងទៀត។",
       unableSaveVisaRequirements: "មិនអាចរក្សាទុកតម្រូវការVISAបានទេ។",
       createdVisaCode: "បានបង្កើត {{code}}។",
+      gender: "Gender / ភេទ",
+      maleGender: "Male (ប្រុស)",
+      femaleGender: "Female (ស្រី)",
+      genderRequiredForChinaVisa:
+        "សូមជ្រើសរើសប្រុស ឬស្រី សម្រាប់ពាក្យសុំ VISA-CN នេះ។",
+      documentApplicability: "លក្ខខណ្ឌបង្ហាញឯកសារតាមជម្រើស",
+      documentApplicabilityDescription:
+        "ទុកលក្ខខណ្ឌទទេ ដើម្បីបង្ហាញឯកសារនេះដល់អ្នកដាក់ពាក្យទាំងអស់។ លក្ខខណ្ឌច្រើនត្រូវតែត្រូវគ្នាទាំងអស់។",
+      allApplicants: "អ្នកដាក់ពាក្យទាំងអស់",
+      ageRange: "ចន្លោះអាយុ (ឆ្នាំ)",
+      minimumAge: "អាយុអប្បបរមា",
+      maximumAge: "អាយុអតិបរមា",
+      maritalStatus: "ស្ថានភាពអាពាហ៍ពិពាហ៍",
+      maritalSingle: "នៅលីវ",
+      maritalMarried: "រៀបការ",
+      previousTravelHistory: "ប្រវត្តិធ្វើដំណើរមុន",
+      yes: "មាន",
+      no: "មិនមាន",
+      applicantConditionRequired:
+        "សូមបំពេញព័ត៌មានអ្នកដាក់ពាក្យដែលត្រូវបានប្រើសម្រាប់លក្ខខណ្ឌឯកសារ។",
       travelStartDate: "ថ្ងៃចាប់ផ្តើមធ្វើដំណើរ",
       returnDate: "ថ្ងៃត្រឡប់",
       japanTravelDatesRequired:
@@ -2297,6 +2389,11 @@ const resources = {
       visaCategory: "ប្រភេទVISA",
       verificationSummary: "សេចក្តីសង្ខេបការផ្ទៀងផ្ទាត់",
       missingRequiredDocuments: "ខ្វះឯកសារចាំបាច់",
+      missingRequiredDocumentsCount: "ឯកសារចាំបាច់ដែលខ្វះ៖ {{count}}",
+      documentCompletenessLabel: "ភាពពេញលេញនៃឯកសារ",
+      missingDocumentPointsLabel: "ពិន្ទុដែលកាត់ដោយសារឯកសារខ្វះ",
+      currentDocumentScoreLabel: "ពិន្ទុបច្ចុប្បន្ន",
+      scoreCalculatedOnSubmission: "គណនាពេលដាក់ស្នើ",
       editDocuments: "កែសម្រួលឯកសារ",
       noDocumentsForCategory: "មិនមានឯកសារក្នុងប្រភេទនេះទេ។",
       manualReviewRequired: "ធាតុដែលត្រូវការត្រួតពិនិត្យដោយមនុស្ស",
@@ -3009,6 +3106,7 @@ const resources = {
       reqDocumentSection: "ផ្នែកឯកសារ",
       reqEmploymentSubcategory: "ប្រភេទរងការងារ",
       reqDocumentCategoryType: "ប្រភេទ / ចំណាត់ថ្នាក់ឯកសារ",
+      reqMinimumDepositAmountUsd: "ប្រាក់បញ្ញើអប្បបរមា (USD)",
       reqIso2Example: "ISO-2 (JP)",
       reqConditional: "មានលក្ខខណ្ឌ",
       reqApplicable: "អនុវត្ត",

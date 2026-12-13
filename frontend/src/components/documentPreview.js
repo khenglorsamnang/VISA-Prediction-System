@@ -128,11 +128,37 @@ export function getApplicationReviewSummary(reviewItems = []) {
   const uploadedItems = reviewItems.filter(
     (item) => item.status === "UPLOADED" && Boolean(item.document?._id),
   );
-  const requiredItems = reviewItems.filter(
-    (item) => item.requirement?.required,
-  );
+  const requiredById = new Map();
+  reviewItems.forEach((item, index) => {
+    if (!item.requirement?.required) return;
+    const requirementId = String(
+      item.requirement._id || item.requirement.requirementId || item.key || index,
+    );
+    const current = requiredById.get(requirementId);
+    if (!current || item.status === "UPLOADED") {
+      requiredById.set(requirementId, item);
+    }
+  });
+  const requiredItems = [...requiredById.values()];
   const missingRequiredItems = requiredItems.filter(
     (item) => item.status !== "UPLOADED" || !item.document?._id,
+  );
+  const pointsFor = (item) => {
+    const value = Number(
+      item.requirement?.maximumEarnedPoints ??
+        item.requirement?.weight ??
+        item.requirement?.points ??
+        0,
+    );
+    return Number.isFinite(value) && value > 0 ? value : 0;
+  };
+  const maximumRequiredPoints = requiredItems.reduce(
+    (total, item) => total + pointsFor(item),
+    0,
+  );
+  const missingRequiredPoints = missingRequiredItems.reduce(
+    (total, item) => total + pointsFor(item),
+    0,
   );
   const manualReviewStatuses = new Set([
     "INSUFFICIENT_DATA",
@@ -163,8 +189,17 @@ export function getApplicationReviewSummary(reviewItems = []) {
     requiredCount: requiredItems.length,
     completedRequiredCount: requiredItems.length - missingRequiredItems.length,
     missingRequiredItems,
+    maximumRequiredPoints,
+    missingRequiredPoints,
+    documentCompletenessPercentage: requiredItems.length
+      ? Math.round(
+          (100 * (requiredItems.length - missingRequiredItems.length)) /
+            requiredItems.length,
+        )
+      : 100,
     manualReviewItems,
-    canSubmit: missingRequiredItems.length === 0,
+    documentsComplete: missingRequiredItems.length === 0,
+    canSubmit: true,
   };
 }
 

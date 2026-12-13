@@ -14,7 +14,7 @@ from ..services.application_verification_status import (
     application_verification_status,
     latest_verifications_by_application,
 )
-from ..services.assessment_context import application_requirements
+from ..services.assessment_context import application_requirements, canonical_summary
 from ..services.document_metrics import requirement_awarded_points
 from .dependencies import get_mongo_database
 from .mongo_helpers import id_query, public_document
@@ -69,7 +69,7 @@ async def dashboard(
                 length=None
             )
             if str(document.get("status") or "").upper()
-            not in {"DELETED", "REPLACED"}
+            not in {"DELETED", "REPLACED", "MISSING", "OPTIONAL"}
             and (
                 not document.get("applicationId")
                 or str(document["applicationId"])
@@ -109,7 +109,7 @@ async def dashboard(
                     length=None
                 )
                 if str(document.get("status") or "").upper()
-                not in {"DELETED", "REPLACED"}
+                not in {"DELETED", "REPLACED", "MISSING", "OPTIONAL"}
                 and (
                     not document.get("applicationId")
                     or str(document["applicationId"])
@@ -210,11 +210,52 @@ async def dashboard(
                 latest_verifications.get(application_id),
                 requirement_snapshot,
             )
+            latest_verification = latest_verifications.get(application_id)
+            not_applicable = {
+                str(item.get("requirementId") or "")
+                for item in (latest_verification or {}).get("results") or []
+                if item.get("conditional") and item.get("status") == "NOT_APPLICABLE"
+            }
+            assessment = canonical_summary(
+                application,
+                requirement_snapshot,
+                application_documents,
+                not_applicable,
+            )
+            readiness = assessment.get("documentAssessmentScore")
+            if not requirement_snapshot and not application.get("requirementSnapshot"):
+                readiness = (
+                    application.get("documentReadiness")
+                    if application.get("documentReadiness") is not None
+                    else application.get("completenessScore")
+                    or application.get("documentAssessmentScore")
+                )
             enriched["verificationStatus"] = verification_status
             enriched["reportStatus"] = verification_status.lower()
+            enriched["documentReadiness"] = readiness
+            enriched["completenessScore"] = readiness
+            enriched["documentAssessmentScore"] = readiness
+            enriched["missingRequiredDocuments"] = assessment.get(
+                "missingRequiredDocuments", []
+            )
+            enriched["documentCount"] = len(
+                [
+                    item
+                    for item in application_documents
+                    if str(item.get("status") or "").upper()
+                    not in {"DELETED", "REPLACED", "MISSING", "OPTIONAL"}
+                ]
+            )
             enriched["documentVerification"] = []
             for document in documents:
                 if str(document.get("applicationId") or "") != application_id:
+                    continue
+                if str(document.get("status") or "").upper() in {
+                    "DELETED",
+                    "REPLACED",
+                    "MISSING",
+                    "OPTIONAL",
+                }:
                     continue
                 requirement_id = str(document.get("requirementId") or "")
                 requirement = next(
@@ -267,11 +308,40 @@ async def dashboard(
                 requirements_for(application),
             )
         )
-    scores = [
-        float(item["completenessScore"])
-        for item in applications
-        if isinstance(item.get("completenessScore"), (int, float))
-    ]
+    scores = []
+    for application in applications:
+        application_id = str(application.get("_id") or "")
+        requirement_snapshot = requirements_for(application)
+        application_documents = [
+            document
+            for document in documents
+            if str(document.get("applicationId") or "") == application_id
+        ]
+        latest_verification = latest_verifications.get(application_id)
+        not_applicable = {
+            str(item.get("requirementId") or "")
+            for item in (latest_verification or {}).get("results") or []
+            if item.get("conditional") and item.get("status") == "NOT_APPLICABLE"
+        }
+        assessment = canonical_summary(
+            application,
+            requirement_snapshot,
+            application_documents,
+            not_applicable,
+        )
+        score = assessment.get("documentAssessmentScore")
+        if not requirement_snapshot and not application.get("requirementSnapshot"):
+            score = (
+                application.get("documentReadiness")
+                if application.get("documentReadiness") is not None
+                else application.get("completenessScore")
+                or application.get("documentAssessmentScore")
+            )
+        try:
+            if score is not None:
+                scores.append(float(score))
+        except (TypeError, ValueError):
+            continue
     verified_documents = sum(
         _status_is(str(item.get("status") or ""), "VERIFIED") for item in documents
     )

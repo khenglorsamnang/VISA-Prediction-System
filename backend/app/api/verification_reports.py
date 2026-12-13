@@ -161,7 +161,8 @@ async def _load_context(
         documents = [
             item
             for item in documents
-            if str(item.get("status") or "").upper() not in {"DELETED", "REPLACED"}
+            if str(item.get("status") or "").upper()
+            not in {"DELETED", "REPLACED", "MISSING", "OPTIONAL"}
         ]
     except APIError:
         raise
@@ -810,7 +811,8 @@ async def get_verification_results(
         documents = [
             item
             for item in documents
-            if str(item.get("status") or "").upper() not in {"DELETED", "REPLACED"}
+            if str(item.get("status") or "").upper()
+            not in {"DELETED", "REPLACED", "MISSING", "OPTIONAL"}
         ]
         if any(
             _needs_finalized_bank_status_reconciliation(document)

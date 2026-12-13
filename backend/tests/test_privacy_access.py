@@ -66,6 +66,13 @@ class Collection:
                 return SimpleNamespace(matched_count=1)
         return SimpleNamespace(matched_count=0)
 
+    async def update_one(self, query, update):
+        for row in self.rows:
+            if self.matches(row, query):
+                row.update(deepcopy(update.get("$set", {})))
+                return SimpleNamespace(matched_count=1)
+        return SimpleNamespace(matched_count=0)
+
 
 @pytest.fixture
 def case_client():
@@ -78,11 +85,13 @@ def case_client():
         ]),
         "customers": Collection([
             {"_id": "customer-a", "fullName": "Applicant A"},
-            {"_id": "customer-b", "fullName": "Applicant B"},
+            {"_id": "customer-b", "fullName": "Applicant B", "nationality": "USA"},
         ]),
         "visatypes": Collection([{"_id": "visa-1", "name": "Synthetic visa", "visa_type": "FOREIGN_VISA", "active": True}]),
         "visarequirements": Collection([{"_id": "requirement-1", "visaTypeId": "visa-1", "status": "ACTIVE", "required": True, "weight": 100}]),
         "documents": Collection([]),
+        "verifications": Collection([]),
+        "visaconditionalrequirements": Collection([]),
         "counters": Collection([]),
     }
     principal = {"id": "staff-a", "email": "staff@example.test", "role": "STAFF"}

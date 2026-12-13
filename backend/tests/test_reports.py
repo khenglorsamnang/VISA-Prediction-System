@@ -149,41 +149,21 @@ def test_report_statistics_marks_completed_verification_verified_with_bank_state
     assert report_application["score"] == 82.39
 
 
-def test_dashboard_and_reports_use_the_same_application_verification_status():
+def test_dashboard_and_reports_share_verified_status_and_readiness_with_missing_documents():
     database = Database()
     requirements = [
         {
             "requirementId": f"requirement-{index}",
             "visaTypeId": "visa-1",
             "status": "ACTIVE",
-            "code": "bank_statement" if index == 0 else f"document_{index}",
-            "documentType": "BANK_STATEMENT" if index == 0 else "OTHER_SUPPORTING_DOCUMENTS",
+            "code": f"document_{index}",
+            "documentType": "OTHER_SUPPORTING_DOCUMENTS",
             "name": f"Requirement {index}",
             "required": True,
             "weight": 5,
         }
         for index in range(8)
     ]
-    requirements.extend(
-        [
-            {
-                "requirementId": "missing-required",
-                "visaTypeId": "visa-1",
-                "status": "ACTIVE",
-                "name": "Missing required evidence",
-                "required": True,
-                "weight": 5,
-            },
-            {
-                "requirementId": "optional-evidence",
-                "visaTypeId": "visa-1",
-                "status": "ACTIVE",
-                "name": "Optional evidence",
-                "required": False,
-                "weight": 5,
-            },
-        ]
-    )
     database["visaapplications"].rows.append(
         {
             "_id": "application-1",
@@ -199,13 +179,24 @@ def test_dashboard_and_reports_use_the_same_application_verification_status():
     database["documents"].rows.extend(
         [
             {
-                "_id": "passport-1",
+                "_id": f"passport-{index}",
                 "applicationId": "application-1",
                 "requirementId": f"requirement-{index}",
-                "status": "VERIFIED" if index == 0 else "UPLOADED",
-                "ocrStatus": "OCR_COMPLETED" if index == 0 else None,
+                "status": "VERIFIED",
+                "ocrStatus": "OCR_COMPLETED",
             }
-            for index in range(8)
+            for index in range(5)
+        ]
+    )
+    database["documents"].rows.extend(
+        [
+            {
+                "_id": f"missing-{index}",
+                "applicationId": "application-1",
+                "requirementId": f"requirement-{index}",
+                "status": "MISSING",
+            }
+            for index in range(5, 8)
         ]
     )
     database["visarequirements"].rows.extend(requirements)
@@ -218,33 +209,24 @@ def test_dashboard_and_reports_use_the_same_application_verification_status():
             "results": [
                 {
                     "requirementId": f"requirement-{index}",
-                    "status": "NEEDS_REVIEW" if index == 0 else "UPLOADED",
+                    "status": "VERIFIED",
                     "documentIds": [f"passport-{index}"],
                     "documentStatuses": [
                         {
                             "documentId": f"passport-{index}",
-                            "status": "VERIFIED" if index == 0 else "UPLOADED",
-                            **(
-                                {"assessmentStatus": "UPLOADED"}
-                                if index
-                                else {}
-                            ),
+                            "status": "VERIFIED",
                         }
                     ],
                 }
-                for index in range(8)
+                for index in range(5)
             ]
             + [
                 {
-                    "requirementId": "missing-required",
+                    "requirementId": f"requirement-{index}",
                     "status": "MISSING",
                     "documentIds": [],
-                },
-                {
-                    "requirementId": "optional-evidence",
-                    "status": "OPTIONAL",
-                    "documentIds": [],
-                },
+                }
+                for index in range(5, 8)
             ],
         }
     )
@@ -278,6 +260,16 @@ def test_dashboard_and_reports_use_the_same_application_verification_status():
         ]
         == "VERIFIED"
     )
-    assert report_application["score"] == 91.57
+    assert report_application["score"] == 62.5
+    assert dashboard_application["documentReadiness"] == 62.5
+    assert dashboard_data["metrics"]["averageReadinessScore"] == 62.5
+    assert report_application["documentCount"] == 5
+    assert len(dashboard_application["documentVerification"]) == 5
+    assert dashboard_data["metrics"]["totalDocuments"] == 5
+    assert dashboard_data["metrics"]["verifiedDocuments"] == 5
+    assert report_application["missingRequiredDocuments"] == [
+        {"requirementId": f"requirement-{index}", "name": f"Requirement {index}"}
+        for index in range(5, 8)
+    ]
     assert dashboard_data["metrics"]["verifiedApplications"] == 1
     assert dashboard_data["metrics"]["approvedApplications"] == 0

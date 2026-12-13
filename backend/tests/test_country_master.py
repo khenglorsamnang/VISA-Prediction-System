@@ -53,11 +53,13 @@ def test_country_master_covers_iso_3166_1_without_duplicates():
             for country in COUNTRY_MASTER
             if country["isoCode"] == code
         )
-        for code in ("JP", "KH", "HK")
+        for code in ("JP", "KH", "HK", "IN", "ID")
     } == {
         "JP": "Japan",
         "KH": "Cambodia",
         "HK": "Hong Kong",
+        "IN": "India",
+        "ID": "Indonesia",
     }
 
 

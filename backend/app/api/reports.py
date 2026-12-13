@@ -17,7 +17,7 @@ from ..services.application_verification_status import (
     application_verification_status,
     latest_verifications_by_application,
 )
-from ..services.assessment_context import application_requirements
+from ..services.assessment_context import application_requirements, canonical_summary
 from .dependencies import get_mongo_database
 from .mongo_helpers import public_document
 
@@ -55,7 +55,7 @@ async def _report_rows(
             for item in await database["visatypes"].find({}).to_list(length=None)
         }
         documents = await database["documents"].find(
-            {"status": {"$nin": ["DELETED", "REPLACED"]}}
+            {"status": {"$nin": ["DELETED", "REPLACED", "MISSING", "OPTIONAL"]}}
         ).to_list(length=None)
         verifications = await database["verifications"].find({}).to_list(length=None)
         configured_requirements = await database["visarequirements"].find(
@@ -96,6 +96,12 @@ async def _report_rows(
         application_documents = documents_by_application.get(
             str(application.get("_id") or ""), []
         )
+        application_documents = [
+            item
+            for item in application_documents
+            if str(item.get("status") or "").upper()
+            not in {"DELETED", "REPLACED", "MISSING", "OPTIONAL"}
+        ]
         application_id = str(application.get("_id") or "")
         visa_type_id = application.get("visaTypeId") or application.get("visaType")
         if isinstance(visa_type_id, dict):
@@ -104,10 +110,11 @@ async def _report_rows(
             application,
             requirements_by_visa_type.get(str(visa_type_id or ""), []),
         )
+        latest_verification = latest_verifications.get(application_id)
         verification_status = application_verification_status(
             application,
             application_documents,
-            latest_verifications.get(application_id),
+            latest_verification,
             application_requirement_set,
         )
         report_dates = []
@@ -125,13 +132,27 @@ async def _report_rows(
                 if parsed_date is not None:
                     report_dates.append(parsed_date)
         report_status = verification_status.lower()
-        score = (
-            application.get("completenessScore")
-            or application.get("documentAssessmentScore")
+        not_applicable = {
+            str(item.get("requirementId") or "")
+            for item in (latest_verification or {}).get("results") or []
+            if item.get("conditional") and item.get("status") == "NOT_APPLICABLE"
+        }
+        assessment = canonical_summary(
+            application,
+            application_requirement_set,
+            application_documents,
+            not_applicable,
         )
-        readiness = application.get("documentReadiness")
-        if readiness is not None:
-            score = readiness
+        score = assessment.get("documentAssessmentScore")
+        if not application_requirement_set and not application.get("requirementSnapshot"):
+            # Legacy/unconfigured applications have no source data for a fresh
+            # requirement-weighted calculation; retain their last stored score.
+            score = (
+                application.get("documentReadiness")
+                if application.get("documentReadiness") is not None
+                else application.get("completenessScore")
+                or application.get("documentAssessmentScore")
+            )
         try:
             score = float(score) if score is not None else None
         except (TypeError, ValueError):
@@ -147,6 +168,12 @@ async def _report_rows(
         result["verificationStatus"] = verification_status
         result["reportStatus"] = report_status
         result["score"] = score
+        result["documentReadiness"] = score
+        result["completenessScore"] = score
+        result["documentAssessmentScore"] = score
+        result["missingRequiredDocuments"] = assessment.get(
+            "missingRequiredDocuments", []
+        )
         result["reportDate"] = (
             latest_date.isoformat()
             if isinstance(latest_date, datetime)

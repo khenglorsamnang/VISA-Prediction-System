@@ -15,11 +15,23 @@ from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from ..core.errors import APIError
+from ..services.application_verification_status import (
+    application_verification_status,
+    latest_verifications_by_application,
+)
 from ..services.application_ids import generate_application_id
+from ..services.assessment_context import application_requirements, canonical_summary
 from ..services.business_rules import _is_cambodian
+from ..services.document_applicability import (
+    applicable_document_requirements,
+    calculate_applicant_age,
+    required_applicant_condition_fields_for_applicant,
+)
 from ..services.evidence_scoring import SCORING_FIELDS, normalize_scoring_fields
 from ..services.policy_profiles import requirement_snapshot
+from ..services.visa_code import normalize_visa_code_payload
 from . import requirements as requirements_api
+from .conditional_requirements import matching_rule_requirements
 from .dependencies import get_current_principal, get_mongo_database, require_roles
 from .mongo_helpers import id_query, public_document, reference_query
 
@@ -37,9 +49,16 @@ VISA_FIELDS = (
     "category",
     "categoryCode",
     "entryType",
+    "allowedStayType",
+    "durationType",
     "validity",
     "validityDays",
+    "allowedStayValue",
+    "allowedStayUnit",
+    "allowedStayCode",
     "allowedStayDays",
+    "allowedStayMonths",
+    "visaFormat",
     "visaClass",
     "applicantNationality",
     "officialSourceUrl",
@@ -49,6 +68,11 @@ VISA_FIELDS = (
     "active",
 )
 VISA_TYPE_VALUES = frozenset({"FOREIGN_VISA", "KHMER_VISA"})
+VISA_CODE_COUNTRY_PATTERN = re.compile(
+    r"^VISA-([A-Z]{2})(?=$|[^A-Z])",
+    re.IGNORECASE,
+)
+CHINA_VISA_GENDERS = frozenset({"male", "female"})
 
 APPLICANT_INPUT_TYPES = {
     "text",
@@ -90,6 +114,67 @@ def _public_visa_type(visa_type: dict[str, Any]) -> dict[str, Any]:
     return serialized
 
 
+def _positive_integer_value(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    if isinstance(value, float):
+        return int(value) if math.isfinite(value) and value.is_integer() and value > 0 else None
+    if isinstance(value, str) and re.fullmatch(r"\d+", value.strip()):
+        parsed = int(value.strip())
+        return parsed if parsed > 0 else None
+    return None
+
+
+def _normalize_allowed_stay_fields(payload: dict[str, Any]) -> None:
+    structured_fields = (
+        "allowedStayValue",
+        "allowedStayUnit",
+        "allowedStayCode",
+    )
+    if any(
+        field in payload
+        and payload[field] is not None
+        and str(payload[field]).strip() != ""
+        for field in structured_fields
+    ):
+        return
+
+    days = _positive_integer_value(payload.get("allowedStayDays"))
+    months = _positive_integer_value(payload.get("allowedStayMonths"))
+    if days is not None and payload.get("allowedStayMonths") is None:
+        payload.update(
+            {
+                "allowedStayValue": days,
+                "allowedStayUnit": "D",
+                "allowedStayCode": f"{days}D",
+                "allowedStayType": payload.get("allowedStayType") or "FIXED",
+            }
+        )
+    elif months is not None and payload.get("allowedStayDays") is None:
+        payload.update(
+            {
+                "allowedStayValue": months,
+                "allowedStayUnit": "M",
+                "allowedStayCode": f"{months}M",
+                "allowedStayType": payload.get("allowedStayType") or "FIXED",
+            }
+        )
+    elif (
+        payload.get("allowedStayType") == "DISCRETIONARY"
+        and payload.get("allowedStayDays") is None
+        and payload.get("allowedStayMonths") is None
+    ):
+        payload.update(
+            {
+                "allowedStayValue": None,
+                "allowedStayUnit": "EMBASSY_DETERMINED",
+                "allowedStayCode": "DIS",
+            }
+        )
+
+
 def _visa_type_is_active(visa_type: dict[str, Any]) -> bool:
     active = visa_type.get("active")
     if isinstance(active, bool):
@@ -100,22 +185,68 @@ def _visa_type_is_active(visa_type: dict[str, Any]) -> bool:
     return not status or status == "active"
 
 
+def _country_is_active(country: dict[str, Any]) -> bool:
+    active = country.get("active")
+    if isinstance(active, bool):
+        return active
+    if active is not None:
+        return str(active).strip().casefold() in {"true", "1", "yes", "active"}
+    return True
+
+
+def _visa_code_country_code(visa_code: str) -> str:
+    match = VISA_CODE_COUNTRY_PATTERN.match(str(visa_code or "").strip())
+    return match.group(1).upper() if match else ""
+
+
+async def _visa_code_country_conflict_error(
+    database: AsyncDatabase,
+    visa_code: str,
+    selected_country: dict[str, Any],
+) -> str | None:
+    country_code = _visa_code_country_code(visa_code)
+    if not country_code:
+        return None
+
+    detected_country = await database["countries"].find_one(
+        {"isoCode": country_code}
+    )
+    if not detected_country or not _country_is_active(detected_country):
+        return None
+
+    selected_country_code = str(selected_country.get("isoCode") or "").upper()
+    if selected_country_code != country_code:
+        return (
+            f"VISA code identifies {country_code}, but the selected country is "
+            f"{selected_country_code or 'not ISO-coded'}"
+        )
+    return None
+
+
 def _visa_code(data: dict[str, Any]) -> str:
     country = re.sub(r"[^A-Z0-9]", "", str(data.get("countryCode") or "XX").upper())
     category = re.sub(r"[^A-Z0-9]", "", str(data.get("categoryCode") or data.get("category") or "GEN").upper())
     return f"VISA-{country}-{category[:8]}-{uuid4().hex[:8].upper()}"
 
 
-def _visa_code_country_prefix_error(
-    visa_code: str, country: dict[str, Any]
-) -> str | None:
-    country_code = str(country.get("isoCode") or "").upper()
-    if not re.fullmatch(r"[A-Z]{2}", country_code):
-        return "Selected country does not have a valid ISO code"
-    prefix = f"VISA-{country_code}-"
-    if not visa_code.upper().startswith(prefix):
-        return f"VISA code must start with {prefix} for the selected country"
-    return None
+def _is_china_visa_code(visa_code: Any) -> bool:
+    return str(visa_code or "").strip().upper().startswith("VISA-CN")
+
+
+def _validated_application_gender(
+    payload: dict[str, Any], required: bool
+) -> tuple[str | None, str | None]:
+    raw_gender = payload.get("gender")
+    if raw_gender is None or raw_gender == "":
+        if required:
+            return None, "Gender is required for VISA-CN applications"
+        return None, None
+    if not isinstance(raw_gender, str):
+        return None, "Gender must be male or female"
+    gender = raw_gender.strip().casefold()
+    if gender not in CHINA_VISA_GENDERS:
+        return None, "Gender must be male or female"
+    return (gender if required else None), None
 
 
 async def _visa_code_duplicate_exists(
@@ -285,6 +416,16 @@ def _validate_visa_payload(payload: dict[str, Any], creating: bool = False) -> s
         return "visa_type must be FOREIGN_VISA or KHMER_VISA"
     if "active" in payload and not isinstance(payload["active"], bool):
         return "Active status must be true or false"
+    if (
+        payload.get("durationType") is not None
+        and payload["durationType"] not in {"FIXED", "DISCRETIONARY"}
+    ):
+        return "durationType must be FIXED or DISCRETIONARY"
+    if (
+        payload.get("allowedStayType") is not None
+        and payload["allowedStayType"] not in {"FIXED", "DISCRETIONARY"}
+    ):
+        return "allowedStayType must be FIXED or DISCRETIONARY"
     if "applicantFieldConfiguration" in payload:
         field_error = _validate_applicant_field_configuration(
             payload["applicantFieldConfiguration"]
@@ -292,16 +433,96 @@ def _validate_visa_payload(payload: dict[str, Any], creating: bool = False) -> s
         if field_error:
             return field_error
     if "visaTypeCode" in payload:
-        visa_code = str(payload.get("visaTypeCode") or "").strip()
-        if not visa_code or len(visa_code) > 100 or not re.fullmatch(r"[A-Za-z0-9-]+", visa_code):
-            return "VISA code must contain only letters, numbers, and hyphens"
-    for field in ("validityDays", "allowedStayDays"):
+        visa_code = payload.get("visaTypeCode")
+        if not isinstance(visa_code, str) or not visa_code.strip():
+            return "VISA code is required"
+    for field in ("validityDays",):
         if field in payload and payload[field] is not None:
             try:
                 if int(payload[field]) < 0:
                     return f"{field} cannot be negative"
             except (TypeError, ValueError):
                 return f"{field} must be a non-negative integer"
+    if "allowedStayDays" in payload and payload["allowedStayDays"] is not None:
+        if _positive_integer_value(payload["allowedStayDays"]) is None:
+            return "allowedStayDays must be a positive integer"
+    if "allowedStayMonths" in payload and payload["allowedStayMonths"] is not None:
+        allowed_stay_months = _positive_integer_value(
+            payload["allowedStayMonths"]
+        )
+        if allowed_stay_months is None:
+            return "allowedStayMonths must be a positive integer"
+
+    structured_stay_fields = (
+        "allowedStayValue",
+        "allowedStayUnit",
+        "allowedStayCode",
+    )
+    has_structured_stay = any(
+        field in payload
+        and payload[field] is not None
+        and str(payload[field]).strip() != ""
+        for field in structured_stay_fields
+    )
+    if has_structured_stay:
+        if not all(field in payload for field in structured_stay_fields):
+            return (
+                "allowedStayValue, allowedStayUnit, and allowedStayCode "
+                "must be provided together"
+            )
+        unit = str(payload["allowedStayUnit"] or "").strip().upper()
+        code = str(payload["allowedStayCode"] or "").strip().upper()
+        value = payload["allowedStayValue"]
+        if unit == "EMBASSY_DETERMINED":
+            if value is not None or code != "DIS":
+                return "Embassy-determined allowed stay must use null and DIS"
+            if payload.get("allowedStayType") not in (None, "DISCRETIONARY"):
+                return "Embassy-determined allowed stay must be DISCRETIONARY"
+            if (
+                payload.get("allowedStayDays") is not None
+                or payload.get("allowedStayMonths") is not None
+            ):
+                return "Embassy-determined allowed stay cannot include a numeric value"
+        else:
+            if unit not in {"D", "M", "Y"}:
+                return "allowedStayUnit must be D, M, Y, or EMBASSY_DETERMINED"
+            numeric_value = _positive_integer_value(value)
+            if numeric_value is None:
+                return "allowedStayValue must be a positive integer"
+            code_match = re.fullmatch(r"(\d+)([DMY])", code)
+            if (
+                not code_match
+                or int(code_match.group(1)) != numeric_value
+                or code_match.group(2) != unit
+            ):
+                return "allowedStayCode must match allowedStayValue and allowedStayUnit"
+            if payload.get("allowedStayType") not in (None, "FIXED"):
+                return "Fixed allowed stay must use allowedStayType FIXED"
+            legacy_days = payload.get("allowedStayDays")
+            if legacy_days is not None and (
+                unit != "D"
+                or _positive_integer_value(legacy_days) != numeric_value
+            ):
+                return "allowedStayDays must match the structured allowed stay"
+            legacy_months = payload.get("allowedStayMonths")
+            if legacy_months is not None and (
+                unit != "M"
+                or _positive_integer_value(legacy_months) != numeric_value
+            ):
+                return "allowedStayMonths must match the structured allowed stay"
+    if (
+        payload.get("allowedStayDays") is not None
+        and payload.get("allowedStayMonths") is not None
+    ):
+        return "Specify allowedStayDays or allowedStayMonths, not both"
+    if (
+        payload.get("allowedStayType") == "DISCRETIONARY"
+        and (
+            payload.get("allowedStayDays") is not None
+            or payload.get("allowedStayMonths") is not None
+        )
+    ):
+        return "Discretionary allowed stay cannot include a numeric value"
     return None
 
 
@@ -347,6 +568,10 @@ async def _save_visa_and_requirements(
         normalized_visa_type = _normalize_visa_type(visa_payload["visa_type"])
         if normalized_visa_type is not None:
             visa_payload["visa_type"] = normalized_visa_type
+    visa_code_error = normalize_visa_code_payload(visa_payload)
+    if visa_code_error:
+        return JSONResponse(status_code=400, content={"message": visa_code_error})
+    _normalize_allowed_stay_fields(visa_payload)
     error_message = _validate_visa_payload(visa_payload, creating=visa_type_id is None)
     if error_message:
         return JSONResponse(status_code=400, content={"message": error_message})
@@ -416,22 +641,30 @@ async def _save_visa_and_requirements(
             current_visa = await visa_collection.find_one(id_query(visa_type_id))
             if not current_visa:
                 return JSONResponse(status_code=404, content={"message": "Visa type not found"})
-        visa_code = str(
-            visa_payload.get("visaTypeCode")
-            or (current_visa or {}).get("visaTypeCode")
-            or (
-                _visa_code({**visa_payload, "countryCode": country.get("isoCode", "")})
-                if not current_visa
-                else ""
-            )
-        ).strip().upper()
+        if "visaTypeCode" in visa_payload:
+            visa_code = visa_payload["visaTypeCode"].strip()
+        else:
+            visa_code = str(
+                (current_visa or {}).get("visaTypeCode")
+                or (
+                    _visa_code(
+                        {**visa_payload, "countryCode": country.get("isoCode", "")}
+                    )
+                    if not current_visa
+                    else ""
+                )
+            ).strip()
         if not visa_code:
             return JSONResponse(
                 status_code=400, content={"message": "VISA code is required"}
             )
-        prefix_error = _visa_code_country_prefix_error(visa_code, country)
-        if prefix_error:
-            return JSONResponse(status_code=400, content={"message": prefix_error})
+        country_code_error = await _visa_code_country_conflict_error(
+            database, visa_code, country
+        )
+        if country_code_error:
+            return JSONResponse(
+                status_code=400, content={"message": country_code_error}
+            )
         visa_payload["visaTypeCode"] = visa_code
         visa_payload["countryCode"] = str(country.get("isoCode") or "").upper()
         if await _visa_code_duplicate_exists(
@@ -505,6 +738,10 @@ async def _save_visa_and_requirements(
                     "name": name,
                     "code": str(requirement_payload.get("code") or name.lower().replace(" ", "_")),
                     "description": requirement_payload.get("description"),
+                    "applicabilityConditions": requirement_payload.get(
+                        "applicabilityConditions",
+                        (existing or {}).get("applicabilityConditions", {}),
+                    ),
                     **(
                         {"documentType": requirement_payload["documentType"]}
                         if "documentType" in requirement_payload
@@ -667,6 +904,7 @@ async def _save_visa_and_requirements(
                     "category",
                     "employmentSubcategory",
                     "documentConfiguration",
+                    "applicabilityConditions",
                 )
             ):
                 raise _RequirementSaveFailure(
@@ -884,6 +1122,10 @@ async def create_visa_type(
         normalized_visa_type = _normalize_visa_type(payload["visa_type"])
         if normalized_visa_type is not None:
             payload["visa_type"] = normalized_visa_type
+    visa_code_error = normalize_visa_code_payload(payload)
+    if visa_code_error:
+        return JSONResponse(status_code=400, content={"message": visa_code_error})
+    _normalize_allowed_stay_fields(payload)
     error_message = _validate_visa_payload(payload, creating=True)
     if error_message:
         return JSONResponse(status_code=400, content={"message": error_message})
@@ -893,13 +1135,18 @@ async def create_visa_type(
         country = await database["countries"].find_one(id_query(str(country_id)))
         if not country:
             return JSONResponse(status_code=400, content={"message": "Country not found"})
-        visa_code = str(
-            payload.get("visaTypeCode")
-            or _visa_code({**payload, "countryCode": country.get("isoCode", "")})
-        ).strip().upper()
-        prefix_error = _visa_code_country_prefix_error(visa_code, country)
-        if prefix_error:
-            return JSONResponse(status_code=400, content={"message": prefix_error})
+        visa_code = (
+            payload["visaTypeCode"].strip()
+            if "visaTypeCode" in payload
+            else _visa_code({**payload, "countryCode": country.get("isoCode", "")})
+        )
+        country_code_error = await _visa_code_country_conflict_error(
+            database, visa_code, country
+        )
+        if country_code_error:
+            return JSONResponse(
+                status_code=400, content={"message": country_code_error}
+            )
         if await _visa_code_duplicate_exists(database["visatypes"], visa_code):
             return JSONResponse(
                 status_code=409,
@@ -944,6 +1191,10 @@ async def update_visa_type(
         normalized_visa_type = _normalize_visa_type(payload["visa_type"])
         if normalized_visa_type is not None:
             payload["visa_type"] = normalized_visa_type
+    visa_code_error = normalize_visa_code_payload(payload)
+    if visa_code_error:
+        return JSONResponse(status_code=400, content={"message": visa_code_error})
+    _normalize_allowed_stay_fields(payload)
     error_message = _validate_visa_payload(payload)
     if error_message:
         return JSONResponse(status_code=400, content={"message": error_message})
@@ -972,13 +1223,17 @@ async def update_visa_type(
             if not country:
                 return JSONResponse(status_code=400, content={"message": "Country not found"})
         if "visaTypeCode" in payload:
-            updated["visaTypeCode"] = str(payload["visaTypeCode"]).strip().upper()
+            updated["visaTypeCode"] = payload["visaTypeCode"].strip()
         if "countryId" in payload or "visaTypeCode" in payload:
-            prefix_error = _visa_code_country_prefix_error(
-                str(updated.get("visaTypeCode") or ""), country or {}
+            country_code_error = await _visa_code_country_conflict_error(
+                database,
+                str(updated.get("visaTypeCode") or ""),
+                country or {},
             )
-            if prefix_error:
-                return JSONResponse(status_code=400, content={"message": prefix_error})
+            if country_code_error:
+                return JSONResponse(
+                    status_code=400, content={"message": country_code_error}
+                )
             if await _visa_code_duplicate_exists(
                 collection, str(updated["visaTypeCode"]), current.get("_id")
             ):
@@ -1186,14 +1441,26 @@ async def delete_visa_type(
     return JSONResponse(content={"message": "Visa type deleted"})
 
 
+def _with_points(missing, requirements):
+    points = {
+        str(r.get("requirementId") or r.get("_id")):
+            r.get("maximumEarnedPoints") or r.get("weight") or 0
+        for r in requirements
+    }
+    return [{**m, "points": points.get(str(m.get("requirementId")), 0)} for m in missing]
+
+
 async def _enrich_application(
     database: AsyncDatabase, application: dict[str, Any]
 ) -> dict[str, Any]:
     application_id = str(application.get("_id") or "")
+
+    documents: list[dict[str, Any]] = []
     if application_id:
         documents = await database["documents"].find(
             {"applicationId": application_id}
         ).to_list(length=None)
+
         if any(
             isinstance(document.get("verificationSynchronization"), dict)
             and document["verificationSynchronization"].get("status") == "PENDING"
@@ -1202,38 +1469,129 @@ async def _enrich_application(
             from .documents import _refresh_cross_document_consistency
 
             await _refresh_cross_document_consistency(
-                database, application_id, raise_application_score_errors=True
+                database,
+                application_id,
+                raise_application_score_errors=True,
             )
+
             application = await database["visaapplications"].find_one(
                 {"_id": application["_id"]}
             ) or application
+
+            # Reload documents after synchronization so the assessment
+            # uses the latest persisted document states.
+            documents = await database["documents"].find(
+                {"applicationId": application_id}
+            ).to_list(length=None)
+
     result = public_document(application)
+
     application_number = application.get("application_id") or application.get(
         "applicationNumber"
     )
     if application_number:
         result["applicationNumber"] = str(application_number)
         result["application_id"] = str(application_number)
+
     customer_id = application.get("customer") or application.get("customerId")
     visa_type_id = application.get("visaTypeId") or application.get("visaType")
+
+    if isinstance(customer_id, dict):
+        customer_id = customer_id.get("_id") or customer_id.get("id")
+
+    if isinstance(visa_type_id, dict):
+        visa_type_id = visa_type_id.get("_id") or visa_type_id.get("id")
+
     customer = (
         await database["customers"].find_one(id_query(str(customer_id)))
         if customer_id
         else None
     )
+
     visa_type = (
         await database["visatypes"].find_one(id_query(str(visa_type_id)))
         if visa_type_id
         else None
     )
+
     result["visa_type"] = _normalize_visa_type(application.get("visa_type"))
+
     if result["visa_type"] is None and visa_type:
-        result["visa_type"] = _normalize_visa_type(visa_type.get("visa_type"))
+        result["visa_type"] = _normalize_visa_type(
+            visa_type.get("visa_type")
+        )
+
     result["applicant"] = customer.get("fullName", "") if customer else ""
     result["visaType"] = str(visa_type_id or "")
     result["visaTypeName"] = visa_type.get("name", "") if visa_type else ""
     result["visaTypeId"] = str(visa_type_id or "")
+
+    # Load active configured requirements for legacy applications that
+    # do not contain a requirement snapshot.
+    configured_requirements: list[dict[str, Any]] = []
+
+    if visa_type_id:
+        configured_requirements = await database["visarequirements"].find(
+            {
+                **reference_query("visaTypeId", str(visa_type_id)),
+                "status": "ACTIVE",
+            }
+        ).to_list(length=None)
+
+    requirements = application_requirements(
+        application,
+        configured_requirements,
+    )
+
+    # Use the latest verification result to identify conditional
+    # requirements that were explicitly marked NOT_APPLICABLE.
+    verifications = (
+        await database["verifications"].find(
+            {"applicationId": application_id}
+        ).to_list(length=None)
+        if application_id
+        else []
+    )
+
+    latest_verifications = latest_verifications_by_application(verifications)
+    latest_verification = latest_verifications.get(application_id)
+
+    not_applicable = {
+        str(item.get("requirementId") or "")
+        for item in (latest_verification or {}).get("results") or []
+        if item.get("conditional")
+        and str(item.get("status") or "").upper() == "NOT_APPLICABLE"
+    }
+
+    # Use the same canonical assessment as the applications list endpoint.
+    assessment = canonical_summary(
+        application,
+        requirements,
+        documents,
+        not_applicable,
+    )
+
+    result["missingRequiredDocuments"] = _with_points(assessment.get("missingRequiredDocuments", []), requirements)
+
+    readiness = assessment.get("documentAssessmentScore")
+
+    # Preserve the existing readiness value for legacy applications
+    # that have neither a requirement snapshot nor configured requirements.
+    if not requirements and not application.get("requirementSnapshot"):
+        readiness = (
+            application.get("documentReadiness")
+            if application.get("documentReadiness") is not None
+            else application.get("completenessScore")
+            or application.get("documentAssessmentScore")
+        )
+
+    if readiness is not None:
+        result["documentReadiness"] = readiness
+        result["completenessScore"] = readiness
+        result["documentAssessmentScore"] = readiness
+
     return result
+
 
 
 @applications_router.get("/")
@@ -1249,6 +1607,11 @@ async def list_applications(
 ) -> JSONResponse:
     try:
         applications = await database["visaapplications"].find({}).to_list(length=None)
+        documents = await database["documents"].find({}).to_list(length=None)
+        configured_requirements = await database["visarequirements"].find(
+            {"status": "ACTIVE"}
+        ).to_list(length=None)
+        verifications = await database["verifications"].find({}).to_list(length=None)
         customer_map = {
             str(customer["_id"]): customer
             for customer in await database["customers"].find({}).to_list(length=None)
@@ -1257,6 +1620,14 @@ async def list_applications(
         logger.exception("Could not load applications: %s", error.__class__.__name__)
         raise APIError(503, "Applications are unavailable") from error
 
+    requirements_by_visa_type: dict[str, list[dict[str, Any]]] = {}
+    for requirement in configured_requirements:
+        requirement_visa_type_id = str(requirement.get("visaTypeId") or "")
+        if requirement_visa_type_id:
+            requirements_by_visa_type.setdefault(
+                requirement_visa_type_id, []
+            ).append(requirement)
+    latest_verifications = latest_verifications_by_application(verifications)
     result = []
     for application in applications:
         if application.get("deletedAt"):
@@ -1269,6 +1640,52 @@ async def list_applications(
         if status and str(application.get("status", "")).casefold() != status.casefold():
             continue
         enriched = await _enrich_application(database, application)
+        application_id = str(application.get("_id") or "")
+        application_documents = [
+            item
+            for item in documents
+            if str(item.get("applicationId") or "") == application_id
+        ]
+        visa_reference = application.get("visaTypeId") or application.get("visaType")
+        if isinstance(visa_reference, dict):
+            visa_reference = visa_reference.get("_id") or visa_reference.get("id")
+        requirements = application_requirements(
+            application,
+            requirements_by_visa_type.get(str(visa_reference or ""), []),
+        )
+        latest_verification = latest_verifications.get(application_id)
+        verification_status = application_verification_status(
+            application,
+            application_documents,
+            latest_verification,
+            requirements,
+        )
+        if str(application.get("status") or "").upper() == "SUBMITTED":
+            enriched["verificationStatus"] = verification_status
+        not_applicable = {
+            str(item.get("requirementId") or "")
+            for item in (latest_verification or {}).get("results") or []
+            if item.get("conditional") and item.get("status") == "NOT_APPLICABLE"
+        }
+        assessment = canonical_summary(
+            application,
+            requirements,
+            application_documents,
+            not_applicable,
+        )
+        readiness = assessment.get("documentAssessmentScore")
+        if not requirements and not application.get("requirementSnapshot"):
+            readiness = (
+                application.get("documentReadiness")
+                if application.get("documentReadiness") is not None
+                else application.get("completenessScore")
+                or application.get("documentAssessmentScore")
+            )
+        if readiness is not None:
+            enriched["documentReadiness"] = readiness
+            enriched["completenessScore"] = readiness
+            enriched["documentAssessmentScore"] = readiness
+        enriched["missingRequiredDocuments"] = _with_points(assessment.get("missingRequiredDocuments", []), requirements)
         if search and search.casefold() not in " ".join(
             str(enriched.get(key) or "")
             for key in ("applicationNumber", "applicant", "visaTypeName", "status")
@@ -1324,6 +1741,14 @@ async def create_application(
                     "message": "VISA program must be classified before applications can be created"
                 },
             )
+        requires_gender = _is_china_visa_code(
+            visa_type.get("visaTypeCode") or visa_type.get("visa_code")
+        )
+        gender, gender_error = _validated_application_gender(
+            payload, requires_gender
+        )
+        if gender_error:
+            return JSONResponse(status_code=400, content={"message": gender_error})
         requested_visa_type = payload.get("visa_type")
         if requested_visa_type is not None:
             normalized_requested_type = _normalize_visa_type(requested_visa_type)
@@ -1402,14 +1827,82 @@ async def create_application(
         ).to_list(length=None)
         if not requirements:
             return JSONResponse(status_code=409, content={"message": "Visa type has no active requirements"})
+        raw_applicant_context = payload.get("applicantContext", {})
+        if not isinstance(raw_applicant_context, dict):
+            return JSONResponse(
+                status_code=400,
+                content={"message": "applicantContext must be an object"},
+            )
+        applicant_context = {
+            "gender": str(
+                gender or raw_applicant_context.get("gender") or ""
+            ).strip().casefold(),
+            "maritalStatus": str(
+                raw_applicant_context.get("maritalStatus") or ""
+            ).strip().casefold(),
+            "previousTravelHistory": str(
+                raw_applicant_context.get("previousTravelHistory") or ""
+            ).strip().casefold(),
+            "dateOfBirth": customer.get("dateOfBirth"),
+            "age": calculate_applicant_age(customer.get("dateOfBirth")),
+        }
+        # Rules are stored separately from base requirements.  Load their
+        # conditions here so all condition inputs are mandatory when a rule
+        # needs them, without exposing unrelated documents to the applicant.
+        configured_rules = await database["visaconditionalrequirements"].find(
+            {**reference_query("visaTypeId", str(visa_type["_id"])), "enabled": True}
+        ).to_list(length=None)
+        required_condition_fields = required_applicant_condition_fields_for_applicant(
+            [*requirements, *[
+                {"status": "ACTIVE", "applicabilityConditions": rule.get("conditions") or {}}
+                for rule in configured_rules
+            ]], applicant_context
+        )
+        # These are required inputs for every female VISA-CN application,
+        # even when the administrator has not configured a female-only
+        # document rule.  The frontend exposes them as part of the VISA-CN
+        # workflow, and the API must not silently replace them with defaults.
+        if requires_gender and applicant_context["gender"] == "female":
+            required_condition_fields.update(
+                {"maritalStatus", "previousTravelHistory"}
+            )
+        valid_condition_values = {
+            "gender": {"male", "female"},
+            "maritalStatus": {"single", "married"},
+            "previousTravelHistory": {"yes", "no"},
+        }
+        for field, valid_values in valid_condition_values.items():
+            value = applicant_context[field]
+            if field in required_condition_fields and value not in valid_values:
+                return JSONResponse(
+                    status_code=400,
+                    content={
+                        "message": (
+                            "Complete the applicant information required by "
+                            "document conditions"
+                        )
+                    },
+                )
+            if value and value not in valid_values:
+                return JSONResponse(
+                    status_code=400,
+                    content={"message": f"applicantContext.{field} is invalid"},
+                )
+        rule_requirements, financial_instructions = await matching_rule_requirements(
+            database, visa_type, applicant_context
+        )
+        requirements = [*requirements, *rule_requirements]
+        applicable_requirements = applicable_document_requirements(
+            requirements, applicant_context
+        )
         requirement_snapshots = [
             requirement_snapshot(item) for item in requirements
         ]
         applicable_requirement_ids = payload.get("applicableRequirementIds")
         if applicable_requirement_ids is None:
             applicable_requirement_ids = [
-                str(item.get("requirementId") or item.get("_id") or "")
-                for item in requirement_snapshots
+                str(item.get("_id") or item.get("requirementId") or "")
+                for item in applicable_requirements
             ]
         if not isinstance(applicable_requirement_ids, list):
             return JSONResponse(
@@ -1429,6 +1922,22 @@ async def create_application(
                 status_code=400,
                 content={"message": "Applicable requirement IDs must belong to this VISA type"},
             )
+        eligible_requirement_ids = {
+            str(item.get("_id") or item.get("requirementId") or "")
+            for item in applicable_requirements
+        }
+        if set(applicable_requirement_ids) - eligible_requirement_ids:
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "message": "Applicable requirements include documents whose conditions are not met"
+                },
+            )
+        if len(applicable_requirement_ids) != len(set(applicable_requirement_ids)):
+            return JSONResponse(
+                status_code=400,
+                content={"message": "Applicable requirement IDs must be unique"},
+            )
         now = datetime.now(timezone.utc)
         application_id = await generate_application_id(database, now.year)
         application = {
@@ -1444,6 +1953,7 @@ async def create_application(
             "visaCategory": visa_type.get("category"),
             "requirementSnapshot": requirement_snapshots,
             "applicableRequirementIds": applicable_requirement_ids,
+            "applicableFinancialInstructions": financial_instructions,
             "applicantFieldSnapshot": [
                 dict(field) for field in applicant_fields
             ],
@@ -1461,8 +1971,9 @@ async def create_application(
         }
         if travel_purpose is not None:
             application["travelPurpose"] = travel_purpose.strip()
-        if isinstance(payload.get("applicantContext"), dict):
-            application["applicantContext"] = payload["applicantContext"]
+        if gender:
+            application["gender"] = gender
+        application["applicantContext"] = applicant_context
         await database["visaapplications"].insert_one(application)
     except PyMongoError as error:
         logger.exception("Could not create application: %s", error.__class__.__name__)
@@ -1497,7 +2008,9 @@ async def update_application(
 ) -> JSONResponse:
     allowed = {
         "applicableRequirementIds",
+        "applicantContext",
         "applicantFieldValues",
+        "gender",
         "returnDate",
         "status",
         "travelPurpose",
@@ -1511,6 +2024,49 @@ async def update_application(
         updated = dict(current)
         for field in allowed.intersection(payload):
             updated[field] = payload[field]
+        visa_code = updated.get("visaTypeCode") or updated.get("visa_code")
+        if not visa_code and (
+            "gender" in payload
+            or str(payload.get("status") or "").upper() == "SUBMITTED"
+        ):
+            visa_type_id = updated.get("visaTypeId") or updated.get("visaType")
+            visa_type = (
+                await database["visatypes"].find_one(id_query(str(visa_type_id)))
+                if visa_type_id
+                else None
+            )
+            visa_code = (
+                visa_type.get("visaTypeCode") or visa_type.get("visa_code")
+                if visa_type
+                else ""
+            )
+        requires_gender = _is_china_visa_code(visa_code)
+        if "gender" in payload:
+            gender, gender_error = _validated_application_gender(
+                payload, requires_gender
+            )
+            if gender_error:
+                return JSONResponse(
+                    status_code=400, content={"message": gender_error}
+                )
+            if gender:
+                updated["gender"] = gender
+            else:
+                updated.pop("gender", None)
+        elif not requires_gender:
+            updated.pop("gender", None)
+        if (
+            requires_gender
+            and str(payload.get("status") or "").upper() == "SUBMITTED"
+            and (
+                not isinstance(updated.get("gender"), str)
+                or updated.get("gender") not in CHINA_VISA_GENDERS
+            )
+        ):
+            return JSONResponse(
+                status_code=400,
+                content={"message": "Gender is required for VISA-CN applications"},
+            )
         if "travelPurpose" in payload:
             travel_purpose = payload["travelPurpose"]
             if not isinstance(travel_purpose, str) or len(travel_purpose) > 500:
@@ -1519,6 +2075,35 @@ async def update_application(
                     content={"message": "Travel purpose must be at most 500 characters"},
                 )
             updated["travelPurpose"] = travel_purpose.strip()
+        applicant_context = updated.get("applicantContext") or {}
+        if "applicantContext" in payload:
+            if not isinstance(payload["applicantContext"], dict):
+                return JSONResponse(
+                    status_code=400,
+                    content={"message": "applicantContext must be an object"},
+                )
+            applicant_context = {
+                **applicant_context,
+                **payload["applicantContext"],
+            }
+        if "gender" in payload and gender:
+            applicant_context["gender"] = gender
+        if "applicantContext" in payload or "gender" in payload:
+            applicant_context = {
+                **applicant_context,
+                "gender": str(applicant_context.get("gender") or "").strip().casefold(),
+                "maritalStatus": str(
+                    applicant_context.get("maritalStatus") or ""
+                ).strip().casefold(),
+                "previousTravelHistory": str(
+                    applicant_context.get("previousTravelHistory") or ""
+                ).strip().casefold(),
+            }
+            if applicant_context.get("dateOfBirth"):
+                applicant_context["age"] = calculate_applicant_age(
+                    applicant_context["dateOfBirth"]
+                )
+            updated["applicantContext"] = applicant_context
         if "applicantFieldValues" in payload:
             applicant_field_values = payload["applicantFieldValues"]
             field_error = _validate_applicant_field_values(
@@ -1528,27 +2113,74 @@ async def update_application(
             if field_error:
                 return JSONResponse(status_code=400, content={"message": field_error})
             updated["applicantFieldValues"] = dict(applicant_field_values)
-        if "applicableRequirementIds" in payload:
-            applicable_requirement_ids = payload["applicableRequirementIds"]
-            if not isinstance(applicable_requirement_ids, list):
+        requirement_snapshot = updated.get("requirementSnapshot", [])
+        applicable_context = updated.get("applicantContext") or {}
+        applicable_context = {
+            **applicable_context,
+            "gender": str(
+                applicable_context.get("gender") or updated.get("gender") or ""
+            ).strip().casefold(),
+        }
+        condition_fields = required_applicant_condition_fields_for_applicant(
+            requirement_snapshot, applicable_context
+        )
+        if requires_gender and applicable_context.get("gender") == "female":
+            condition_fields.update({"maritalStatus", "previousTravelHistory"})
+        for field in condition_fields:
+            accepted = {
+                "gender": {"male", "female"},
+                "maritalStatus": {"single", "married"},
+                "previousTravelHistory": {"yes", "no"},
+            }[field]
+            if applicable_context.get(field) not in accepted:
                 return JSONResponse(
                     status_code=400,
-                    content={"message": "applicableRequirementIds must be a list"},
+                    content={
+                        "message": (
+                            "Complete the applicant information required by "
+                            "document conditions"
+                        )
+                    },
                 )
-            known_requirement_ids = {
-                str(item.get("requirementId") or item.get("_id") or "")
-                for item in updated.get("requirementSnapshot", [])
-            }
-            applicable_requirement_ids = [
-                str(requirement_id)
-                for requirement_id in applicable_requirement_ids
-            ]
-            if set(applicable_requirement_ids) - known_requirement_ids:
-                return JSONResponse(
-                    status_code=400,
-                    content={"message": "Applicable requirement IDs must belong to this application"},
-                )
-            updated["applicableRequirementIds"] = applicable_requirement_ids
+        applicable_requirements = applicable_document_requirements(
+            requirement_snapshot, applicable_context
+        )
+        eligible_requirement_ids = {
+            str(item.get("requirementId") or item.get("_id") or "")
+            for item in applicable_requirements
+        }
+        known_requirement_ids = {
+            str(item.get("requirementId") or item.get("_id") or "")
+            for item in requirement_snapshot
+        }
+        requested_ids = payload.get(
+            "applicableRequirementIds",
+            updated.get("applicableRequirementIds", list(eligible_requirement_ids)),
+        )
+        if not isinstance(requested_ids, list):
+            return JSONResponse(
+                status_code=400,
+                content={"message": "applicableRequirementIds must be a list"},
+            )
+        applicable_requirement_ids = [str(item) for item in requested_ids]
+        if set(applicable_requirement_ids) - known_requirement_ids:
+            return JSONResponse(
+                status_code=400,
+                content={"message": "Applicable requirement IDs must belong to this application"},
+            )
+        if set(applicable_requirement_ids) - eligible_requirement_ids:
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "message": "Applicable requirements include documents whose conditions are not met"
+                },
+            )
+        if len(applicable_requirement_ids) != len(set(applicable_requirement_ids)):
+            return JSONResponse(
+                status_code=400,
+                content={"message": "Applicable requirement IDs must be unique"},
+            )
+        updated["applicableRequirementIds"] = applicable_requirement_ids
         if updated.get("travelStartDate") and updated.get("returnDate") and str(updated["returnDate"]) <= str(updated["travelStartDate"]):
             return JSONResponse(status_code=400, content={"message": "Return date must be after travel start date"})
         queue_verification = (
@@ -1596,7 +2228,18 @@ async def update_application(
                     status_code=404, content={"message": "Application not found"}
                 )
             updated = latest
-        elif queue_verification:
+        if str(payload.get("status") or "").upper() == "SUBMITTED":
+            # Submission does not require complete documents. Persist the current
+            # snapshot-based score and missing-required list before returning.
+            from .documents import _refresh_application_score
+
+            await _refresh_application_score(
+                database,
+                updated,
+                raise_on_error=True,
+            )
+            updated = await collection.find_one({"_id": updated["_id"]}) or updated
+        if result.matched_count and queue_verification:
             from .verification import process_submitted_application_verification
 
             background_tasks.add_task(

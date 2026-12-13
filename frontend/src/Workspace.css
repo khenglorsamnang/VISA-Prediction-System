@@ -524,13 +524,13 @@
   min-height: 42px;
 }
 .workspace-ui .vreq-page {
-  --vreq-blue: #126d68;
-  --vreq-navy: var(--workspace-ink);
-  --vreq-ink: var(--workspace-ink);
-  --vreq-muted: var(--workspace-muted);
-  --vreq-border: var(--workspace-line);
-  --vreq-surface: var(--workspace-surface);
-  --vreq-bg: var(--workspace-bg);
+  --vreq-blue: #2563eb;
+  --vreq-navy: #1e293b;
+  --vreq-ink: #1e293b;
+  --vreq-muted: #64748b;
+  --vreq-border: #e2e8f0;
+  --vreq-surface: #fff;
+  --vreq-bg: #f8fafc;
   font-family: inherit;
 }
 .workspace-ui .vreq-page :is(button, input, select, textarea) {
@@ -577,11 +577,18 @@
 }
 .workspace-ui .vreq-page .vreq-create-card,
 .workspace-ui .vreq-page .vreq-list-card {
-  padding: clamp(18px, 2.2vw, 26px);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: clamp(16px, 1.8vw, 22px);
+}
+.workspace-ui .vreq-page .vreq-list-card {
+  border-radius: 12px;
+  box-shadow: none;
 }
 .workspace-ui .vreq-page .vreq-section-heading,
 .workspace-ui .vreq-page .vreq-list-header {
-  margin-bottom: 20px;
+  margin-bottom: 16px;
 }
 .workspace-ui .vreq-page .vreq-section-heading h2,
 .workspace-ui .vreq-page .vreq-list-header h2 {
@@ -638,34 +645,45 @@
   color: var(--workspace-accent);
 }
 .workspace-ui .vreq-page .vreq-table-wrap {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
   overflow-x: auto;
-  border-color: var(--workspace-line);
-  border-radius: 12px;
+  box-sizing: border-box;
+  border-color: #e2e8f0;
+  border-radius: 8px;
 }
 .workspace-ui .vreq-page .vreq-table th {
-  height: 46px;
-  background: var(--workspace-soft);
-  font-size: 11px;
+  height: 44px;
+  background: #f8fafc;
+  color: #64748b;
+  font-size: 12px;
   letter-spacing: 0.04em;
 }
 .workspace-ui .vreq-page .vreq-table td {
-  height: 72px;
-  padding: 11px 15px;
+  height: auto;
+  min-height: 66px;
+  padding: 10px;
   font-size: 13px;
 }
-.workspace-ui .vreq-page .vreq-table tbody tr:nth-child(even) {
-  background: var(--workspace-row-alt);
+.workspace-ui .vreq-page .vreq-table :is(th, td):nth-child(6) {
+  padding-right: 6px;
+  padding-left: 6px;
 }
 .workspace-ui .vreq-page .vreq-table tbody tr:hover {
-  background: var(--workspace-hover);
+  background: #f8fafc;
 }
 .workspace-ui .vreq-page .vreq-code-link {
-  color: var(--workspace-link);
-  font-size: 11px !important;
+  border: 0;
+  padding: 2px 0;
+  color: #1e3a8a;
+  background: transparent;
+  font-size: 12px !important;
+  line-height: 1.45;
 }
 .workspace-ui .vreq-page .vreq-table td small {
-  color: var(--workspace-muted);
-  font-size: 10px;
+  color: #64748b;
+  font-size: 11px;
 }
 .workspace-ui .vreq-page .vreq-type-pill {
   font-size: 10px;
@@ -729,16 +747,16 @@
 .workspace-ui .vreq-page .vreq-filter-dropdown {
   position: relative;
   display: inline-flex;
-  min-width: 142px;
+  min-width: 132px;
   height: 40px;
-  flex: 0 0 auto;
+  flex: 1 1 142px;
   align-items: center;
-  gap: 8px;
-  border: 1px solid var(--workspace-line);
-  border-radius: 10px;
-  padding: 0 11px;
-  background: var(--workspace-surface);
-  color: var(--workspace-muted);
+  gap: 7px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 0 10px;
+  background: #fff;
+  color: #64748b;
   transition:
     border-color 140ms ease,
     box-shadow 140ms ease,
@@ -747,14 +765,19 @@
 .workspace-ui .vreq-page .vreq-filter-dropdown:hover,
 .workspace-ui .vreq-page .vreq-filter-dropdown:focus-within,
 .workspace-ui .vreq-page .vreq-filter-dropdown.is-open {
-  border-color: var(--workspace-focus);
+  border-color: #93c5fd;
+}
+.workspace-ui .vreq-page .vreq-search:focus-within,
+.workspace-ui .vreq-page .vreq-sort-button:hover {
+  border-color: #93c5fd;
+  box-shadow: 0 0 0 3px rgb(37 99 235 / 10%);
 }
 .workspace-ui .vreq-page .vreq-filter-dropdown:focus-within {
-  box-shadow: 0 0 0 3px var(--workspace-soft);
+  box-shadow: 0 0 0 3px rgb(37 99 235 / 12%);
 }
 .workspace-ui .vreq-page .vreq-filter-dropdown-icon {
   flex: 0 0 auto;
-  color: var(--workspace-subtle);
+  color: #64748b;
 }
 .workspace-ui .vreq-page .vreq-filter-trigger {
   display: inline-flex;
@@ -768,7 +791,7 @@
   border-radius: 8px;
   padding: 0;
   background: transparent;
-  color: var(--workspace-ink);
+  color: #334155;
   cursor: pointer;
   font-size: 13px !important;
   font-weight: 550 !important;
@@ -792,7 +815,7 @@
 }
 .workspace-ui .vreq-page .vreq-filter-chevron {
   flex: 0 0 auto;
-  color: var(--workspace-subtle);
+  color: #64748b;
   transition: transform 140ms ease;
 }
 .workspace-ui .vreq-page .vreq-filter-trigger[aria-expanded="true"] .vreq-filter-chevron {
@@ -835,11 +858,11 @@
   max-width: min(260px, calc(100vw - 32px));
   max-height: 260px;
   overflow-y: auto;
-  border: 1px solid var(--workspace-line);
-  border-radius: 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
   padding: 6px;
-  background: var(--workspace-surface);
-  box-shadow: 0 14px 32px rgb(15 23 42 / 16%);
+  background: #fff;
+  box-shadow: 0 8px 20px rgb(15 23 42 / 10%);
 }
 .workspace-ui .vreq-page .vreq-filter-option {
   display: flex;
@@ -849,10 +872,10 @@
   justify-content: space-between;
   gap: 14px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 6px;
   padding: 7px 9px;
   background: transparent;
-  color: var(--workspace-ink);
+  color: #334155;
   cursor: pointer;
   font-size: 13px !important;
   font-weight: 500 !important;
@@ -861,8 +884,15 @@
 }
 .workspace-ui .vreq-page .vreq-filter-option:hover,
 .workspace-ui .vreq-page .vreq-filter-option[aria-pressed="true"] {
-  background: var(--workspace-soft);
-  color: var(--workspace-accent);
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+.workspace-ui .vreq-page .vreq-filter-option > svg {
+  color: #2563eb;
+}
+.workspace-ui .vreq-page .vreq-search,
+.workspace-ui .vreq-page .vreq-sort-button {
+  height: 40px;
 }
 .workspace-ui .vreq-page .vreq-filter-option[aria-pressed="true"] {
   font-weight: 650 !important;
@@ -872,16 +902,27 @@
   outline-offset: -2px;
 }
 @media (max-width: 700px) {
+  .workspace-ui .vreq-page .vreq-toolbar {
+    gap: 8px;
+  }
+  .workspace-ui .vreq-page .vreq-search {
+    width: 100%;
+    flex-basis: 100%;
+  }
   .workspace-ui .vreq-page .vreq-filter-dropdown {
     min-width: 0;
-    flex: 1 1 130px;
+    flex: 1 1 calc(50% - 4px);
+  }
+  .workspace-ui .vreq-page .vreq-sort-button {
+    flex: 1 1 calc(50% - 4px);
+    justify-content: center;
   }
   .workspace-ui .vreq-page .vreq-filter-menu {
     width: 100%;
     min-width: 100%;
   }
 }
-@media (max-width: 1050px) {
+@media (max-width: 1100px) {
   .workspace-ui .vreq-page .vreq-table-wrap {
     overflow-x: auto;
   }
@@ -1355,6 +1396,15 @@
   background-color: var(--workspace-soft);
   color: var(--workspace-accent);
 }
+.workspace-ui.theme-dark .vreq-page {
+  --vreq-blue: #60a5fa;
+  --vreq-navy: var(--workspace-ink);
+  --vreq-ink: var(--workspace-ink);
+  --vreq-muted: var(--workspace-muted);
+  --vreq-border: var(--workspace-line);
+  --vreq-surface: var(--workspace-surface);
+  --vreq-bg: var(--workspace-bg);
+}
 .workspace-ui.theme-dark .vreq-page .vreq-button-secondary,
 .workspace-ui.theme-dark .vreq-page .vreq-button-danger-outline {
   border-color: var(--workspace-line) !important;
@@ -1395,11 +1445,45 @@
 .workspace-ui.theme-dark .vreq-page :is(
   .vreq-table-wrap,
   .vreq-search,
+  .vreq-filter-dropdown,
   .vreq-filter,
   .vreq-sort-button
 ) {
   border-color: var(--workspace-line);
   background: var(--workspace-elevated);
+}
+.workspace-ui.theme-dark .vreq-page .vreq-list-card {
+  background: var(--workspace-surface);
+  box-shadow: none;
+}
+.workspace-ui.theme-dark .vreq-page .vreq-filter-trigger {
+  color: var(--workspace-ink);
+}
+.workspace-ui.theme-dark .vreq-page .vreq-filter-dropdown-icon,
+.workspace-ui.theme-dark .vreq-page .vreq-filter-chevron {
+  color: var(--workspace-muted);
+}
+.workspace-ui.theme-dark .vreq-page .vreq-filter-dropdown:focus-within,
+.workspace-ui.theme-dark .vreq-page .vreq-search:focus-within,
+.workspace-ui.theme-dark .vreq-page .vreq-sort-button:hover {
+  border-color: var(--vreq-blue);
+  box-shadow: 0 0 0 3px rgb(96 165 250 / 12%);
+}
+.workspace-ui.theme-dark .vreq-page .vreq-filter-menu {
+  border-color: var(--workspace-line);
+  background: var(--workspace-surface);
+  box-shadow: 0 10px 24px rgb(0 0 0 / 28%);
+}
+.workspace-ui.theme-dark .vreq-page .vreq-filter-option {
+  color: var(--workspace-ink);
+}
+.workspace-ui.theme-dark .vreq-page .vreq-filter-option:hover,
+.workspace-ui.theme-dark .vreq-page .vreq-filter-option[aria-pressed="true"] {
+  background: var(--workspace-hover);
+  color: var(--workspace-link);
+}
+.workspace-ui.theme-dark .vreq-page .vreq-table {
+  background: var(--workspace-surface);
 }
 .workspace-ui.theme-dark .vreq-page .vreq-table th {
   background: var(--workspace-elevated);
@@ -1408,11 +1492,33 @@
 .workspace-ui.theme-dark .vreq-page .vreq-table td {
   border-color: var(--workspace-line);
 }
+.workspace-ui.theme-dark .vreq-page .vreq-table tbody tr,
 .workspace-ui.theme-dark .vreq-page .vreq-table tbody tr:nth-child(even) {
-  background: var(--workspace-row-alt);
+  background: var(--workspace-surface);
 }
 .workspace-ui.theme-dark .vreq-page .vreq-table tbody tr:hover {
   background: var(--workspace-hover);
+}
+.workspace-ui.theme-dark .vreq-page .vreq-code-link {
+  color: var(--workspace-link);
+}
+
+.workspace-ui.theme-dark .vreq-page .vreq-country-cell,
+.workspace-ui.theme-dark .vreq-page .vreq-purpose-name,
+.workspace-ui.theme-dark .vreq-page .vreq-table-type,
+.workspace-ui.theme-dark .vreq-page .vreq-count {
+  color: var(--workspace-ink);
+}
+.workspace-ui.theme-dark .vreq-page .vreq-purpose-details,
+.workspace-ui.theme-dark .vreq-page .vreq-status.is-inactive {
+  color: var(--workspace-muted);
+}
+.workspace-ui.theme-dark .vreq-page .vreq-status.is-active {
+  color: var(--workspace-success-text);
+}
+.workspace-ui.theme-dark .vreq-page .vreq-table-flag,
+.workspace-ui.theme-dark .vreq-page .vreq-table-flag-fallback {
+  border-color: var(--workspace-line);
 }
 .workspace-ui.theme-dark .vreq-page .vreq-requirement-editor {
   border-color: var(--workspace-line);
@@ -1542,12 +1648,12 @@
 .workspace-ui.theme-dark .vreq-page .vreq-table td {
   font-size: 14px !important;
 }
-.workspace-ui.theme-dark .vreq-page :is(.vreq-type-pill, .vreq-status.is-inactive, .vreq-status.is-optional) {
+.workspace-ui.theme-dark .vreq-page :is(.vreq-type-pill, .vreq-status.is-optional) {
   background: var(--workspace-elevated) !important;
   color: var(--workspace-muted) !important;
 }
 .workspace-ui.theme-dark .vreq-page .vreq-status.is-active {
-  background: var(--workspace-success-bg);
+  background: transparent;
   color: var(--workspace-success-text);
 }
 .workspace-ui.theme-dark .vreq-page .vreq-action-menu {
@@ -1979,9 +2085,6 @@
   min-width: 0;
   max-width: 100%;
 }
-.workspace-ui .vreq-table-wrap {
-  overflow: visible;
-}
 .workspace-ui .application-creator > div > div > section {
   border: 0;
   border-radius: 0;
@@ -2027,6 +2130,7 @@
 .workspace-ui .vreq-table-wrap {
   position: relative;
   min-width: 0;
+  max-width: 100%;
 }
 
 html[lang="km"] .workspace-ui {
@@ -2352,6 +2456,10 @@ html[lang="km"] .workspace-ui :is(
   min-height: 26px;
   font-size: 12px;
   line-height: 1.5;
+}
+
+html[lang="km"] .workspace-ui .vreq-page .vreq-status {
+  min-height: 0;
 }
 
 html[lang="km"] .workspace-ui svg text {

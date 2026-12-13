@@ -7,7 +7,7 @@ from ..api.document_workflow import has_completed_ocr
 from .bank_statement_scoring import calculate_bank_statement_score
 from .document_processing_policy import is_bank_statement_requirement
 
-_INACTIVE_DOCUMENT_STATES = {"DELETED", "REPLACED"}
+_INACTIVE_DOCUMENT_STATES = {"DELETED", "REPLACED", "MISSING", "OPTIONAL"}
 
 
 def bank_requirement_points(

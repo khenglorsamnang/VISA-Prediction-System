@@ -30,6 +30,7 @@ export const isActiveVisaProgram = (visa) => {
 
 export const isCambodianNationality = (nationality) =>
   [
+    "KH",
     "KHM",
     "CAMBODIA",
     "CAMBODIAN",

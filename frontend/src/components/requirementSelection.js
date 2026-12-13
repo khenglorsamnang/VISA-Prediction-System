@@ -484,6 +484,27 @@ export function getRequiredDocumentProgress(requirements, fileStates = {}) {
   };
 }
 
+export function getApplicableDocumentProgress(requirements, fileStates = {}) {
+  const applicable = Array.isArray(requirements) ? requirements : [];
+  const uploaded = applicable.filter((item) =>
+    isRequirementUploaded(fileStates[item._id]),
+  ).length;
+  const required = applicable.filter((item) => item.required);
+  const requiredCompleted = required.filter((item) =>
+    isRequirementUploaded(fileStates[item._id]),
+  ).length;
+  return {
+    totalApplicable: applicable.length,
+    uploaded,
+    remainingRequired: required.length - requiredCompleted,
+    requiredCompleted,
+    requiredTotal: required.length,
+    completionPercentage: applicable.length
+      ? Math.round((uploaded / applicable.length) * 1000) / 10
+      : 100,
+  };
+}
+
 export function toggleExpandedRequirement(currentId, clickedId) {
   return currentId === clickedId ? "" : clickedId;
 }
@@ -764,19 +785,39 @@ export async function fetchRequirementsForSelection(
   visaTypeId,
   isCurrentSelection,
   countryId,
+  applicantContext = {},
 ) {
+  const conditionParams = {
+    ...(applicantContext.gender
+      ? { applicantGender: applicantContext.gender }
+      : {}),
+    ...(applicantContext.age != null
+      ? { applicantAge: applicantContext.age }
+      : {}),
+    ...(applicantContext.maritalStatus
+      ? { maritalStatus: applicantContext.maritalStatus }
+      : {}),
+    ...(applicantContext.previousTravelHistory
+      ? { previousTravelHistory: applicantContext.previousTravelHistory }
+      : {}),
+  };
   const response = await api.get("/requirements", {
     params: {
       visaTypeId,
       ...(countryId ? { countryId } : {}),
+      ...conditionParams,
     },
   });
   if (!isCurrentSelection()) return null;
-  return {
+  const result = {
     requirements: response.data.requirements || [],
     applicantFieldConfiguration:
       response.data.applicantFieldConfiguration || [],
     requirementsConfigurationVersion:
       response.data.requirementsConfigurationVersion ?? 0,
   };
+  if (Array.isArray(response.data.applicableRequirements)) {
+    result.applicableRequirements = response.data.applicableRequirements;
+  }
+  return result;
 }

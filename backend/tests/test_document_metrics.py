@@ -59,6 +59,46 @@ def test_document_metrics_exclude_unsubmitted_optional_requirements_from_score()
     }
 
 
+def test_non_applicable_conditional_documents_do_not_add_score_or_missing_gates():
+    requirements = [
+        {
+            "requirementId": requirement_id,
+            "name": requirement_name,
+            "required": True,
+            "weight": 25,
+        }
+        for requirement_id, requirement_name in (
+            ("passport", "Passport"),
+            ("photo", "Photo 4x6"),
+            ("national-id", "National ID Card"),
+            ("marriage", "Marriage Certificate"),
+            ("travel-history", "Previous Travel Evidence"),
+        )
+    ]
+    documents = [
+        _completed_document(
+            _id=f"{item['requirementId']}-file",
+            requirementId=item["requirementId"],
+            awardedPoints=25,
+        )
+        for item in requirements
+    ]
+
+    summary = summarize_documents(
+        requirements,
+        documents,
+        not_applicable_requirement_ids={"marriage", "travel-history"},
+    )
+
+    assert [
+        item["requirementId"] for item in summary["requirementScores"]
+    ] == ["passport", "photo", "national-id"]
+    assert summary["totalRequiredDocuments"] == 3
+    assert summary["maximumPoints"] == 75
+    assert summary["earnedPoints"] == 75
+    assert summary["missingRequiredDocuments"] == []
+
+
 def test_document_metrics_score_uploaded_ordinary_evidence_without_ocr():
     summary = summarize_documents(
         [

@@ -8,7 +8,7 @@
     "build": "vite build",
     "lint": "oxlint",
     "test:i18n": "node --test tests/i18n-completeness.test.js",
-    "test:requirements": "node --test tests/requirementSelection.test.js tests/documentPreview.test.js tests/visaDocumentChecklist.test.js tests/documentRequirementRows.test.js tests/userRoles.test.js tests/requirementDrafts.test.js tests/countryDropdownUtils.test.js",
+    "test:requirements": "node --test tests/requirementSelection.test.js tests/documentPreview.test.js tests/visaDocumentChecklist.test.js tests/documentRequirementRows.test.js tests/userRoles.test.js tests/requirementDrafts.test.js tests/countryDropdownUtils.test.js tests/documentApplicability.test.js tests/applicationGender.test.js",
     "preview": "vite preview"
   },
   "dependencies": {

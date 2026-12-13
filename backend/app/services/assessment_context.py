@@ -14,6 +14,8 @@ from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from .document_applicability import applicable_document_requirements, calculate_applicant_age
+
 LEGACY_FEATURE_SCHEMA = "visa-legacy-v1"
 ABA_FEATURE_SCHEMA = "visa-aba-evidence-v1"
 BANK_TRANSACTION_THRESHOLD_RESOLVER_VERSION = 2
@@ -57,9 +59,22 @@ def applicable_requirement_ids(
     application: dict[str, Any],
     requirements: list[dict[str, Any]],
 ) -> set[str]:
+    applicant_context = dict(application.get("applicantContext") or {})
+    applicant_context.setdefault("gender", application.get("gender") or "")
+    applicant_context.setdefault(
+        "dateOfBirth", applicant_context.get("dateOfBirth") or application.get("dateOfBirth")
+    )
+    if applicant_context.get("age") is None:
+        applicant_context["age"] = calculate_applicant_age(
+            applicant_context.get("dateOfBirth")
+        )
+    for field in ("gender", "maritalStatus", "previousTravelHistory"):
+        applicant_context[field] = str(applicant_context.get(field) or "").strip().casefold()
+
+    applicable = applicable_document_requirements(requirements, applicant_context)
     requirement_ids = {
         str(row.get("requirementId") or row.get("_id") or "")
-        for row in requirements
+        for row in applicable
         if isinstance(row, dict)
     }
     configured_ids = application.get("applicableRequirementIds")

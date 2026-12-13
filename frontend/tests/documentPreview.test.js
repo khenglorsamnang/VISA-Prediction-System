@@ -217,7 +217,7 @@ test("review items use persisted documents and show missing records without a pr
   );
 });
 
-test("review summary counts persisted required uploads and flags manual review independently", () => {
+test("review summary reports missing required uploads without blocking submission", () => {
   const reviewItems = [
     {
       status: "UPLOADED",
@@ -251,7 +251,11 @@ test("review summary counts persisted required uploads and flags manual review i
     completedRequiredCount: 1,
     missingRequiredItems: [reviewItems[1]],
     manualReviewItems: [reviewItems[2]],
-    canSubmit: false,
+    maximumRequiredPoints: 0,
+    missingRequiredPoints: 0,
+    documentCompletenessPercentage: 50,
+    documentsComplete: false,
+    canSubmit: true,
   });
 });
 
@@ -270,6 +274,43 @@ test("review summary permits submission only when all required documents are per
   ];
 
   assert.equal(getApplicationReviewSummary(reviewItems).canSubmit, true);
+  assert.equal(getApplicationReviewSummary(reviewItems).documentsComplete, true);
+});
+
+test("missing required document points are counted once from Management weights", () => {
+  const summary = getApplicationReviewSummary([
+    {
+      key: "passport-missing",
+      status: "MISSING",
+      requirement: { _id: "passport", required: true, maximumEarnedPoints: 15 },
+      document: null,
+    },
+    {
+      key: "photo-1",
+      status: "UPLOADED",
+      requirement: { _id: "photo", required: true, weight: 5 },
+      document: { _id: "photo-file-1" },
+    },
+    {
+      key: "photo-2",
+      status: "UPLOADED",
+      requirement: { _id: "photo", required: true, weight: 5 },
+      document: { _id: "photo-file-2" },
+    },
+    {
+      key: "optional",
+      status: "OPTIONAL",
+      requirement: { _id: "optional", required: false, weight: 90 },
+      document: null,
+    },
+  ]);
+
+  assert.equal(summary.requiredCount, 2);
+  assert.equal(summary.completedRequiredCount, 1);
+  assert.equal(summary.maximumRequiredPoints, 20);
+  assert.equal(summary.missingRequiredPoints, 15);
+  assert.equal(summary.documentCompletenessPercentage, 50);
+  assert.equal(summary.canSubmit, true);
 });
 
 test("legacy OCR failures do not turn an ordinary uploaded file into a review blocker", () => {
@@ -414,7 +455,7 @@ test("uploaded review sections omit unuploaded documents and empty categories", 
       ...sections[0].items,
       ...sections[1].subcategories.flatMap(({ items }) => items),
       ...sections[2].items,
-    ]).canSubmit,
+    ]).documentsComplete,
     false,
   );
 });

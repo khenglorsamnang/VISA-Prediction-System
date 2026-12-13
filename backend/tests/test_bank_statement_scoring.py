@@ -2294,6 +2294,7 @@ def test_bank_penalty_controls_and_destination_balance_rules_are_configurable():
     assert policy["bank_statement_scoring"]["require_source_evidence_for_confirmation"] is False
     assert policy["bank_statement_scoring"]["minimum_source_review_notes_length"] == 12
     assert configured_bank_balance_requirement(policy, "Australia", "Cambodian") == 5000
+    assert configured_bank_balance_requirement(policy, "Australia", "KH") == 5000
     assert configured_bank_balance_requirement(policy, "Australia", "French") == 4500
     assert configured_bank_balance_requirement(policy, "Australia", "") is None
 

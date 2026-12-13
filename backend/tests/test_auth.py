@@ -158,11 +158,35 @@ class FakeVisaTypesCollection:
         return []
 
 
+class FakeVisaApplicationsCollection:
+    def __init__(self) -> None:
+        self.indexes: list[tuple[object, dict[str, object]]] = []
+
+    async def create_index(self, keys: object, **options: object) -> str:
+        self.indexes.append((keys, options))
+        return str(options.get("name", "fake-index"))
+
+
+class FakeCountriesCollection(FakeVisaApplicationsCollection):
+    def find(self, _query: dict[str, object]) -> "FakeCountriesCollection":
+        return self
+
+    async def to_list(self, length: int | None = None) -> list[dict[str, object]]:
+        assert length is None
+        return []
+
+    async def bulk_write(self, _operations: object, **_options: object) -> object:
+        return type("BulkWriteResult", (), {"upserted_count": 0})()
+
+
 class FakeDatabase:
     def __init__(self) -> None:
         self.users = FakeUsersCollection()
         self.password_reset_tokens = FakePasswordResetTokensCollection()
         self.visa_types = FakeVisaTypesCollection()
+        self.visa_applications = FakeVisaApplicationsCollection()
+        self.countries = FakeCountriesCollection()
+        self.visa_requirements = FakeVisaTypesCollection()
 
     def __getitem__(self, collection_name: str) -> object:
         if collection_name == "users":
@@ -171,6 +195,12 @@ class FakeDatabase:
             return self.password_reset_tokens
         if collection_name == "visatypes":
             return self.visa_types
+        if collection_name == "visaapplications":
+            return self.visa_applications
+        if collection_name == "countries":
+            return self.countries
+        if collection_name == "visarequirements":
+            return self.visa_requirements
         raise AssertionError(f"Unexpected collection: {collection_name}")
 
 

@@ -110,6 +110,78 @@ def test_application_status_does_not_promote_verified_to_approved():
     assert status == "VERIFIED"
 
 
+def test_three_verified_uploads_can_be_verified_while_two_required_documents_are_missing():
+    requirements = [
+        {"requirementId": f"req-{index}", "required": True, "points": 10}
+        for index in range(5)
+    ]
+    documents = [
+        {
+            "_id": f"doc-{index}",
+            "requirementId": f"req-{index}",
+            "status": "VERIFIED",
+        }
+        for index in range(3)
+    ]
+    documents.append(
+        {
+            "_id": "missing-row-req-3",
+            "requirementId": "req-3",
+            "status": "MISSING",
+        }
+    )
+
+    assert application_verification_status(
+        {"status": "SUBMITTED", "requirementSnapshot": requirements},
+        documents,
+        requirements=requirements,
+    ) == "VERIFIED"
+    assessment = summarize_documents(requirements, documents)
+    assert assessment["documentAssessmentScore"] == 60
+    assert assessment["missingRequiredDocuments"] == [
+        {"requirementId": "req-3", "name": "Required document"},
+        {"requirementId": "req-4", "name": "Required document"},
+    ]
+
+
+def test_one_pending_upload_keeps_application_pending_even_when_others_are_verified():
+    requirements = [
+        {"requirementId": f"req-{index}", "required": True}
+        for index in range(5)
+    ]
+    documents = [
+        {
+            "_id": f"doc-{index}",
+            "requirementId": f"req-{index}",
+            "status": "PENDING" if index == 1 else "VERIFIED",
+        }
+        for index in range(5)
+    ]
+
+    assert application_verification_status(
+        {"status": "SUBMITTED", "requirementSnapshot": requirements},
+        documents,
+        requirements=requirements,
+    ) == "PENDING"
+
+
+def test_no_uploaded_documents_are_not_verified():
+    assert application_verification_status(
+        {"status": "SUBMITTED"},
+        [
+            {"_id": f"missing-{index}", "status": "MISSING"}
+            for index in range(8)
+        ],
+    ) == "PENDING"
+
+
+def test_submitted_upload_without_a_persisted_verification_result_stays_pending():
+    assert application_verification_status(
+        {"status": "SUBMITTED"},
+        [{"_id": "doc-1", "status": "UPLOADED"}],
+    ) == "PENDING"
+
+
 def test_document_updated_at_does_not_invalidate_verification_result():
     status = application_verification_status(
         {"status": "SUBMITTED"},
@@ -131,7 +203,7 @@ def test_document_updated_at_does_not_invalidate_verification_result():
     assert status == "VERIFIED"
 
 
-def test_submitted_application_with_eight_verified_uploads_ignores_missing_and_optional():
+def test_uploaded_documents_can_be_verified_even_when_required_documents_are_missing():
     requirements = [
         {
             "requirementId": f"requirement-{index}",
@@ -164,7 +236,7 @@ def test_submitted_application_with_eight_verified_uploads_ignores_missing_and_o
             "_id": f"document-{index}",
             "applicationId": "application-1",
             "requirementId": f"requirement-{index}",
-            "status": "VERIFIED" if index == 0 else "UPLOADED",
+            "status": "VERIFIED",
             "updatedAt": "2026-12-06T00:01:00+00:00",
         }
         for index in range(8)
@@ -172,17 +244,12 @@ def test_submitted_application_with_eight_verified_uploads_ignores_missing_and_o
     results = [
         {
             "requirementId": f"requirement-{index}",
-            "status": "NEEDS_REVIEW" if index == 0 else "UPLOADED",
+                    "status": "VERIFIED",
             "documentIds": [f"document-{index}"],
             "documentStatuses": [
                 {
                     "documentId": f"document-{index}",
-                    "status": "VERIFIED" if index == 0 else "UPLOADED",
-                    **(
-                        {"assessmentStatus": "UPLOADED"}
-                        if index != 0
-                        else {}
-                    ),
+                            "status": "VERIFIED",
                 }
             ],
         }

@@ -10,6 +10,14 @@ const applicationsPageSource = readFileSync(
   new URL("../src/pages/ApplicationsPage.jsx", import.meta.url),
   "utf8",
 );
+const applicationReviewStatusSource = readFileSync(
+  new URL("../src/components/applicationReviewStatus.js", import.meta.url),
+  "utf8",
+);
+const appPagesSource = readFileSync(
+  new URL("../src/pages/AppPages.jsx", import.meta.url),
+  "utf8",
+);
 const renderReviewDocument = source.match(
   /const renderReviewDocument = \(item\) => \{[\s\S]*?(?=\n  const steps = \[)/,
 )?.[0];
@@ -50,8 +58,8 @@ test("review checklist shows document names and statuses without explanatory tex
   assert.match(source, /getChecklistDisplayStatus\(item\)/);
   assert.doesNotMatch(source, /Automated verification: \{item\.status\}/);
   assert.doesNotMatch(source, /detailMessages\.map/);
-  assert.match(source, /PENDING_REVIEW/);
-  assert.match(source, /uploadStatusExplanation/);
+  assert.match(applicationReviewStatusSource, /PENDING_REVIEW/);
+  assert.match(appPagesSource, /uploadStatusExplanation/);
 });
 
 test("review summary omits employment and family information sections", () => {

@@ -130,7 +130,7 @@ def _reject_unknown_keys(value: dict[str, Any], allowed: set[str], path: str) ->
 
 def _is_cambodian(nationality: Any) -> bool:
     value = _normalize_country(nationality)
-    return value in {"khm", "cambodian", "cambodia", "cambodian citizen"}
+    return value in {"kh", "khm", "cambodian", "cambodia", "cambodian citizen"}
 
 
 def configured_bank_balance_requirement(

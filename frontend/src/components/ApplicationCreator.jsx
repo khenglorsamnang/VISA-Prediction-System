@@ -7,9 +7,11 @@ import {
   ChevronDown,
   CloudUpload,
   Globe2,
+  Mars,
   MapPin,
   Plus,
   Trash2,
+  Venus,
   X,
 } from "lucide-react";
 import { getRequirementMaxFileSize } from "../pages/pageUtils";
@@ -20,9 +22,24 @@ import {
   getVisaTypeForNationality,
   isVisaType,
 } from "../utils/visaTypes.js";
-import { getCountryDisplayName } from "../pages/countryDropdownUtils.js";
+import {
+  getCountryDisplayName,
+  getNationalityCountryOptions,
+  normalizeNationalityCountryCode,
+} from "../pages/countryDropdownUtils.js";
 import { countryFlagAsset } from "../utils/countryFlags.js";
+import {
+  genderForVisaCodeChange,
+  isChinaVisaCode,
+  isValidApplicantGender,
+} from "../utils/applicationGender.js";
+import {
+  applicableDocumentRequirements,
+  calculateApplicantAge,
+  requiredApplicantConditionFieldsForApplicant,
+} from "../utils/documentApplicability.js";
 import { openDatePicker } from "./datePicker";
+import CountrySelect from "./CountrySelect.jsx";
 import {
   getApplicationReviewSections,
   getApplicationReviewSummary,
@@ -40,13 +57,13 @@ import {
   getDocumentCategoryView,
   filterVerificationResultsByRequirements,
   getRequirementBadgeLabel,
+  getRequirementClassification,
   getRequirementUploadStatus,
   getApplicantEmploymentSubcategory,
   getEmploymentTypeField,
   groupRequirementsByCategory,
-  getRequiredDocumentProgress,
+  getApplicableDocumentProgress,
   isRequirementComplete,
-  isRequirementUploaded,
   recordUploadedRequirementDocument,
   removeRequirementDocumentRecord,
   reconcileRequirementFiles,
@@ -738,6 +755,52 @@ function ApplicationVisaTypeDropdown({
   );
 }
 
+const getAllowedStaySummary = (visaType, t) => {
+  if (!visaType) return "";
+  const stayCode = String(visaType.allowedStayCode || "").trim().toUpperCase();
+  const stayUnit = String(visaType.allowedStayUnit || "").trim().toUpperCase();
+  if (
+    stayCode === "DIS" ||
+    stayUnit === "EMBASSY_DETERMINED" ||
+    visaType.allowedStayType === "DISCRETIONARY"
+  ) {
+    return t("embassyDeterminedDuration");
+  }
+
+  const codeMatch = /^(\d+)([DMY])$/.exec(stayCode);
+  const legacyUnit =
+    visaType.allowedStayDays != null
+      ? "D"
+      : visaType.allowedStayMonths != null
+        ? "M"
+        : "";
+  const unit = stayUnit || codeMatch?.[2] || legacyUnit;
+  const value =
+    visaType.allowedStayValue ??
+    codeMatch?.[1] ??
+    (unit === "D"
+      ? visaType.allowedStayDays
+      : unit === "M"
+        ? visaType.allowedStayMonths
+        : null);
+  if (
+    !["D", "M", "Y"].includes(unit) ||
+    !Number.isSafeInteger(Number(value)) ||
+    Number(value) < 1
+  ) {
+    return "";
+  }
+  const unitKey =
+    unit === "D"
+      ? "days"
+      : unit === "M"
+        ? "months"
+        : Number(value) === 1
+          ? "year"
+          : "years";
+  return `${value} ${t(unitKey)}`;
+};
+
 export default function ApplicationCreator({
   customers,
   visaTypes,
@@ -753,6 +816,10 @@ export default function ApplicationCreator({
   onApplicationSubmitted,
 }) {
   const { t, i18n } = useTranslation();
+  const nationalityCountries = useMemo(
+    () => getNationalityCountryOptions(i18n.language),
+    [i18n.language],
+  );
   const [customerId, setCustomerId] = useState("");
   const [applicant, setApplicant] = useState(EMPTY_APPLICANT);
   const [dateOfBirthDraft, setDateOfBirthDraft] = useState("");
@@ -767,11 +834,13 @@ export default function ApplicationCreator({
   ] = useState(null);
   const [visaClassification, setVisaClassification] = useState("");
   const [visaTypeId, setVisaTypeId] = useState("");
+  const [gender, setGender] = useState("");
+  const [maritalStatus, setMaritalStatus] = useState("");
+  const [previousTravelHistory, setPreviousTravelHistory] = useState("");
   const [travelStartDate, setTravelStartDate] = useState("");
   const [travelStartDateDraft, setTravelStartDateDraft] = useState("");
   const [returnDate, setReturnDate] = useState("");
   const [returnDateDraft, setReturnDateDraft] = useState("");
-  const [travelPurpose, setTravelPurpose] = useState("");
   const [dateInputError, setDateInputError] = useState("");
   const [requirements, setRequirements] = useState([]);
   const [requirementsLoading, setRequirementsLoading] = useState(false);
@@ -838,6 +907,59 @@ export default function ApplicationCreator({
   const selectedVisaType = visaProgramsForSelectedType.find(
     (item) => item._id === visaTypeId,
   );
+  const selectedVisaAllowedStay = getAllowedStaySummary(selectedVisaType, t);
+  const requiresChinaGender = isChinaVisaCode(
+    selectedVisaType?.visaTypeCode || selectedVisaType?.visa_code,
+  );
+  const applicantConditionValues = useMemo(
+    () => ({
+      gender,
+      maritalStatus,
+      previousTravelHistory,
+      age: calculateApplicantAge(applicant.dateOfBirth),
+    }),
+    [
+      applicant.dateOfBirth,
+      gender,
+      maritalStatus,
+      previousTravelHistory,
+    ],
+  );
+  const documentConditionFields = useMemo(
+    () =>
+      requiredApplicantConditionFieldsForApplicant(
+        requirements,
+        applicantConditionValues,
+      ),
+    [applicantConditionValues, requirements],
+  );
+  // Apply conditions synchronously from the complete API response. A prior
+  // server-filtered response can be stale while the next request is pending,
+  // which briefly shows documents for the previous applicant answers.
+  const conditionFilteredRequirements = useMemo(
+    () => applicableDocumentRequirements(requirements, applicantConditionValues),
+    [applicantConditionValues, requirements],
+  );
+  const hasApplicableEmploymentRequirements = useMemo(
+    () =>
+      conditionFilteredRequirements.some(
+        (requirement) =>
+          getRequirementClassification(requirement).category === "employment",
+      ),
+    [conditionFilteredRequirements],
+  );
+  const requestsGender =
+    requiresChinaGender || documentConditionFields.has("gender");
+  // VISA-CN's female workflow always needs these answers.  Do not derive
+  // their visibility only from the currently matching requirements: before a
+  // gender is selected, female-only rules intentionally do not match, which
+  // would otherwise make the controls impossible to reach.
+  const isFemaleChinaApplicant = requiresChinaGender && gender === "female";
+  const requestsMaritalStatus =
+    isFemaleChinaApplicant || documentConditionFields.has("maritalStatus");
+  const requestsPreviousTravelHistory =
+    isFemaleChinaApplicant ||
+    documentConditionFields.has("previousTravelHistory");
   const hasUnclassifiedVisaTypes = visaTypes.some(
     (item) => !isVisaType(item.visa_type),
   );
@@ -862,13 +984,13 @@ export default function ApplicationCreator({
   const documentGroups = useMemo(
     () =>
       groupRequirementsByCategory(
-        requirements,
+        conditionFilteredRequirements,
         applicantFieldConfiguration,
         customApplicantData,
         selectedEmploymentTypes,
       ),
     [
-      requirements,
+      conditionFilteredRequirements,
       applicantFieldConfiguration,
       customApplicantData,
       selectedEmploymentTypes,
@@ -888,16 +1010,12 @@ export default function ApplicationCreator({
   const hasRequirementFile = (requirement) => {
     return isRequirementComplete(files[requirement._id]);
   };
-  const hasUploadedRequirement = (requirement) =>
-    isRequirementUploaded(files[requirement._id]);
-  const requiredProgress = getRequiredDocumentProgress(
+  const documentProgress = getApplicableDocumentProgress(
     applicableRequirements,
     files,
   );
-  const readyCount = applicableRequirements.filter(
-    hasUploadedRequirement,
-  ).length;
-  const completion = requiredProgress.percentage;
+  const readyCount = documentProgress.uploaded;
+  const completion = documentProgress.completionPercentage;
   const personalCompletedCount = APPLICANT_FIELDS.filter((field) =>
     String(applicant[field] || "").trim(),
   ).length;
@@ -910,7 +1028,16 @@ export default function ApplicationCreator({
   const visibleApplicantFields = applicantFieldConfiguration.filter(
     (field) => field.visible !== false,
   );
-  const visaFields = [visaTypeId, travelStartDate, returnDate];
+  const visaFields = [
+    visaTypeId,
+    travelStartDate,
+    returnDate,
+    ...(requestsGender ? [gender] : []),
+    ...(requestsMaritalStatus ? [maritalStatus] : []),
+    ...(requestsPreviousTravelHistory
+      ? [previousTravelHistory]
+      : []),
+  ];
   const visaCompletion = Math.round(
     (visaFields.filter(Boolean).length / visaFields.length) * 100,
   );
@@ -943,6 +1070,7 @@ export default function ApplicationCreator({
       visaTypeId,
       isCurrentSelection,
       selectedVisaCountryId,
+      applicantConditionValues,
     )
       .then((nextRequirements) => {
         if (!isCurrentSelection() || !nextRequirements) return;
@@ -978,7 +1106,16 @@ export default function ApplicationCreator({
     return () => {
       if (isCurrentSelection()) requirementRequestGeneration.current += 1;
     };
-  }, [api, selectedVisaCountryId, t, visaTypeId]);
+  }, [
+    api,
+    applicantConditionValues.age,
+    applicantConditionValues.gender,
+    applicantConditionValues.maritalStatus,
+    applicantConditionValues.previousTravelHistory,
+    selectedVisaCountryId,
+    t,
+    visaTypeId,
+  ]);
 
   const resetVisaSelection = () => {
     onVisaTypeChange?.("");
@@ -989,7 +1126,9 @@ export default function ApplicationCreator({
     setRequirementsLoading(false);
     setApplicantFieldConfiguration([]);
     setRequirementsConfigurationVersion(null);
-    setTravelPurpose("");
+    setGender("");
+    setMaritalStatus("");
+    setPreviousTravelHistory("");
   };
 
   const selectCustomer = (id) => {
@@ -1001,7 +1140,10 @@ export default function ApplicationCreator({
     const nextApplicant = customer
       ? Object.fromEntries(
           Object.keys(EMPTY_APPLICANT).map((field) => {
-            const value = customer[field] ?? "";
+            const value =
+              field === "nationality"
+                ? normalizeNationalityCountryCode(customer[field] ?? "")
+                : customer[field] ?? "";
             return [field, value];
           }),
         )
@@ -1018,6 +1160,13 @@ export default function ApplicationCreator({
 
   const selectVisaType = (id) => {
     const visa = visaProgramsForSelectedType.find((item) => item._id === id);
+    setGender((current) =>
+      genderForVisaCodeChange(
+        current,
+        selectedVisaType?.visaTypeCode || selectedVisaType?.visa_code,
+        visa?.visaTypeCode || visa?.visa_code,
+      ),
+    );
     onVisaTypeChange?.(id);
     setEmploymentTypeSelection(null);
     setRequirements([]);
@@ -1028,11 +1177,6 @@ export default function ApplicationCreator({
     setNotice("");
     setRequirementsLoading(Boolean(id));
     setVisaTypeId(id);
-    setTravelPurpose(
-      visa
-        ? visa.travel_purpose || visa.travelPurpose || visa.category || ""
-        : "",
-    );
   };
 
   const selectVisaClassification = (visaType) => {
@@ -1351,9 +1495,15 @@ export default function ApplicationCreator({
         visaType: visaTypeId,
         countryId: selectedVisaType?.countryId,
         visa_type: selectedVisaType?.visa_type,
+        ...(requiresChinaGender ? { gender } : {}),
+        applicantContext: {
+          dateOfBirth: savedCustomer.dateOfBirth,
+          gender,
+          maritalStatus,
+          previousTravelHistory,
+        },
         travelStartDate,
         returnDate,
-        travelPurpose: travelPurpose.trim(),
         applicableRequirementIds: applicableRequirements.map(
           (requirement) => requirement._id,
         ),
@@ -1365,6 +1515,7 @@ export default function ApplicationCreator({
       });
       const savedApplication = applicationResponse.data.application;
       setApplication(savedApplication);
+      setGender(savedApplication.gender || "");
       await onApplicationCreated?.(savedApplication, savedCustomer);
       return { application: savedApplication, customer: savedCustomer };
     })();
@@ -1408,11 +1559,18 @@ export default function ApplicationCreator({
           (requirement) => requirement._id,
         ),
         returnDate,
-        travelPurpose: travelPurpose.trim(),
+        applicantContext: {
+          dateOfBirth: savedCustomer.dateOfBirth,
+          gender,
+          maritalStatus,
+          previousTravelHistory,
+        },
+        gender: requiresChinaGender ? gender : "",
         travelStartDate,
       },
     );
     setApplication(response.data.application);
+    setGender(response.data.application.gender || "");
     return {
       application: response.data.application,
       customer: savedCustomer,
@@ -1876,6 +2034,31 @@ export default function ApplicationCreator({
       setError(t("visaProgramNotEligible"));
       return false;
     }
+    if (requiresChinaGender && !isValidApplicantGender(gender)) {
+      setError(t("genderRequiredForChinaVisa"));
+      return false;
+    }
+    if (
+      documentConditionFields.has("gender") &&
+      !isValidApplicantGender(gender)
+    ) {
+      setError(t("applicantConditionRequired"));
+      return false;
+    }
+    if (
+      requestsMaritalStatus &&
+      !["single", "married"].includes(maritalStatus)
+    ) {
+      setError(t("applicantConditionRequired"));
+      return false;
+    }
+    if (
+      requestsPreviousTravelHistory &&
+      !["yes", "no"].includes(previousTravelHistory)
+    ) {
+      setError(t("applicantConditionRequired"));
+      return false;
+    }
     if (!travelStartDate || !returnDate) {
       setError("Select both travel start and return dates before continuing.");
       return false;
@@ -2060,11 +2243,11 @@ export default function ApplicationCreator({
     setCustomApplicantData({});
     setEmploymentTypeSelection(null);
     setVisaTypeId("");
+    setGender("");
     setTravelStartDate("");
     setTravelStartDateDraft("");
     setReturnDate("");
     setReturnDateDraft("");
-    setTravelPurpose("");
     setDateInputError("");
     setRequirements([]);
     setApplicantFieldConfiguration([]);
@@ -2863,7 +3046,7 @@ export default function ApplicationCreator({
           {steps.map((step, index) => {
             const isActive = activeStep === index;
             const isComplete =
-              index === 2 ? reviewSummary.canSubmit : activeStep > index;
+              index === 2 ? reviewSummary.documentsComplete : activeStep > index;
             return (
               <button
                 key={step.key}
@@ -2952,7 +3135,26 @@ export default function ApplicationCreator({
                       className="text-sm font-medium text-slate-700"
                     >
                       {t(label)}
-                      {type === "date" ? (
+                      {field === "nationality" ? (
+                        <CountrySelect
+                          countries={nationalityCountries}
+                          language={i18n.language}
+                          value={applicant.nationality}
+                          onChange={(value) => {
+                            if (value !== applicant.nationality) {
+                              resetVisaSelection();
+                            }
+                            setApplicant((current) => ({
+                              ...current,
+                              nationality: value,
+                            }));
+                          }}
+                          label={t(label)}
+                          placeholder={t("selectCountry")}
+                          searchLabel={t("searchCountries")}
+                          noResultsLabel={t("noCountriesFound")}
+                        />
+                      ) : type === "date" ? (
                         <>
                           <div className="relative mt-1.5">
                             <input
@@ -3211,6 +3413,111 @@ export default function ApplicationCreator({
                       emptyMessage={t("noVisaCodesForType")}
                     />
                   </div>
+                )}
+                {requestsGender && (
+                  <fieldset>
+                    <legend className="text-sm font-semibold text-slate-700">
+                      {t("gender")} *
+                    </legend>
+                    <div className="mt-2 grid gap-3 sm:grid-cols-2">
+                      {[
+                        { value: "male", label: t("maleGender"), icon: Mars },
+                        {
+                          value: "female",
+                          label: t("femaleGender"),
+                          icon: Venus,
+                        },
+                      ].map((option) => {
+                        const selected = gender === option.value;
+                        return (
+                          <label
+                            key={option.value}
+                            className={`flex min-h-[68px] cursor-pointer items-center gap-3 rounded-xl border p-4 text-left transition focus-within:outline focus-within:outline-2 focus-within:outline-teal-600 ${
+                              selected
+                                ? "border-teal-600 bg-teal-50 ring-2 ring-teal-100"
+                                : "border-slate-200 bg-white hover:border-teal-300 hover:bg-teal-50/40"
+                            }`}
+                          >
+                            <input
+                              className="sr-only"
+                              type="radio"
+                              name="applicant-gender"
+                              value={option.value}
+                              checked={selected}
+                              required
+                              onChange={() => {
+                                setGender(option.value);
+                                setError("");
+                              }}
+                            />
+                            <span
+                              aria-hidden="true"
+                              className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl transition ${
+                                selected
+                                  ? "bg-teal-100 text-teal-700"
+                                  : "bg-slate-100 text-slate-500"
+                              }`}
+                            >
+                              <option.icon size={21} strokeWidth={1.9} />
+                            </span>
+                            <span className="font-semibold text-slate-900">
+                              {option.label}
+                            </span>
+                            <span
+                              aria-hidden="true"
+                              className={`ml-auto grid h-5 w-5 place-items-center rounded-full border ${
+                                selected
+                                  ? "border-teal-600 bg-teal-600"
+                                  : "border-slate-300 bg-white"
+                              }`}
+                            >
+                              {selected && (
+                                <span className="h-2 w-2 rounded-full bg-white" />
+                              )}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </fieldset>
+                )}
+                {requestsMaritalStatus && (
+                  <label className="block text-sm font-medium text-slate-700">
+                    {t("maritalStatus")} *
+                    <select
+                      required
+                      aria-label={t("maritalStatus")}
+                      className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5"
+                      value={maritalStatus}
+                      onChange={(event) => {
+                        setMaritalStatus(event.target.value);
+                        setError("");
+                      }}
+                    >
+                      <option value="">{t("selectAnOption")}</option>
+                      <option value="single">{t("maritalSingle")}</option>
+                      <option value="married">{t("maritalMarried")}</option>
+                    </select>
+                  </label>
+                )}
+                {requestsPreviousTravelHistory && (
+                  <label className="block text-sm font-medium text-slate-700">
+                    {t("previousTravelHistory")} *
+                    <select
+                      required
+                      aria-label={t("previousTravelHistory")}
+                      className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5"
+                      value={previousTravelHistory}
+                      onChange={(event) => {
+                        setPreviousTravelHistory(event.target.value);
+                        setError("");
+                      }}
+                    >
+                      <option value="">{t("selectAnOption")}</option>
+                      <option value="yes">{t("yes")}</option>
+                      <option value="no">{t("no")}</option>
+                    </select>
+                  </label>
                 )}
                 {hasUnclassifiedVisaTypes && (
                   <p
@@ -3488,17 +3795,6 @@ export default function ApplicationCreator({
                         {dateFormatHint}
                       </span>
                     </label>
-                    <label className="text-sm font-medium text-slate-700 sm:col-span-2">
-                      {t("travelPurpose")}
-                      <textarea
-                        maxLength={500}
-                        className="mt-1.5 min-h-24 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-slate-900 outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
-                        value={travelPurpose}
-                        onChange={(event) =>
-                          setTravelPurpose(event.target.value)
-                        }
-                      />
-                    </label>
                     {dateInputError && (
                       <p
                         role="alert"
@@ -3537,8 +3833,8 @@ export default function ApplicationCreator({
                     </span>
                     <span className="text-slate-600">
                       {t("requiredDocumentsProgress", {
-                        completed: requiredProgress.completed,
-                        total: requiredProgress.total,
+                        completed: documentProgress.uploaded,
+                        total: documentProgress.totalApplicable,
                         percent: completion,
                       })}
                     </span>
@@ -3558,9 +3854,9 @@ export default function ApplicationCreator({
                   </div>
                   <p className="text-sm text-slate-600">
                     {t("requiredDocumentsCompleted", {
-                      completed: requiredProgress.completed,
-                      total: requiredProgress.total,
-                      remaining: requiredProgress.remaining,
+                      completed: documentProgress.uploaded,
+                      total: documentProgress.totalApplicable,
+                      remaining: documentProgress.remainingRequired,
                     })}
                   </p>
                 </div>
@@ -3598,6 +3894,13 @@ export default function ApplicationCreator({
                       const hasDocuments = isEmployment
                         ? categoryView.subcategories.length > 0
                         : categoryView.requirements.length > 0;
+
+                      if (
+                        !hasDocuments &&
+                        !(isEmployment && hasApplicableEmploymentRequirements)
+                      ) {
+                        return null;
+                      }
 
                       return (
                         <section
@@ -3749,7 +4052,12 @@ export default function ApplicationCreator({
                           {t("nationalityTitle")}
                         </dt>
                         <dd className="mt-0.5 text-slate-800">
-                          {applicant.nationality || "—"}
+                          {nationalityCountries.find(
+                            (country) =>
+                              country.isoCode === applicant.nationality,
+                          )?.displayName ||
+                            applicant.nationality ||
+                            "—"}
                         </dd>
                       </div>
                       <div>
@@ -3831,14 +4139,48 @@ export default function ApplicationCreator({
                           {selectedVisaType?.category || "—"}
                         </dd>
                       </div>
-                      <div>
-                        <dt className="text-xs font-medium text-slate-500">
-                          {t("travelPurpose")}
-                        </dt>
-                        <dd className="mt-0.5 text-slate-800">
-                          {travelPurpose || "—"}
-                        </dd>
-                      </div>
+                      {requestsGender && (
+                        <div>
+                          <dt className="text-xs font-medium text-slate-500">
+                            {t("gender")}
+                          </dt>
+                          <dd className="mt-0.5 text-slate-800">
+                            {gender === "male"
+                              ? t("maleGender")
+                              : gender === "female"
+                                ? t("femaleGender")
+                                : "—"}
+                          </dd>
+                        </div>
+                      )}
+                      {requestsMaritalStatus && (
+                        <div>
+                          <dt className="text-xs font-medium text-slate-500">
+                            {t("maritalStatus")}
+                          </dt>
+                          <dd className="mt-0.5 text-slate-800">
+                            {maritalStatus === "single"
+                              ? t("maritalSingle")
+                              : maritalStatus === "married"
+                                ? t("maritalMarried")
+                                : "—"}
+                          </dd>
+                        </div>
+                      )}
+                      {requestsPreviousTravelHistory && (
+                        <div>
+                          <dt className="text-xs font-medium text-slate-500">
+                            {t("previousTravelHistory")}
+                          </dt>
+                          <dd className="mt-0.5 text-slate-800">
+                            {previousTravelHistory === "yes"
+                              ? t("yes")
+                              : previousTravelHistory === "no"
+                                ? t("no")
+                                : "—"}
+                          </dd>
+                        </div>
+                      )}
                       <div>
                         <dt className="text-xs font-medium text-slate-500">
                           {t("travelStartDate")}
@@ -3865,13 +4207,13 @@ export default function ApplicationCreator({
                           </dd>
                         </div>
                       )}
-                      {selectedVisaType?.allowedStayDays && (
+                      {selectedVisaAllowedStay && (
                         <div>
                           <dt className="text-xs font-medium text-slate-500">
                             {t("allowedStay")}
                           </dt>
                           <dd className="mt-0.5 text-slate-800">
-                            {selectedVisaType.allowedStayDays}
+                            {selectedVisaAllowedStay}
                           </dd>
                         </div>
                       )}
@@ -3890,7 +4232,7 @@ export default function ApplicationCreator({
                     </div>
                     <span
                       className={`rounded-full px-3 py-1.5 text-xs font-bold ${
-                        reviewSummary.canSubmit
+                        reviewSummary.documentsComplete
                           ? "bg-emerald-100 text-emerald-800"
                           : "bg-amber-100 text-amber-800"
                       }`}
@@ -3958,6 +4300,19 @@ export default function ApplicationCreator({
                       </section>
                     ))}
                   </div>
+                  {(application?.applicableFinancialInstructions || []).length > 0 && (
+                    <section className="mt-5 space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-4">
+                      <h5 className="font-semibold text-amber-950">
+                        Financial conditions and instructions
+                      </h5>
+                      {(application.applicableFinancialInstructions || []).map((item) => (
+                        <div key={item.ruleId} className="text-sm text-amber-900">
+                          <p className="font-medium">{item.title}</p>
+                          {item.instructions && <p className="mt-1 whitespace-pre-line">{item.instructions}</p>}
+                        </div>
+                      ))}
+                    </section>
+                  )}
                   <section className="mt-5 space-y-3 rounded-xl border border-blue-100 bg-blue-50/40 p-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <h5 className="font-semibold text-slate-900">
@@ -3969,15 +4324,15 @@ export default function ApplicationCreator({
                         {t("requiredDocumentsReady")}
                       </span>
                     </div>
-                    {!reviewSummary.canSubmit && (
+                    {!reviewSummary.documentsComplete && (
                       <div
-                        role="alert"
-                        className="space-y-2 text-sm text-red-800"
+                        role="status"
+                        className="space-y-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950"
                       >
                         <p className="font-semibold">
                           {t("missingRequiredDocuments")}
                         </p>
-                        <ul className="list-inside list-disc">
+                        <ul className="list-inside list-disc text-amber-900">
                           {reviewSummary.missingRequiredItems.map((item) => (
                             <li key={item.key}>{item.documentName}</li>
                           ))}

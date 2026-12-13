@@ -14,6 +14,10 @@ from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from ..core.errors import APIError
 from ..services.assessment_context import applicable_requirement_ids
+from ..services.document_applicability import (
+    applicable_document_requirements,
+    validate_applicability_conditions,
+)
 from ..services.document_metrics import summarize_documents
 from ..services.evidence_scoring import SCORING_FIELDS, normalize_scoring_fields
 from .dependencies import get_mongo_database, require_roles
@@ -30,6 +34,7 @@ REQUIREMENT_FIELDS = (
     "category",
     "employmentSubcategory",
     "documentConfiguration",
+    "applicabilityConditions",
     "required",
     "conditional",
     "weight",
@@ -162,6 +167,11 @@ def _normalized_document_configuration(
 
 
 def _validate(payload: dict[str, Any], creating: bool = False) -> str | None:
+    applicability_error = validate_applicability_conditions(
+        payload.get("applicabilityConditions")
+    )
+    if applicability_error:
+        return applicability_error
     configuration_error = _validate_document_configuration(payload)
     if configuration_error:
         return configuration_error
@@ -460,9 +470,19 @@ async def list_requirements(
     visa_type_id: str | None = Query(default=None, alias="visaTypeId"),
     country_id: str | None = Query(default=None, alias="countryId"),
     include_archived: bool = Query(default=False, alias="includeArchived"),
+    applicant_gender: str | None = Query(default=None, alias="applicantGender"),
+    applicant_age: int | None = Query(default=None, alias="applicantAge"),
+    marital_status: str | None = Query(default=None, alias="maritalStatus"),
+    previous_travel_history: str | None = Query(
+        default=None,
+        alias="previousTravelHistory",
+    ),
 ) -> JSONResponse:
     try:
         requirements = await database["visarequirements"].find({}).to_list(length=None)
+        conditional_rules = await database["visaconditionalrequirements"].find(
+            {"enabled": True}
+        ).to_list(length=None)
         visa_types = {
             str(item["_id"]): item
             for item in await database["visatypes"].find({}).to_list(length=None)
@@ -471,6 +491,24 @@ async def list_requirements(
         logger.exception("Could not load requirements: %s", error.__class__.__name__)
         raise APIError(503, "Requirements are unavailable") from error
 
+    # Conditional rules remain in their own collection.  Their document part
+    # is projected here only for the checklist client, never persisted as a
+    # base requirement.
+    for rule in conditional_rules:
+        document = rule.get("documentRequirement")
+        if not isinstance(document, dict):
+            continue
+        requirements.append({
+            **document,
+            "_id": rule["_id"],
+            "requirementId": str(rule["_id"]),
+            "visaTypeId": rule.get("visaTypeId"),
+            "countryId": rule.get("countryId"),
+            "applicabilityConditions": rule.get("conditions") or {},
+            "conditional": True,
+            "status": "ACTIVE",
+            "_conditionalRule": True,
+        })
     result: list[dict[str, Any]] = []
     for item in requirements:
         if not include_archived and str(item.get("status", "ACTIVE")).upper() != "ACTIVE":
@@ -491,6 +529,26 @@ async def list_requirements(
         result.append(serialized)
     result.sort(key=lambda item: (item.get("displayOrder", 0), item.get("name", "")))
     response: dict[str, Any] = {"requirements": result, "count": len(result)}
+    if any(
+        value is not None
+        for value in (
+            applicant_gender,
+            applicant_age,
+            marital_status,
+            previous_travel_history,
+        )
+    ):
+        response["applicableRequirements"] = applicable_document_requirements(
+            result,
+            {
+                "gender": str(applicant_gender or "").strip().casefold(),
+                "age": applicant_age,
+                "maritalStatus": str(marital_status or "").strip().casefold(),
+                "previousTravelHistory": str(
+                    previous_travel_history or ""
+                ).strip().casefold(),
+            },
+        )
     if visa_type_id:
         selected_visa = visa_types.get(visa_type_id)
         if selected_visa is None:
@@ -586,6 +644,7 @@ async def create_requirement(
             "name": name,
             "code": code,
             "description": payload.get("description"),
+            "applicabilityConditions": payload.get("applicabilityConditions", {}),
             **(
                 {"documentType": payload["documentType"]}
                 if "documentType" in payload

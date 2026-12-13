@@ -13,6 +13,7 @@ import {
   getDocumentPreviewKind,
   getRequirementUploadStatus,
   getRequirementBadgeLabel,
+  getApplicableDocumentProgress,
   employmentTypeValueForSubcategory,
   getRequiredDocumentProgress,
   isRequirementUploaded,
@@ -197,6 +198,49 @@ test("employment type selects employee, company, or business owner requirements"
     ),
     [["businessOwner", "Business Owner"]],
   );
+});
+
+test("applicable employment selection drives checklist progress without counting other types", () => {
+  const requirements = [
+    { _id: "passport", category: "personal", required: true },
+    {
+      _id: "employee-contract",
+      category: "employment",
+      employmentSubcategory: "employee",
+      required: true,
+    },
+    {
+      _id: "company-registration",
+      category: "employment",
+      employmentSubcategory: "company",
+      required: true,
+    },
+  ];
+  const grouped = groupRequirementsByCategory(
+    requirements,
+    [],
+    {},
+    ["employee"],
+  );
+  const selected = [
+    ...grouped.personal,
+    ...grouped.employment.employee,
+  ];
+  const progress = getApplicableDocumentProgress(selected, {
+    passport: { documents: [{ _id: "passport-file" }] },
+    "employee-contract": {
+      documents: [{ _id: "employee-contract-file" }],
+    },
+    "company-registration": {},
+  });
+
+  assert.deepEqual(selected.map(({ _id }) => _id), [
+    "passport",
+    "employee-contract",
+  ]);
+  assert.equal(progress.totalApplicable, 2);
+  assert.equal(progress.requiredTotal, 2);
+  assert.equal(progress.requiredCompleted, 2);
 });
 
 test("selecting both business employment types keeps requirements in separate sections", () => {
@@ -497,6 +541,27 @@ test("required-document progress excludes unchecked employment types", () => {
     getRequiredDocumentProgress(selectedRequirements, {}),
     { completed: 0, total: 1, remaining: 1, percentage: 0 },
   );
+});
+
+test("applicable-document progress counts optional uploads but gates only required documents", () => {
+  const requirements = [
+    { _id: "passport", required: true },
+    { _id: "photo", required: true },
+    { _id: "marriage", required: false },
+  ];
+  const progress = getApplicableDocumentProgress(requirements, {
+    passport: { documents: [{ _id: "passport-upload" }] },
+    marriage: { documents: [{ _id: "marriage-upload" }] },
+  });
+
+  assert.deepEqual(progress, {
+    totalApplicable: 3,
+    uploaded: 2,
+    remainingRequired: 1,
+    requiredCompleted: 1,
+    requiredTotal: 2,
+    completionPercentage: 66.7,
+  });
 });
 
 test("verification checklist hides results for unchecked employment requirements", () => {
