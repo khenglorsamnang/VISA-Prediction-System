@@ -25,12 +25,13 @@ async def ensure_application_id_index(database: AsyncDatabase) -> None:
     )
 
 
-async def read_index_snapshot(
-    database: AsyncDatabase,
-) -> dict[str, list[dict[str, Any]]]:
+async def read_index_snapshot(database: AsyncDatabase) -> dict[str, list[dict[str, Any]]]:
     """Read existing index definitions without creating or changing indexes."""
-    snapshot: dict[str, list[dict[str, Any]]] = {}
+    snapshot = {}
+
     for collection_name in sorted(await database.list_collection_names()):
-        indexes = await database[collection_name].list_indexes().to_list(length=None)
+        cursor = database[collection_name].list_indexes()
+        indexes = await cursor.to_list(length=None)
         snapshot[collection_name] = indexes
+
     return snapshot

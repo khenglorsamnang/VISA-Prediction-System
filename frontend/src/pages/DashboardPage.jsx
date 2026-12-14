@@ -20,7 +20,7 @@ import {
 import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { api, formatNumber, useSecureData } from "./pageUtils";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 
 const emptyApplications = [];
 
@@ -68,9 +68,6 @@ export function DashboardPage({ profile = {} }) {
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [visaFilter, setVisaFilter] = useState("all");
-  const [refreshedDashboardData, setRefreshedDashboardData] = useState(null);
-  const [refreshError, setRefreshError] = useState("");
-  const refreshingDashboard = useRef(false);
   const {
     data: dashboardData,
     loading,
@@ -88,39 +85,9 @@ export function DashboardPage({ profile = {} }) {
     },
   );
 
-  useEffect(() => {
-    const active = { current: true };
-    const refreshDashboard = async () => {
-      if (refreshingDashboard.current) return;
-      refreshingDashboard.current = true;
-      try {
-        const response = await api.get("/dashboard");
-        if (active.current) {
-          setRefreshedDashboardData(response.data);
-          setRefreshError("");
-        }
-      } catch (requestError) {
-        if (active.current) {
-          setRefreshError(
-            requestError?.response?.data?.message ||
-              "Unable to refresh dashboard data.",
-          );
-        }
-      } finally {
-        refreshingDashboard.current = false;
-      }
-    };
-    const timer = window.setInterval(() => {
-      void refreshDashboard();
-    }, 5000);
-    return () => {
-    active.current = false;
-      window.clearInterval(timer);
-    };
-  }, []);
 
-  const currentDashboardData = refreshedDashboardData || dashboardData;
-  const dashboardError = error || refreshError;
+  const currentDashboardData = dashboardData;
+  const dashboardError = error;
   const metrics = currentDashboardData.metrics || {};
   const analytics = currentDashboardData.analytics || {};
   const applications =

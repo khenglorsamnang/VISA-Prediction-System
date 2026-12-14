@@ -54,10 +54,104 @@ async def _report_rows(
             str(item["_id"]): item
             for item in await database["visatypes"].find({}).to_list(length=None)
         }
+
         documents = await database["documents"].find(
-            {"status": {"$nin": ["DELETED", "REPLACED", "MISSING", "OPTIONAL"]}}
+            {
+                "status": {
+                    "$nin": ["DELETED", "REPLACED", "MISSING", "OPTIONAL"]
+                }
+            },
+            {
+                "_id": 1,
+                "applicationId": 1,
+                "application_id": 1,
+                "status": 1,
+                "requirementId": 1,
+                "requirement": 1,
+                "applicantId": 1,
+                "documentType": 1,
+                "code": 1,
+                "requirementCode": 1,
+                "qualityScorer": 1,
+
+                # Document verification status
+                "automatedVerificationStatus": 1,
+                "automatedVerification.status": 1,
+                "verificationStatus": 1,
+
+                # OCR completion
+                "ocrStatus": 1,
+                "ocrTotalPages": 1,
+                "ocrPagesProcessed": 1,
+                "ocrProgressPercent": 1,
+                "ocrPageNumbers": 1,
+
+                # Report dates
+                "automatedVerificationAt": 1,
+                "verifiedAt": 1,
+                "reviewedAt": 1,
+                "updatedAt": 1,
+                "createdAt": 1,
+                "uploadedAt": 1,
+
+                # Evidence scoring metadata
+                "contentHash": 1,
+                "documentRevision": 1,
+                "bankStatementScoreRevision": 1,
+                "qualityAssessment": 1,
+
+                # Bank Statement financial scoring
+                "bankStatementAnalysis.financialRequirementStatus": 1,
+                "bankStatementAnalysis.computedBankScore.points": 1,
+                "bankStatementAnalysis.computedBankScore.maximum": 1,
+                "bankStatementAnalysis.computedBankScore.available": 1,
+                "bankStatementAnalysis.computedBankScore.components": 1,
+                "bankStatementAnalysis.bankStatementScore.points": 1,
+                "bankStatementAnalysis.bankStatementScore.maximum": 1,
+                "bankStatementAnalysis.bankStatementScore.available": 1,
+                "bankStatementAnalysis.bankStatementScore.components": 1,
+
+                # Legacy ABA scoring fallback
+                "abaStatementAnalysis.reconciliationStatus": 1,
+                "abaStatementAnalysis.reviewStatus": 1,
+                "abaStatementAnalysis.modelVersion": 1,
+                "abaStatementAnalysis.acceptedForPolicy": 1,
+                "abaStatementAnalysis.score.provisional": 1,
+                "abaStatementAnalysis.provisional": 1,
+                "abaStatementAnalysis.metrics.days": 1,
+                "abaStatementAnalysis.analysis.metrics.days": 1,
+                "abaStatementAnalysis.statement.end": 1,
+                "abaStatementAnalysis.periodEnd": 1,
+                "abaStatementAnalysis.statementStrengthScore": 1,
+                "abaStatementAnalysis.analysisRevision": 1,
+            },
         ).to_list(length=None)
-        verifications = await database["verifications"].find({}).to_list(length=None)
+
+        verifications = await database["verifications"].find(
+            {},
+            {
+                "_id": 1,
+                "applicationId": 1,
+                "createdAt": 1,
+                "updatedAt": 1,
+
+                # Verification result fields
+                "results.requirementId": 1,
+                "results.requirementName": 1,
+                "results.conditional": 1,
+                "results.required": 1,
+                "results.status": 1,
+                "results.documentIds": 1,
+                "results.documentStatuses.documentId": 1,
+                "results.documentStatuses.status": 1,
+                "results.documentStatuses.assessmentStatus": 1,
+
+                # Additional status helper inputs
+                "requirementScores": 1,
+                "checks": 1,
+            },
+        ).to_list(length=None)
+
         configured_requirements = await database["visarequirements"].find(
             {"status": "ACTIVE"}
         ).to_list(length=None)

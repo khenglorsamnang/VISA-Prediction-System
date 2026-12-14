@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import time
+from bson import BSON
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
@@ -44,18 +46,75 @@ def _as_utc_date(value: Any) -> date | None:
     return parsed.astimezone(timezone.utc).date()
 
 
+
+async def _timed_dashboard_find(
+    database: AsyncDatabase,
+    collection: str,
+    query: dict[str, Any],
+) -> list[dict[str, Any]]:
+    started = time.perf_counter()
+    rows = await database[collection].find(query).to_list(length=None)
+    elapsed = time.perf_counter() - started
+
+    total_bytes = 0
+    largest_document = 0
+    field_bytes: dict[str, int] = {}
+
+    for row in rows:
+        document_size = len(BSON.encode(row))
+        total_bytes += document_size
+        largest_document = max(largest_document, document_size)
+
+        for key, value in row.items():
+            try:
+                field_bytes[key] = (
+                    field_bytes.get(key, 0)
+                    + len(BSON.encode({key: value}))
+                )
+            except Exception:
+                continue
+
+    largest_fields = sorted(
+        field_bytes.items(),
+        key=lambda item: item[1],
+        reverse=True,
+    )[:8]
+
+    field_summary = ", ".join(
+        f"{key}={size / (1024 * 1024):.2f}MB"
+        for key, size in largest_fields
+    )
+
+    logger.info(
+        "Dashboard Mongo query %s: %.2fs | rows=%d",
+        collection,
+        elapsed,
+        len(rows),
+    )
+    logger.info(
+        "Dashboard Mongo payload %s: total=%.2fMB | max_document=%.2fMB | fields=[%s]",
+        collection,
+        total_bytes / (1024 * 1024),
+        largest_document / (1024 * 1024),
+        field_summary,
+    )
+    return rows
+
+
 @router.get("/")
 @router.get("")
 async def dashboard(
     database: AsyncDatabase = Depends(get_mongo_database),
 ) -> JSONResponse:
+    dashboard_started = time.perf_counter()
+    data_load_started = time.perf_counter()
+    sync_elapsed = 0.0
+
     try:
-        customers = await database["customers"].find({}).to_list(length=None)
+        customers = await _timed_dashboard_find(database, "customers", {})
         applications = [
             application
-            for application in await database["visaapplications"].find(
-                {}
-            ).to_list(length=None)
+            for application in await _timed_dashboard_find(database, "visaapplications", {})
             if not application.get("deletedAt")
         ]
         active_application_ids = {
@@ -65,9 +124,7 @@ async def dashboard(
         }
         documents = [
             document
-            for document in await database["documents"].find({}).to_list(
-                length=None
-            )
+            for document in await _timed_dashboard_find(database, "documents", {})
             if str(document.get("status") or "").upper()
             not in {"DELETED", "REPLACED", "MISSING", "OPTIONAL"}
             and (
@@ -83,6 +140,7 @@ async def dashboard(
             and document["verificationSynchronization"].get("status") == "PENDING"
         }
         if pending_sync_application_ids:
+            sync_started = time.perf_counter()
             from .documents import _refresh_cross_document_consistency
 
             for application_id in pending_sync_application_ids:
@@ -91,11 +149,15 @@ async def dashboard(
                     application_id,
                     raise_application_score_errors=True,
                 )
+            sync_elapsed = time.perf_counter() - sync_started
+            logger.info(
+                "Dashboard synchronization: %.2fs | pending applications: %d",
+                sync_elapsed,
+                len(pending_sync_application_ids),
+            )
             applications = [
                 application
-                for application in await database["visaapplications"].find(
-                    {}
-                ).to_list(length=None)
+                for application in await _timed_dashboard_find(database, "visaapplications", {})
                 if not application.get("deletedAt")
             ]
             active_application_ids = {
@@ -105,9 +167,7 @@ async def dashboard(
             }
             documents = [
                 document
-                for document in await database["documents"].find({}).to_list(
-                    length=None
-                )
+                for document in await _timed_dashboard_find(database, "documents", {})
                 if str(document.get("status") or "").upper()
                 not in {"DELETED", "REPLACED", "MISSING", "OPTIONAL"}
                 and (
@@ -116,12 +176,36 @@ async def dashboard(
                     in active_application_ids
                 )
             ]
-        visa_types = await database["visatypes"].find({}).to_list(length=None)
-        configured_requirements = await database["visarequirements"].find(
-            {"status": "ACTIVE"}
-        ).to_list(length=None)
-        verifications = await database["verifications"].find({}).to_list(length=None)
+        visa_types = await _timed_dashboard_find(database, "visatypes", {})
+        configured_requirements = await _timed_dashboard_find(database, "visarequirements", {"status": "ACTIVE"})
+        verifications = await _timed_dashboard_find(database, "verifications", {})
         latest_verifications = latest_verifications_by_application(verifications)
+
+        logger.info(
+            "Dashboard data loading: %.2fs | customers=%d applications=%d "
+            "documents=%d visa_types=%d requirements=%d verifications=%d",
+            time.perf_counter() - data_load_started,
+            len(customers),
+            len(applications),
+            len(documents),
+            len(visa_types),
+            len(configured_requirements),
+            len(verifications),
+        )
+
+        customers_by_id = {
+            str(item.get("_id")): item
+            for item in customers if item.get("_id") is not None
+        }
+        visa_types_by_id = {
+            str(item.get("_id")): item
+            for item in visa_types if item.get("_id") is not None
+        }
+        documents_by_application: dict[str, list[dict[str, Any]]] = {}
+        for document in documents:
+            app_id = str(document.get("applicationId") or "")
+            if app_id:
+                documents_by_application.setdefault(app_id, []).append(document)
         requirements_by_visa_type: dict[str, list[dict[str, Any]]] = {}
         for requirement in configured_requirements:
             requirement_visa_type_id = str(requirement.get("visaTypeId") or "")
@@ -130,18 +214,52 @@ async def dashboard(
                     requirement_visa_type_id, []
                 ).append(requirement)
 
-        def requirements_for(
-            application: dict[str, Any],
-        ) -> list[dict[str, Any]]:
-            visa_type_id = application.get("visaTypeId") or application.get(
-                "visaType"
-            )
-            if isinstance(visa_type_id, dict):
-                visa_type_id = visa_type_id.get("_id") or visa_type_id.get("id")
-            return application_requirements(
-                application,
-                requirements_by_visa_type.get(str(visa_type_id or ""), []),
-            )
+        requirements_cache = {}
+        verification_status_cache = {}
+        assessment_cache = {}
+
+        def requirements_for(application):
+            app_id = str(application.get("_id") or "")
+            if app_id not in requirements_cache:
+                visa_type_id = application.get("visaTypeId") or application.get("visaType")
+                if isinstance(visa_type_id, dict):
+                    visa_type_id = visa_type_id.get("_id") or visa_type_id.get("id")
+                requirements_cache[app_id] = application_requirements(
+                    application,
+                    requirements_by_visa_type.get(str(visa_type_id or ""), []),
+                )
+            return requirements_cache[app_id]
+
+        def not_applicable_for(app_id):
+            latest = latest_verifications.get(app_id) or {}
+            return {
+                str(item.get("requirementId") or "")
+                for item in latest.get("results") or []
+                if item.get("conditional")
+                and item.get("status") == "NOT_APPLICABLE"
+            }
+
+        def verification_status_for(application):
+            app_id = str(application.get("_id") or "")
+            if app_id not in verification_status_cache:
+                verification_status_cache[app_id] = application_verification_status(
+                    application,
+                    documents_by_application.get(app_id, []),
+                    latest_verifications.get(app_id),
+                    requirements_for(application),
+                )
+            return verification_status_cache[app_id]
+
+        def assessment_for(application):
+            app_id = str(application.get("_id") or "")
+            if app_id not in assessment_cache:
+                assessment_cache[app_id] = canonical_summary(
+                    application,
+                    requirements_for(application),
+                    documents_by_application.get(app_id, []),
+                    not_applicable_for(app_id),
+                )
+            return assessment_cache[app_id]
 
         recent_applications: list[dict[str, Any]] = []
         for application in sorted(
@@ -157,11 +275,7 @@ async def dashboard(
             )
             if isinstance(customer_id, dict):
                 customer_id = customer_id.get("_id") or customer_id.get("id")
-            customer = (
-                await database["customers"].find_one(id_query(str(customer_id)))
-                if customer_id
-                else None
-            )
+            customer = customers_by_id.get(str(customer_id)) if customer_id else None
             visa_type_ref = application.get("visaTypeId") or application.get(
                 "visaType"
             )
@@ -173,11 +287,7 @@ async def dashboard(
                 if embedded_visa_type
                 else visa_type_ref
             )
-            visa_type = (
-                await database["visatypes"].find_one(id_query(str(visa_type_id)))
-                if visa_type_id
-                else None
-            )
+            visa_type = visa_types_by_id.get(str(visa_type_id)) if visa_type_id else None
             enriched["applicant"] = (
                 customer.get("fullName") or customer.get("name")
                 if customer
@@ -199,29 +309,9 @@ async def dashboard(
             ) or application.get("visaTypeCode", "")
             requirement_snapshot = requirements_for(application)
             application_id = str(application.get("_id") or "")
-            application_documents = [
-                document
-                for document in documents
-                if str(document.get("applicationId") or "") == application_id
-            ]
-            verification_status = application_verification_status(
-                application,
-                application_documents,
-                latest_verifications.get(application_id),
-                requirement_snapshot,
-            )
-            latest_verification = latest_verifications.get(application_id)
-            not_applicable = {
-                str(item.get("requirementId") or "")
-                for item in (latest_verification or {}).get("results") or []
-                if item.get("conditional") and item.get("status") == "NOT_APPLICABLE"
-            }
-            assessment = canonical_summary(
-                application,
-                requirement_snapshot,
-                application_documents,
-                not_applicable,
-            )
+            application_documents = documents_by_application.get(application_id, [])
+            verification_status = verification_status_for(application)
+            assessment = assessment_for(application)
             readiness = assessment.get("documentAssessmentScore")
             if not requirement_snapshot and not application.get("requirementSnapshot"):
                 readiness = (
@@ -247,9 +337,11 @@ async def dashboard(
                 ]
             )
             enriched["documentVerification"] = []
-            for document in documents:
-                if str(document.get("applicationId") or "") != application_id:
-                    continue
+            requirements_by_id = {
+                str(item.get("requirementId") or item.get("_id") or ""): item
+                for item in requirement_snapshot
+            }
+            for document in application_documents:
                 if str(document.get("status") or "").upper() in {
                     "DELETED",
                     "REPLACED",
@@ -258,15 +350,7 @@ async def dashboard(
                 }:
                     continue
                 requirement_id = str(document.get("requirementId") or "")
-                requirement = next(
-                    (
-                        item
-                        for item in requirement_snapshot
-                        if str(item.get("requirementId") or item.get("_id") or "")
-                        == requirement_id
-                    ),
-                    {},
-                )
+                requirement = requirements_by_id.get(requirement_id, {})
                 maximum = requirement.get(
                     "maximumEarnedPoints",
                     requirement.get("weight", requirement.get("points", 0)),
@@ -292,43 +376,17 @@ async def dashboard(
         logger.exception("Could not build dashboard: %s", error.__class__.__name__)
         raise APIError(503, "Dashboard data is unavailable") from error
 
+    processing_started = time.perf_counter()
+
     statuses = []
     for application in applications:
         application_id = str(application.get("_id") or "")
-        application_documents = [
-            document
-            for document in documents
-            if str(document.get("applicationId") or "") == application_id
-        ]
-        statuses.append(
-            application_verification_status(
-                application,
-                application_documents,
-                latest_verifications.get(application_id),
-                requirements_for(application),
-            )
-        )
+        statuses.append(verification_status_for(application))
     scores = []
     for application in applications:
         application_id = str(application.get("_id") or "")
         requirement_snapshot = requirements_for(application)
-        application_documents = [
-            document
-            for document in documents
-            if str(document.get("applicationId") or "") == application_id
-        ]
-        latest_verification = latest_verifications.get(application_id)
-        not_applicable = {
-            str(item.get("requirementId") or "")
-            for item in (latest_verification or {}).get("results") or []
-            if item.get("conditional") and item.get("status") == "NOT_APPLICABLE"
-        }
-        assessment = canonical_summary(
-            application,
-            requirement_snapshot,
-            application_documents,
-            not_applicable,
-        )
+        assessment = assessment_for(application)
         score = assessment.get("documentAssessmentScore")
         if not requirement_snapshot and not application.get("requirementSnapshot"):
             score = (
@@ -413,7 +471,7 @@ async def dashboard(
         )
         trend_by_day[application_date][bucket] += 1
 
-    return JSONResponse(
+    response = JSONResponse(
         content={
             "metrics": {
                 **document_status_counts,
@@ -473,6 +531,16 @@ async def dashboard(
             "recentActivities": [],
         }
     )
+
+    logger.info(
+        "Dashboard calculations: %.2fs | total: %.2fs | "
+        "applications=%d documents=%d",
+        time.perf_counter() - processing_started,
+        time.perf_counter() - dashboard_started,
+        len(applications),
+        len(documents),
+    )
+    return response
 
 
 @router.get("/stats")

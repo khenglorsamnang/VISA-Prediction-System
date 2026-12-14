@@ -19,7 +19,7 @@ class Collection:
     def __init__(self, rows=None):
         self.rows = rows or []
 
-    def find(self, _query):
+    def find(self, _query, projection=None):
         return Cursor(self.rows)
 
     async def find_one(self, query):
