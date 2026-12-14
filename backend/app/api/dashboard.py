@@ -25,6 +25,113 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+DASHBOARD_DOCUMENT_PROJECTION = {
+    "_id": 1,
+    "applicationId": 1,
+    "applicantId": 1,
+    "requirementId": 1,
+    "requirement": 1,
+    "requirementCode": 1,
+    "requirementName": 1,
+    "fileName": 1,
+    "status": 1,
+    "ocrStatus": 1,
+    "ocrTotalPages": 1,
+    "ocrPagesProcessed": 1,
+    "ocrProgressPercent": 1,
+    "ocrPageNumbers": 1,
+    "createdAt": 1,
+    "updatedAt": 1,
+    "contentHash": 1,
+    "documentRevision": 1,
+    "qualityAssessment": 1,
+
+    # ABA fields required by evidence quality scoring
+    "abaStatementAnalysis.reconciliationStatus": 1,
+    "abaStatementAnalysis.reviewStatus": 1,
+    "abaStatementAnalysis.statementStrengthScore": 1,
+    "abaStatementAnalysis.modelVersion": 1,
+    "abaStatementAnalysis.acceptedForPolicy": 1,
+    "abaStatementAnalysis.provisional": 1,
+    "abaStatementAnalysis.score.provisional": 1,
+    "abaStatementAnalysis.metrics.days": 1,
+    "abaStatementAnalysis.analysis.metrics.days": 1,
+    "abaStatementAnalysis.statement.end": 1,
+    "abaStatementAnalysis.periodEnd": 1,
+    "abaStatementAnalysis.analysisRevision": 1,
+
+    # Bank analysis financial status
+    "bankStatementAnalysis.financialRequirementStatus": 1,
+
+    # Computed bank score
+    "bankStatementAnalysis.computedBankScore.available": 1,
+    "bankStatementAnalysis.computedBankScore.points": 1,
+    "bankStatementAnalysis.computedBankScore.maximum": 1,
+
+    # Computed score components
+    "bankStatementAnalysis.computedBankScore.components.ending_balance.points": 1,
+    "bankStatementAnalysis.computedBankScore.components.ending_balance.maximum": 1,
+    "bankStatementAnalysis.computedBankScore.components.ending_balance.available": 1,
+
+    "bankStatementAnalysis.computedBankScore.components.starting_balance.points": 1,
+    "bankStatementAnalysis.computedBankScore.components.starting_balance.maximum": 1,
+    "bankStatementAnalysis.computedBankScore.components.starting_balance.available": 1,
+
+    "bankStatementAnalysis.computedBankScore.components.transaction_history.points": 1,
+    "bankStatementAnalysis.computedBankScore.components.transaction_history.maximum": 1,
+    "bankStatementAnalysis.computedBankScore.components.transaction_history.available": 1,
+
+    "bankStatementAnalysis.computedBankScore.components.transaction_period.points": 1,
+    "bankStatementAnalysis.computedBankScore.components.transaction_period.maximum": 1,
+    "bankStatementAnalysis.computedBankScore.components.transaction_period.available": 1,
+
+    # Legacy bank score fallback
+    "bankStatementAnalysis.bankStatementScore.available": 1,
+    "bankStatementAnalysis.bankStatementScore.points": 1,
+    "bankStatementAnalysis.bankStatementScore.maximum": 1,
+
+    "bankStatementAnalysis.bankStatementScore.components.ending_balance.points": 1,
+    "bankStatementAnalysis.bankStatementScore.components.ending_balance.maximum": 1,
+    "bankStatementAnalysis.bankStatementScore.components.ending_balance.available": 1,
+
+    "bankStatementAnalysis.bankStatementScore.components.starting_balance.points": 1,
+    "bankStatementAnalysis.bankStatementScore.components.starting_balance.maximum": 1,
+    "bankStatementAnalysis.bankStatementScore.components.starting_balance.available": 1,
+
+    "bankStatementAnalysis.bankStatementScore.components.transaction_history.points": 1,
+    "bankStatementAnalysis.bankStatementScore.components.transaction_history.maximum": 1,
+    "bankStatementAnalysis.bankStatementScore.components.transaction_history.available": 1,
+
+    "bankStatementAnalysis.bankStatementScore.components.transaction_period.points": 1,
+    "bankStatementAnalysis.bankStatementScore.components.transaction_period.maximum": 1,
+    "bankStatementAnalysis.bankStatementScore.components.transaction_period.available": 1,
+
+    "bankStatementScoreRevision": 1,
+    "automatedVerificationStatus": 1,
+    "automatedVerification.status": 1,
+    "verificationStatus": 1,
+    "verificationSynchronization.status": 1,
+}
+
+DASHBOARD_VERIFICATION_PROJECTION = {
+    "_id": 1,
+    "applicationId": 1,
+    "createdAt": 1,
+    "updatedAt": 1,
+    "results.conditional": 1,
+    "results.status": 1,
+    "results.requirementId": 1,
+    "results.documentStatuses": 1,
+    "results.documentIds": 1,
+    "requirementScores.status": 1,
+    "requirementScores.documentStatuses": 1,
+    "requirementScores.documentIds": 1,
+    "checks.status": 1,
+    "checks.documentStatuses": 1,
+    "checks.documentIds": 1,
+}
+
+
 def _status_is(status: str, *values: str) -> bool:
     return status.upper() in values
 
@@ -47,13 +154,33 @@ def _as_utc_date(value: Any) -> date | None:
 
 
 
+
 async def _timed_dashboard_find(
     database: AsyncDatabase,
     collection: str,
     query: dict[str, Any],
+    projection: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     started = time.perf_counter()
-    rows = await database[collection].find(query).to_list(length=None)
+    collection_ref = database[collection]
+
+    if projection is None:
+        cursor = collection_ref.find(query)
+    else:
+        try:
+            cursor = collection_ref.find(query, projection)
+        except TypeError as exc:
+            error_message = str(exc)
+            if (
+                "positional argument" not in error_message
+                and "unexpected keyword argument" not in error_message
+            ):
+                raise
+
+            # Compatibility for test doubles that do not support projection.
+            cursor = collection_ref.find(query)
+
+    rows = await cursor.to_list(length=None)
     elapsed = time.perf_counter() - started
 
     total_bytes = 0
@@ -101,6 +228,7 @@ async def _timed_dashboard_find(
     return rows
 
 
+
 @router.get("/")
 @router.get("")
 async def dashboard(
@@ -124,7 +252,12 @@ async def dashboard(
         }
         documents = [
             document
-            for document in await _timed_dashboard_find(database, "documents", {})
+            for document in await _timed_dashboard_find(
+                database,
+                "documents",
+                {},
+                DASHBOARD_DOCUMENT_PROJECTION,
+            )
             if str(document.get("status") or "").upper()
             not in {"DELETED", "REPLACED", "MISSING", "OPTIONAL"}
             and (
@@ -167,7 +300,12 @@ async def dashboard(
             }
             documents = [
                 document
-                for document in await _timed_dashboard_find(database, "documents", {})
+                for document in await _timed_dashboard_find(
+                    database,
+                    "documents",
+                    {},
+                    DASHBOARD_DOCUMENT_PROJECTION,
+                )
                 if str(document.get("status") or "").upper()
                 not in {"DELETED", "REPLACED", "MISSING", "OPTIONAL"}
                 and (
@@ -178,7 +316,12 @@ async def dashboard(
             ]
         visa_types = await _timed_dashboard_find(database, "visatypes", {})
         configured_requirements = await _timed_dashboard_find(database, "visarequirements", {"status": "ACTIVE"})
-        verifications = await _timed_dashboard_find(database, "verifications", {})
+        verifications = await _timed_dashboard_find(
+            database,
+            "verifications",
+            {},
+            DASHBOARD_VERIFICATION_PROJECTION,
+        )
         latest_verifications = latest_verifications_by_application(verifications)
 
         logger.info(

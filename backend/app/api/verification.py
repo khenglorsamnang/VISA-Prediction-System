@@ -32,7 +32,11 @@ from ..services.document_metrics import (
     requirement_matches_applicant,
 )
 from .document_workflow import document_workflow_status, has_completed_ocr
-from .dependencies import get_mongo_database, require_roles
+from .dependencies import (
+    get_current_principal,
+    get_mongo_database,
+    require_roles,
+)
 from .documents import (
     _OCR_TASKS,
     _schedule_document_ocr,
@@ -535,7 +539,43 @@ async def start_application_review_verification(
         },
     )
 
+@router.get("/status/{application_id}")
+async def get_application_verification_status(
+    application_id: str,
+    database: AsyncDatabase = Depends(get_mongo_database),
+    _principal: dict[str, str] = Depends(get_current_principal),
+) -> JSONResponse:
+    try:
+        application = await database["visaapplications"].find_one(
+            id_query(application_id),
+            {
+                "verificationStatus": 1,
+                "verificationJobStatus": 1,
+                "verificationProgress": 1,
+                "verificationError": 1,
+            },
+        )
+    except PyMongoError as error:
+        logger.exception(
+            "Could not load verification job status: error_type=%s",
+            error.__class__.__name__,
+        )
+        raise APIError(503, "Verification status is unavailable") from error
 
+    if not application or application.get("deletedAt"):
+        return JSONResponse(
+            status_code=404,
+            content={"message": "Application not found"},
+        )
+
+    return JSONResponse(
+        content={
+            "verificationStatus": application.get("verificationStatus"),
+            "verificationJobStatus": application.get("verificationJobStatus"),
+            "verificationProgress": application.get("verificationProgress"),
+            "verificationError": application.get("verificationError"),
+        },
+    )
 @router.get("/")
 @router.get("")
 async def list_verifications(

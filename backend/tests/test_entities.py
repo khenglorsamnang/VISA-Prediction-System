@@ -5134,7 +5134,58 @@ def test_submitted_verification_does_not_process_ordinary_document_contents(
     assert saved_document["ocrStatus"] == "NOT_REQUIRED"
     assert verification_calls == [True]
 
+def test_application_verification_status_returns_lightweight_payload(
+    entity_client: tuple[TestClient, FakeDatabase],
+) -> None:
+    client, database = entity_client
 
+    application_id = "lightweight-status-application"
+    database["visaapplications"].documents.append(
+        {
+            "_id": application_id,
+            "status": "DRAFT",
+            "verificationStatus": "VERIFYING",
+            "verificationJobStatus": "PROCESSING",
+            "verificationProgress": {
+                "stage": "OCR",
+                "completedDocuments": 2,
+                "totalDocuments": 5,
+                "percent": 40,
+            },
+            "verificationError": None,
+        }
+    )
+
+    response = client.get(
+        f"/api/verification/status/{application_id}",
+        headers=_headers("STAFF"),
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "verificationStatus": "VERIFYING",
+        "verificationJobStatus": "PROCESSING",
+        "verificationProgress": {
+            "stage": "OCR",
+            "completedDocuments": 2,
+            "totalDocuments": 5,
+            "percent": 40,
+        },
+        "verificationError": None,
+    }
+
+
+def test_application_verification_status_returns_404_for_missing_application(
+    entity_client: tuple[TestClient, FakeDatabase],
+) -> None:
+    client, _database = entity_client
+
+    response = client.get(
+        "/api/verification/status/nonexistent-application",
+        headers=_headers("STAFF"),
+    )
+
+    assert response.status_code == 404
 def test_automatic_review_verification_does_not_queue_duplicate_jobs(
     entity_client: tuple[TestClient, FakeDatabase],
     monkeypatch,

@@ -272,7 +272,16 @@ def _public_document_result(
         ),
         "missingFields": document.get("missingFields") or [],
         "ocrWarnings": document.get("ocrWarnings") or [],
-        "abaStatementAnalysis": redact_sensitive_data(document.get("abaStatementAnalysis"), {str(account_number)} if account_number else set()),
+        "abaStatementAnalysis": (
+            {
+                "analysisRevision": document[
+                    "abaStatementAnalysis"
+                ].get("analysisRevision")
+            }
+            if isinstance(document.get("abaStatementAnalysis"), dict)
+            else None
+        ),
+
         "qualityAssessment": document.get("qualityAssessment"),
         "bankStatementCheckPercent": document.get(
             "bankStatementCheckPercent"
@@ -1199,7 +1208,6 @@ async def get_verification_results(
         for diagnostic in summary.get("bankStatementScore",[]):
             diagnostic["bankRequirementPointsEarned"]=None
             diagnostic["legacyDiagnosticOnly"]=True
-    summary["abaBankStatements"]=[{"documentId":str(d.get("_id") or ""),"selected":str(d.get("_id") or "")==str(application.get("selectedBankDocumentId") or ""),"analysis":redact_sensitive_data(d.get("abaStatementAnalysis"))} for d in documents if isinstance(d.get("abaStatementAnalysis"),dict)]
     latest_document_bank_analyses = bank_analyses_by_document
     serialized_application = public_document(application)
     report = application.get("verificationReport")

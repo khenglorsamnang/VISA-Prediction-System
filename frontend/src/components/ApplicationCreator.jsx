@@ -1964,20 +1964,31 @@ export default function ApplicationCreator({
             "Automatic verification is still running. Return to this review to check its status.",
           );
         }
+
         await new Promise((resolve) => window.setTimeout(resolve, 1000));
-        const applicationResponse = await api.get(
-          `/applications/${encodeURIComponent(savedApplication._id)}`,
+
+        const statusResponse = await api.get(
+          `/verification/status/${encodeURIComponent(savedApplication._id)}`,
         );
-        const currentApplication = applicationResponse.data.application;
-        setApplication(currentApplication);
+        const currentStatus = statusResponse.data;
+
         jobStatus = String(
-          currentApplication.verificationJobStatus || "",
+          currentStatus.verificationJobStatus || "",
         ).toUpperCase();
+
         setReviewJobStatus(jobStatus);
-        setReviewProgress(currentApplication.verificationProgress || null);
+        setReviewProgress(currentStatus.verificationProgress || null);
+
+        if (currentStatus.verificationError) {
+          console.warn(
+            "Application verification status:",
+            currentStatus.verificationError,
+          );
+        }
       }
 
       await loadReviewResults(savedApplication);
+
       const finalApplicationResponse = await api.get(
         `/applications/${encodeURIComponent(savedApplication._id)}`,
       );
