@@ -855,9 +855,8 @@ const resources = {
       previousMonth: "Previous month",
       nextMonth: "Next month",
       today: "Today",
+      confirm: "Confirm",
       clearDate: "Clear date",
-      japanTravelDatesRequired:
-        "Travel start and return dates are required for this Japan VISA.",
       dateComponentsOutOfRange:
         "Day must be 01–31 and month must be 01–12.",
       invalidCalendarDate: "Enter a real calendar date.",
@@ -2420,9 +2419,8 @@ const resources = {
       previousMonth: "ខែមុន",
       nextMonth: "ខែក្រោយ",
       today: "ថ្ងៃនេះ",
+      confirm: "បញ្ជាក់",
       clearDate: "លុបកាលបរិច្ឆេទ",
-      japanTravelDatesRequired:
-        "ត្រូវបញ្ចូលថ្ងៃចាប់ផ្តើម និងថ្ងៃត្រឡប់សម្រាប់VISAជប៉ុននេះ។",
       dateComponentsOutOfRange:
         "ថ្ងៃត្រូវនៅចន្លោះ ០១–៣១ ហើយខែត្រូវនៅចន្លោះ ០១–១២។",
       invalidCalendarDate: "សូមបញ្ចូលកាលបរិច្ឆេទត្រឹមត្រូវ។",

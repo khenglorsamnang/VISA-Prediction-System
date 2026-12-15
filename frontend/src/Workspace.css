@@ -183,6 +183,11 @@
   max-width: 1600px;
   margin: 0 auto;
 }
+.workspace-ui .workspace-content:has(.applications-create-page) {
+  padding-left: 16px;
+  padding-right: 16px;
+  max-width: none;
+}
 .workspace-ui [data-workspace-nav] {
   display: flex;
   flex: 0 0 auto;

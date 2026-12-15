@@ -35,13 +35,25 @@ export default function CalendarDatePicker({
   previousMonthLabel,
   nextMonthLabel,
   todayLabel,
+  confirmLabel,
   clearLabel,
+  confirmSelection = false,
+  open,
+  onOpenChange,
 }) {
   const id = useId();
   const containerRef = useRef(null);
   const triggerRef = useRef(null);
   const popoverRef = useRef(null);
-  const [isOpen, setIsOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const isOpen = open ?? internalOpen;
+  const [draftValue, setDraftValue] = useState(value || "");
+  const setIsOpen = (nextOpen) => {
+    const resolvedOpen =
+      typeof nextOpen === "function" ? nextOpen(isOpen) : nextOpen;
+    if (open === undefined) setInternalOpen(resolvedOpen);
+    onOpenChange?.(resolvedOpen);
+  };
   const [viewDate, setViewDate] = useState(() => new Date());
   const [placement, setPlacement] = useState("bottom");
   const resolvedLocale = locale === "kh" ? "km-KH-u-nu-khmr" : "en-GB";
@@ -88,6 +100,17 @@ export default function CalendarDatePicker({
   const fullDateFormat = new Intl.DateTimeFormat(resolvedLocale, {
     dateStyle: "full",
   });
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setDraftValue(value || "");
+    setViewDate(
+      selectedDate ||
+        parseCalendarDate(minDate) ||
+        parseCalendarDate(maxDate) ||
+        today,
+    );
+  }, [isOpen, value, minDate, maxDate]);
 
   useEffect(() => {
     if (!isOpen) return undefined;
@@ -152,7 +175,27 @@ export default function CalendarDatePicker({
     if (nextValue && !isCalendarDateSelectable(nextValue, minDate, maxDate)) {
       return;
     }
+    if (confirmSelection) {
+      setDraftValue(nextValue);
+      return;
+    }
     onChange(nextValue);
+    setIsOpen(false);
+    triggerRef.current?.focus();
+  };
+
+  const confirmDate = () => {
+    if (!draftValue || !isCalendarDateSelectable(draftValue, minDate, maxDate)) {
+      return;
+    }
+    onChange(draftValue);
+    setIsOpen(false);
+    triggerRef.current?.focus();
+  };
+
+  const clearDate = () => {
+    setDraftValue("");
+    onChange("");
     setIsOpen(false);
     triggerRef.current?.focus();
   };
@@ -186,13 +229,13 @@ export default function CalendarDatePicker({
           id={id}
           role="dialog"
           aria-label={label}
-          className={`absolute right-0 z-50 w-[22rem] max-w-[calc(100vw-1rem)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-3 text-slate-800 shadow-xl ${
+          className={`absolute right-0 z-50 w-80 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-2.5 text-slate-800 shadow-xl ${
             placement === "top"
               ? "bottom-full mb-2 max-h-[calc(100dvh-1rem)]"
               : "top-full mt-2 max-h-[calc(100dvh-4rem)]"
           }`}
         >
-          <div className="mb-3 flex items-center gap-1">
+          <div className="mb-2 flex items-center gap-1">
             <button
               type="button"
               aria-label={previousMonthLabel}
@@ -216,7 +259,7 @@ export default function CalendarDatePicker({
                   new Date(displayedYear, Number(event.target.value), 1),
                 )
               }
-              className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2 py-2 text-sm font-semibold focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-100"
+              className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-sm font-semibold focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-100"
             >
               {months.map(({ month, name }) => (
                 <option
@@ -246,7 +289,7 @@ export default function CalendarDatePicker({
                   new Date(Number(event.target.value), displayedMonth, 1),
                 )
               }
-              className="w-20 shrink-0 rounded-lg border border-slate-200 bg-white px-2 py-2 text-sm font-semibold focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-100"
+              className="w-20 shrink-0 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-sm font-semibold focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-100"
             >
               {years.map((year) => (
                 <option
@@ -276,20 +319,21 @@ export default function CalendarDatePicker({
               <ChevronRight size={17} aria-hidden="true" />
             </button>
           </div>
-          <div className="mb-1 grid grid-cols-7 text-center text-xs font-medium text-slate-500">
+          <div className="mb-1 grid grid-cols-7 text-center text-xs font-semibold text-slate-600">
             {weekdays.map((weekday, index) => (
-              <span key={`${weekday}-${index}`} className="py-2">
+              <span key={`${weekday}-${index}`} className="py-1.5">
                 {weekday}
               </span>
             ))}
           </div>
-          <div className="grid grid-cols-7 gap-1">
+          <div className="grid grid-cols-7 gap-0.5">
             {days.map((date, index) => {
               if (!date) {
                 return <span key={`empty-${index}`} aria-hidden="true" />;
               }
               const dateValue = calendarDateToISO(date);
-              const isSelected = dateValue === value;
+              const isSelected =
+                dateValue === (confirmSelection ? draftValue : value);
               const isToday = dateValue === todayISO;
               const isSelectable = isCalendarDateSelectable(
                 dateValue,
@@ -306,7 +350,7 @@ export default function CalendarDatePicker({
                   aria-current={isToday ? "date" : undefined}
                   disabled={!isSelectable}
                   onClick={() => chooseDate(date)}
-                  className={`grid h-10 w-full place-items-center rounded-lg text-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 disabled:cursor-not-allowed disabled:text-slate-300 ${
+                  className={`grid h-9 w-full place-items-center rounded-lg text-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 disabled:cursor-not-allowed disabled:text-slate-400 ${
                     isSelected
                       ? "bg-teal-700 font-semibold text-white hover:bg-teal-800"
                       : isToday
@@ -319,27 +363,41 @@ export default function CalendarDatePicker({
               );
             })}
           </div>
-          <div className="mt-3 flex justify-between border-t border-slate-100 pt-3">
+          <div className="mt-2 flex justify-between border-t border-slate-100 pt-2">
             <button
               type="button"
-              disabled={!value}
-              onClick={() => chooseDate(null)}
-              className="rounded-lg px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 disabled:cursor-not-allowed disabled:opacity-40"
+              disabled={!(confirmSelection ? draftValue : value)}
+              onClick={clearDate}
+              className="rounded-lg px-2 py-1.5 text-sm font-medium text-slate-600 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 disabled:cursor-not-allowed disabled:opacity-40"
             >
               {clearLabel}
             </button>
-            <button
-              type="button"
-              disabled={!isCalendarDateSelectable(
-                calendarDateToISO(today),
-                minDate,
-                maxDate,
-              )}
-              onClick={() => chooseDate(today)}
-              className="rounded-lg px-3 py-2 text-sm font-semibold text-teal-700 hover:bg-teal-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              {todayLabel}
-            </button>
+            {confirmSelection ? (
+              <button
+                type="button"
+                disabled={
+                  !draftValue ||
+                  !isCalendarDateSelectable(draftValue, minDate, maxDate)
+                }
+                onClick={confirmDate}
+                className="rounded-lg px-2 py-1.5 text-sm font-semibold text-teal-700 hover:bg-teal-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {confirmLabel}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={!isCalendarDateSelectable(
+                  calendarDateToISO(today),
+                  minDate,
+                  maxDate,
+                )}
+                onClick={() => chooseDate(today)}
+                className="rounded-lg px-2 py-1.5 text-sm font-semibold text-teal-700 hover:bg-teal-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {todayLabel}
+              </button>
+            )}
           </div>
         </div>
       )}

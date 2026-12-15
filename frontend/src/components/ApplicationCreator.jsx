@@ -823,6 +823,8 @@ export default function ApplicationCreator({
   const [applicant, setApplicant] = useState(EMPTY_APPLICANT);
   const [dateOfBirthDraft, setDateOfBirthDraft] = useState("");
   const [dateOfBirthError, setDateOfBirthError] = useState("");
+  const [dateOfBirthCalendarOpen, setDateOfBirthCalendarOpen] =
+    useState(false);
   const [customApplicantData, setCustomApplicantData] = useState({});
   const [employmentTypeSelection, setEmploymentTypeSelection] = useState(null);
   const [applicantFieldConfiguration, setApplicantFieldConfiguration] =
@@ -838,8 +840,10 @@ export default function ApplicationCreator({
   const [previousTravelHistory, setPreviousTravelHistory] = useState("");
   const [travelStartDate, setTravelStartDate] = useState("");
   const [travelStartDateDraft, setTravelStartDateDraft] = useState("");
+  const [travelStartCalendarOpen, setTravelStartCalendarOpen] = useState(false);
   const [returnDate, setReturnDate] = useState("");
   const [returnDateDraft, setReturnDateDraft] = useState("");
+  const [returnCalendarOpen, setReturnCalendarOpen] = useState(false);
   const [dateInputError, setDateInputError] = useState("");
   const [requirements, setRequirements] = useState([]);
   const [requirementsLoading, setRequirementsLoading] = useState(false);
@@ -970,6 +974,7 @@ export default function ApplicationCreator({
     previousMonth: t("previousMonth"),
     nextMonth: t("nextMonth"),
     today: t("today"),
+    confirm: t("confirm"),
     clear: t("clearDate"),
   };
   const employmentTypeField = getEmploymentTypeField(
@@ -2074,10 +2079,6 @@ export default function ApplicationCreator({
       setError(t("applicantConditionRequired"));
       return false;
     }
-    if (!travelStartDate || !returnDate) {
-      setError("Select both travel start and return dates before continuing.");
-      return false;
-    }
     if (travelStartDate && returnDate && returnDate <= travelStartDate) {
       setError(t("returnDateAfterDeparture"));
       return false;
@@ -2497,6 +2498,10 @@ export default function ApplicationCreator({
         : uploadStatus === "UPLOADED" && uploadedDocuments.length > 1
           ? `${uploadedDocuments.length} uploaded`
           : t(UPLOAD_STATUS_TRANSLATION_KEYS[uploadStatus]);
+    const requirementBadgeLabel = getRequirementBadgeLabel(
+      requirement,
+      uploadStatus === "UPLOADED",
+    );
     const uploadPreviewItems = getDocumentUploadPreviewItems(
       pendingFiles,
       uploadedDocuments,
@@ -2523,22 +2528,29 @@ export default function ApplicationCreator({
           <span className="min-w-0">
             <span className="block truncate font-semibold text-slate-900">
               {requirement.name}
-              <span
-                className={`ml-2 rounded-full px-2 py-0.5 text-xs ${
-                  uploadStatus === "UPLOADED"
-                    ? "bg-emerald-50 text-emerald-700"
-                    : requirement.required
-                      ? "bg-red-50 text-red-700"
+              {requirementBadgeLabel === "required" ? (
+                <span
+                  aria-label={t("required")}
+                  title={t("required")}
+                  className="ml-1 font-bold text-red-600"
+                >
+                  *
+                </span>
+              ) : requirementBadgeLabel === "optional" ? (
+                <span className="ml-1 text-xs font-normal text-teal-700">
+                  {t("optional")}
+                </span>
+              ) : (
+                <span
+                  className={`ml-2 rounded-full px-2 py-0.5 text-xs ${
+                    uploadStatus === "UPLOADED"
+                      ? "bg-emerald-50 text-emerald-700"
                       : "bg-slate-100 text-slate-700"
-                }`}
-              >
-                {t(
-                  getRequirementBadgeLabel(
-                    requirement,
-                    uploadStatus === "UPLOADED",
-                  ),
-                )}
-              </span>
+                  }`}
+                >
+                  {t(requirementBadgeLabel)}
+                </span>
+              )}
             </span>
           </span>
           <span className="flex shrink-0 items-center gap-3">
@@ -3056,7 +3068,7 @@ export default function ApplicationCreator({
       <div className="px-4 pt-5 sm:px-8 sm:pt-6">
         <nav
           aria-label={t("applicationSteps")}
-          className="mx-auto grid max-w-6xl grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-1"
+          className="grid w-full grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-1"
         >
           {steps.map((step, index) => {
             const isActive = activeStep === index;
@@ -3108,7 +3120,7 @@ export default function ApplicationCreator({
       </div>
 
       <div className="px-4 pb-5 pt-5 sm:px-8 sm:pb-8">
-        <div className="mx-auto max-w-6xl min-w-0">
+        <div className="w-full min-w-0">
           {activeStep === 0 && (
             <section className="space-y-5 rounded-xl border border-slate-200 bg-white shadow-sm">
               <div className="application-section-heading border-b border-slate-100 pb-4">
@@ -3183,6 +3195,12 @@ export default function ApplicationCreator({
                                   normalizeDateDigits(dateOfBirthDraft),
                                   i18n.language,
                                 )}
+                                onFocus={() =>
+                                  setDateOfBirthCalendarOpen(true)
+                                }
+                                onClick={() =>
+                                  setDateOfBirthCalendarOpen(true)
+                                }
                                 onChange={(event) =>
                                   updateDateInput(
                                     event,
@@ -3222,6 +3240,9 @@ export default function ApplicationCreator({
                               />
                               <CalendarDatePicker
                                 value={applicant.dateOfBirth}
+                                open={dateOfBirthCalendarOpen}
+                                onOpenChange={setDateOfBirthCalendarOpen}
+                                confirmSelection
                                 locale={i18n.language}
                                 label={t("dateOfBirthTitle")}
                                 maxDate={MAX_DATE}
@@ -3231,7 +3252,7 @@ export default function ApplicationCreator({
                                   calendarLabels.previousMonth
                                 }
                                 nextMonthLabel={calendarLabels.nextMonth}
-                                todayLabel={calendarLabels.today}
+                                confirmLabel={calendarLabels.confirm}
                                 clearLabel={calendarLabels.clear}
                                 onChange={(value) => {
                                   setApplicant((current) => ({
@@ -3640,6 +3661,9 @@ export default function ApplicationCreator({
                   <section className="grid gap-4 sm:grid-cols-2">
                     <label className="text-sm font-medium text-slate-700">
                       {t("travelStartDate")}
+                      <span className="ml-1 text-xs font-normal text-teal-700">
+                        {t("optional")}
+                      </span>
                       <div className="relative mt-1.5">
                         <input
                           type="text"
@@ -3656,6 +3680,8 @@ export default function ApplicationCreator({
                             normalizeDateDigits(travelStartDateDraft),
                             i18n.language,
                           )}
+                          onFocus={() => setTravelStartCalendarOpen(true)}
+                          onClick={() => setTravelStartCalendarOpen(true)}
                           onChange={(event) =>
                             updateDateInput(
                               event,
@@ -3686,13 +3712,16 @@ export default function ApplicationCreator({
                         />
                         <CalendarDatePicker
                           value={travelStartDate}
+                          open={travelStartCalendarOpen}
+                          onOpenChange={setTravelStartCalendarOpen}
+                          confirmSelection
                           locale={i18n.language}
                           label={t("travelStartDate")}
                           monthLabel={calendarLabels.month}
                           yearLabel={calendarLabels.year}
                           previousMonthLabel={calendarLabels.previousMonth}
                           nextMonthLabel={calendarLabels.nextMonth}
-                          todayLabel={calendarLabels.today}
+                          confirmLabel={calendarLabels.confirm}
                           clearLabel={calendarLabels.clear}
                           onChange={(value) => {
                             setTravelStartDate(value);
@@ -3715,6 +3744,9 @@ export default function ApplicationCreator({
                     </label>
                     <label className="text-sm font-medium text-slate-700">
                       {t("returnDate")}
+                      <span className="ml-1 text-xs font-normal text-teal-700">
+                        {t("optional")}
+                      </span>
                       <div className="relative mt-1.5">
                         <input
                           type="text"
@@ -3731,6 +3763,8 @@ export default function ApplicationCreator({
                             normalizeDateDigits(returnDateDraft),
                             i18n.language,
                           )}
+                          onFocus={() => setReturnCalendarOpen(true)}
+                          onClick={() => setReturnCalendarOpen(true)}
                           onChange={(event) =>
                             updateDateInput(
                               event,
@@ -3761,6 +3795,9 @@ export default function ApplicationCreator({
                         />
                         <CalendarDatePicker
                           value={returnDate}
+                          open={returnCalendarOpen}
+                          onOpenChange={setReturnCalendarOpen}
+                          confirmSelection
                           locale={i18n.language}
                           label={t("returnDate")}
                           minDate={travelStartDate || undefined}
@@ -3768,7 +3805,7 @@ export default function ApplicationCreator({
                           yearLabel={calendarLabels.year}
                           previousMonthLabel={calendarLabels.previousMonth}
                           nextMonthLabel={calendarLabels.nextMonth}
-                          todayLabel={calendarLabels.today}
+                          confirmLabel={calendarLabels.confirm}
                           clearLabel={calendarLabels.clear}
                           onChange={(value) => {
                             setReturnDate(value);

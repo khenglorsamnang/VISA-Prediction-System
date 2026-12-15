@@ -730,7 +730,11 @@ export default function ApplicationsPage() {
   };
 
   return (
-    <div className="space-y-6">
+    <div
+      className={`applications-page space-y-6 ${
+        isChecklistPage ? "" : "applications-create-page"
+      }`}
+    >
       <div className="flex items-center justify-between">
         <div>
           <h1 className="mt-2 text-3xl font-bold text-slate-900">
