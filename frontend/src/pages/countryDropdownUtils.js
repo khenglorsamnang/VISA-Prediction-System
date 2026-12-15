@@ -1,10 +1,12 @@
 import isoCountries from "i18n-iso-countries";
+import englishCountryNames from "i18n-iso-countries/langs/en.json" with { type: "json" };
 import khmerCountryNames from "i18n-iso-countries/langs/km.json" with { type: "json" };
 import {
   extractVisaCodeCountryCode,
   findVisaCodeCountry,
 } from "../utils/visaCode.js";
 
+isoCountries.registerLocale(englishCountryNames);
 isoCountries.registerLocale(khmerCountryNames);
 
 const destination = (name, isoCode, options = {}) =>

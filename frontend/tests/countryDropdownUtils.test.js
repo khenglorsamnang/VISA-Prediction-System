@@ -86,6 +86,7 @@ test("missing localized names fall back to the English country name", () => {
 test("nationality options cover the ISO dataset and filter names and alpha-2 codes", () => {
   const options = getNationalityCountryOptions("en");
   const testedCountries = {
+    AD: "Andorra",
     KH: "Cambodia",
     US: "United States",
     GB: "United Kingdom",

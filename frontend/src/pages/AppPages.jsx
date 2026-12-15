@@ -17,7 +17,8 @@ import {
 import i18n from "i18next";
 import { initReactI18next, useTranslation } from "react-i18next";
 const SettingsPage = lazy(() => import("./SettingsPage"));
-const UsersPage = lazy(() => import("./UsersPage"));
+const loadUsersPage = () => import("./UsersPage");
+const UsersPage = lazy(loadUsersPage);
 const LoginPage = lazy(() => import("./LoginPage"));
 const ForgotPasswordPage = lazy(() =>
   import("./PasswordRecoveryPage").then((module) => ({
@@ -44,13 +45,17 @@ import {
   useSecureData,
 } from "./pageUtils";
 import { getCountryDisplayName } from "./countryDropdownUtils.js";
+import { fetchManagementUsers } from "./userManagementData";
 import {
   BriefcaseBusiness,
   FileCheck,
   LayoutDashboard,
   Menu,
+  Moon,
   Settings,
   ShieldCheck,
+  Sun,
+  UserRound,
   Users,
   UploadCloud,
   FolderCog,
@@ -339,7 +344,7 @@ const resources = {
       reportApplicationIdLabel: "Application ID",
       financialConditionsAndInstructions:
         "Financial conditions and instructions",
-      useExistingCustomer: "Use existing customer (optional)",
+      useExistingCustomer: "Use existing customer",
       enterNewApplicant: "Enter a new applicant",
       fullNameTitle: "Full Name",
       emailTitle: "Email",
@@ -845,6 +850,12 @@ const resources = {
         "Complete the applicant information used by the configured document conditions.",
       travelStartDate: "Travel start date",
       returnDate: "Return date",
+      calendarMonth: "Month",
+      calendarYear: "Year",
+      previousMonth: "Previous month",
+      nextMonth: "Next month",
+      today: "Today",
+      clearDate: "Clear date",
       japanTravelDatesRequired:
         "Travel start and return dates are required for this Japan VISA.",
       dateComponentsOutOfRange:
@@ -1203,6 +1214,8 @@ const resources = {
       settingsAppNamePlaceholder: "GLOBAL EAGLE VISA Prediction System",
       settingsApplicationNameHint: "Displayed in workspace headings and generated exports.",
       settingsDefaultLanguage: "Default language",
+      settingsDefaultLanguageHint:
+        "Used for accounts without a saved personal language. Existing users keep their choice; use the header selector to change your own.",
       settingsDefaultDateFormat: "Default date format",
       settingsTimeZone: "Time zone",
       settingsResetToDefaults: "Reset to defaults",
@@ -1323,6 +1336,17 @@ const resources = {
       settingsActivityDescriptionAdmin: "Recorded settings and permission changes from the application audit log.",
       settingsActivityDescriptionPersonal: "Your recorded settings and account changes.",
       settingsNoActivity: "No activity records have been recorded.",
+      settingsActivitySearchPlaceholder: "Search by name or email",
+      settingsActivitySearching: "Loading…",
+      settingsActivityCount: "{{count}} activities",
+      settingsActivityLast: "Last:",
+      settingsActivityView: "View",
+      settingsActivityBack: "Back to users",
+      settingsActivityUserPagination: "{{count}} users · Page {{page}} of {{pages}}",
+      settingsActivityPrevious: "Previous",
+      settingsActivityNext: "Next",
+      settingsNoActivityUsers: "No users with activity found.",
+      settingsActivityLoadMore: "Load more activity",
       settingsUser: "User",
       settingsAction: "Action",
       settingsModule: "Module",
@@ -1459,6 +1483,9 @@ const resources = {
       bankUnresolvedEvidenceItems_other: "{{count}} unresolved evidence items",
       bankUnresolvedEvidenceItems: "{{count}} unresolved evidence items",
       bankVerifyStatement: "Verify Bank Statement",
+      bankSavingSourceReview: "Saving decision(s) for {{count}} transaction(s)…",
+      bankSavingSourceReview_one: "Saving decision for {{count}} transaction…",
+      bankSavingSourceReview_other: "Saving decisions for {{count}} transactions…",
       bankStatementVerified: "This Bank Statement has been verified.",
       bankVerificationReadinessUnavailable: "Verification readiness is unavailable. Refresh the statement and try again.",
       bankFinalizeReady: "All flagged transactions have saved decisions. You can finalize this statement.",
@@ -1885,7 +1912,7 @@ const resources = {
       reportApplicationIdLabel: "លេខសម្គាល់ពាក្យស្នើសុំ",
       financialConditionsAndInstructions:
         "លក្ខខណ្ឌហិរញ្ញវត្ថុ និងសេចក្តីណែនាំ",
-      useExistingCustomer: "ប្រើអតិថិជនដែលមានស្រាប់ (មិនចាំបាច់)",
+      useExistingCustomer: "ប្រើអតិថិជនដែលមានស្រាប់",
       enterNewApplicant: "បញ្ចូលអ្នកដាក់ពាក្យថ្មី",
       fullNameTitle: "ឈ្មោះពេញ",
       emailTitle: "អ៊ីមែល",
@@ -2388,6 +2415,12 @@ const resources = {
         "សូមបំពេញព័ត៌មានអ្នកដាក់ពាក្យដែលត្រូវបានប្រើសម្រាប់លក្ខខណ្ឌឯកសារ។",
       travelStartDate: "ថ្ងៃចាប់ផ្តើមធ្វើដំណើរ",
       returnDate: "ថ្ងៃត្រឡប់",
+      calendarMonth: "ខែ",
+      calendarYear: "ឆ្នាំ",
+      previousMonth: "ខែមុន",
+      nextMonth: "ខែក្រោយ",
+      today: "ថ្ងៃនេះ",
+      clearDate: "លុបកាលបរិច្ឆេទ",
       japanTravelDatesRequired:
         "ត្រូវបញ្ចូលថ្ងៃចាប់ផ្តើម និងថ្ងៃត្រឡប់សម្រាប់VISAជប៉ុននេះ។",
       dateComponentsOutOfRange:
@@ -2747,6 +2780,8 @@ const resources = {
       settingsAppNamePlaceholder: "ប្រព័ន្ធព្យាករណ៍ GLOBAL EAGLE VISA",
       settingsApplicationNameHint: "បង្ហាញនៅក្នុងចំណងជើងកន្លែងធ្វើការ និងឯកសារនាំចេញដែលបានបង្កើត។",
       settingsDefaultLanguage: "ភាសាលំនាំដើម",
+      settingsDefaultLanguageHint:
+        "ប្រើសម្រាប់គណនីដែលមិនទាន់មានភាសាផ្ទាល់ខ្លួនដែលបានរក្សាទុក។ គណនីដែលមានរួចនៅតែប្រើភាសាដែលបានជ្រើស។ សូមប្រើបញ្ជីភាសានៅ Header ដើម្បីប្ដូរភាសាគណនីរបស់អ្នក។",
       settingsDefaultDateFormat: "ទម្រង់កាលបរិច្ឆេទលំនាំដើម",
       settingsTimeZone: "តំបន់ពេលវេលា",
       settingsResetToDefaults: "កំណត់ត្រឡប់ទៅតម្លៃលំនាំដើម",
@@ -2867,6 +2902,17 @@ const resources = {
       settingsActivityDescriptionAdmin: "ការកំណត់ដែលបានកត់ត្រា និងការផ្លាស់ប្តូរសិទ្ធិពីកំណត់ហេតុសវនកម្មកម្មវិធី។",
       settingsActivityDescriptionPersonal: "ការកំណត់ និងការផ្លាស់ប្តូរគណនីរបស់អ្នកដែលបានកត់ត្រា។",
       settingsNoActivity: "មិនទាន់មានកំណត់ត្រាសកម្មភាពទេ។",
+      settingsActivitySearchPlaceholder: "ស្វែងរកតាមឈ្មោះ ឬអ៊ីមែល",
+      settingsActivitySearching: "កំពុងផ្ទុក…",
+      settingsActivityCount: "{{count}} សកម្មភាព",
+      settingsActivityLast: "ចុងក្រោយ៖",
+      settingsActivityView: "មើល",
+      settingsActivityBack: "ត្រឡប់ទៅបញ្ជីអ្នកប្រើ",
+      settingsActivityUserPagination: "អ្នកប្រើ {{count}} នាក់ · ទំព័រ {{page}} ក្នុង {{pages}}",
+      settingsActivityPrevious: "មុន",
+      settingsActivityNext: "បន្ទាប់",
+      settingsNoActivityUsers: "រកមិនឃើញអ្នកប្រើដែលមានសកម្មភាពទេ។",
+      settingsActivityLoadMore: "បង្ហាញសកម្មភាពបន្ថែម",
       settingsUser: "អ្នកប្រើប្រាស់",
       settingsAction: "សកម្មភាព",
       settingsModule: "ផ្នែកប្រព័ន្ធ",
@@ -3003,6 +3049,9 @@ const resources = {
       bankUnresolvedEvidenceItems_other: "មានភស្តុតាងមិនទាន់ដោះស្រាយ {{count}}",
       bankUnresolvedEvidenceItems: "មានភស្តុតាងមិនទាន់ដោះស្រាយ {{count}}",
       bankVerifyStatement: "ផ្ទៀងផ្ទាត់របាយការណ៍ធនាគារ",
+      bankSavingSourceReview: "កំពុងរក្សាទុកការសម្រេចចិត្តសម្រាប់ប្រតិបត្តិការ {{count}}…",
+      bankSavingSourceReview_one: "កំពុងរក្សាទុកការសម្រេចចិត្តសម្រាប់ប្រតិបត្តិការ {{count}}…",
+      bankSavingSourceReview_other: "កំពុងរក្សាទុកការសម្រេចចិត្តសម្រាប់ប្រតិបត្តិការ {{count}}…",
       bankStatementVerified: "របាយការណ៍ធនាគារនេះត្រូវបានផ្ទៀងផ្ទាត់ហើយ។",
       bankVerificationReadinessUnavailable: "មិនអាចពិនិត្យភាពត្រៀមរួចរាល់សម្រាប់ការផ្ទៀងផ្ទាត់បានទេ។ សូមធ្វើបច្ចុប្បន្នភាពរបាយការណ៍ ហើយព្យាយាមម្តងទៀត។",
       bankFinalizeReady: "ការសម្រេចចិត្តសម្រាប់ប្រតិបត្តិការដែលមានសញ្ញាសម្គាល់ទាំងអស់ត្រូវបានរក្សាទុកហើយ។ អ្នកអាចបញ្ចប់ការផ្ទៀងផ្ទាត់របាយការណ៍នេះបាន។",
@@ -3380,6 +3429,18 @@ function AppShell({ onLogout, onProfileChange, profile = {} }) {
                     onClick={() => {
                       if (window.innerWidth < 1024) setSidebarOpen(false);
                     }}
+                    onMouseEnter={() => {
+                      if (key === "users") {
+                        void loadUsersPage().catch(() => {});
+                        void fetchManagementUsers(profile).catch(() => {});
+                      }
+                    }}
+                    onFocus={() => {
+                      if (key === "users") {
+                        void loadUsersPage().catch(() => {});
+                        void fetchManagementUsers(profile).catch(() => {});
+                      }
+                    }}
                   >
                     <Icon
                       aria-hidden="true"
@@ -3437,8 +3498,42 @@ function AppShell({ onLogout, onProfileChange, profile = {} }) {
                   <option value="kh">{t("languageKhmer")}</option>
                   <option value="en">{t("languageEnglish")}</option>
                 </select>
-                <button type="button" onClick={() => void persistPreferences({ theme: darkMode ? "light" : "dark" })} aria-label={darkMode ? t("switchToLight") : t("switchToDark")}>{darkMode ? t("light") : t("dark")}</button>
-                <span className="workspace-user">{profile.name || t("account")}</span>
+                <button
+                  type="button"
+                  className="workspace-theme-toggle"
+                  onClick={() =>
+                    void persistPreferences({
+                      theme: darkMode ? "light" : "dark",
+                    })
+                  }
+                  aria-label={darkMode ? t("switchToLight") : t("switchToDark")}
+                  title={darkMode ? t("switchToLight") : t("switchToDark")}
+                >
+                  {darkMode ? (
+                    <Sun aria-hidden="true" size={18} />
+                  ) : (
+                    <Moon aria-hidden="true" size={18} />
+                  )}
+                </button>
+                <span className="workspace-user">
+                  {profile.avatarDataUrl ? (
+                    <img
+                      className="workspace-user-avatar"
+                      src={profile.avatarDataUrl}
+                      alt=""
+                    />
+                  ) : (
+                    <span
+                      className="workspace-user-avatar workspace-user-avatar-fallback"
+                      aria-hidden="true"
+                    >
+                      <UserRound size={18} />
+                    </span>
+                  )}
+                  <span className="workspace-user-name">
+                    {profile.name || profile.fullName || t("account")}
+                  </span>
+                </span>
                 <button type="button" onClick={onLogout}>{t("logout")}</button>
               </div>
             </header>

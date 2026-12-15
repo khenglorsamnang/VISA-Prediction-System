@@ -847,6 +847,10 @@
   box-shadow: 0 0 0 3px rgba(49, 94, 232, 0.08);
 }
 
+.workspace-ui .vreq-page .vreq-input-icon input:focus-visible {
+  outline: none !important;
+}
+
 .vreq-input-icon svg {
   flex: 0 0 auto;
 }

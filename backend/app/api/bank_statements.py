@@ -33,8 +33,10 @@ from ..services.assessment_context import (
     bank_statement_scoring_context,
 )
 from ..services.bank_statement_scoring import (
+    _BANK_FIELD_ALIASES,
     SOURCE_UNVERIFIED_PENALTY_POINTS,
     _transaction_identity,
+    REQUIRED_BANK_FIELDS,
     analyze_bank_statement as score_bank_statement,
     calculate_document_verification_score,
     normalize_bank_fields,
@@ -2720,20 +2722,45 @@ async def update_bank_transaction_source_review_result(
 
     transaction_key = str(transaction_index)
     review_path = f"transactionSourceReviews.{transaction_key}"
+    source_review_projection = {
+        "applicationId": 1,
+        "requirementCode": 1,
+        "status": 1,
+        "staffReviewStatus": 1,
+        "transactionSourceReviewRevision": 1,
+        "bankStatementScoreRevision": 1,
+        "sourceReviewRecalculationStatus": 1,
+        "transactionSourceReviews": 1,
+        "abaStatementAnalysis.analysisRevision": 1,
+        "abaStatementAnalysis.reconciliationStatus": 1,
+        "abaStatementAnalysis.reviewBlockers": 1,
+        "abaStatementAnalysis.staffReviewStatus": 1,
+        "bankStatementAnalysis.financialRequirementStatus": 1,
+        "bankStatementAnalysis.bankStatementScore.transactionReviews": 1,
+        "bankStatementAnalysis.bankStatementScore.components": 1,
+        "bankStatementAnalysis.bankStatementScore.points": 1,
+        "bankStatementAnalysis.bankStatementScore.maximum": 1,
+        "bankStatementAnalysis.bankStatementScore.available": 1,
+        "bankStatementAnalysis.bankStatementScore.provisional": 1,
+    }
+    for field in REQUIRED_BANK_FIELDS:
+        for field_name in (field, *_BANK_FIELD_ALIASES.get(field, ())):
+            source_review_projection[f"extractedFields.{field_name}"] = (
+                {"$slice": [0, 1]} if field == "transactionHistory" else 1
+            )
+    for period_field in ("startDate", "start_date", "endDate", "end_date"):
+        source_review_projection[
+            f"extractedFields.statementPeriod.{period_field}"
+        ] = 1
+        source_review_projection[
+            f"extractedFields.statement_period.{period_field}"
+        ] = 1
+    source_review_projection["bankStatementAnalysis.transactions"] = {
+        "$slice": [transaction_index, 1]
+    }
     document = await database["documents"].find_one(
         id_query(document_id),
-        {
-            "applicationId": 1,
-            "requirementCode": 1,
-            "status": 1,
-            "transactionSourceReviewRevision": 1,
-            "bankStatementScoreRevision": 1,
-            "sourceReviewRecalculationStatus": 1,
-            "abaStatementAnalysis.analysisRevision": 1,
-            "transactionSourceReviews": 1,
-            "bankStatementAnalysis.bankStatementScore.transactionReviews": 1,
-            "bankStatementAnalysis.transactions": 1,
-        },
+        source_review_projection,
     )
     if (
         not document
@@ -2768,11 +2795,7 @@ async def update_bank_transaction_source_review_result(
         None,
     )
     transactions = bank_statement_analysis.get("transactions") or []
-    transaction = (
-        transactions[transaction_index]
-        if transaction_index < len(transactions)
-        else None
-    )
+    transaction = transactions[0] if transactions else None
     if (
         not isinstance(transaction_review, dict)
         or not has_supported_source_review_flags(transaction_review)
@@ -3055,7 +3078,15 @@ async def update_bank_transaction_source_review_result(
     if not updated.matched_count:
         raise APIError(409, "Transaction review changed; try again")
 
-    latest = await database["documents"].find_one({"_id": document["_id"]})
+    progress_projection = {
+        key: value
+        for key, value in source_review_projection.items()
+        if key != "bankStatementAnalysis.transactions"
+    }
+    latest = await database["documents"].find_one(
+        {"_id": document["_id"]},
+        progress_projection,
+    )
     transaction_source_review_revision = int(
         (latest or {}).get("transactionSourceReviewRevision") or 0
     )

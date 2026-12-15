@@ -228,6 +228,7 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
   const reviewProgress = sourceReviewProgressFromResponse(
     data?.sourceReviewProgress,
   );
+  const pendingReviewSaveCount = Object.keys(pendingSourceReviewResults).length;
   const verificationBlockers = data?.verificationBlockers || [];
   const otherVerificationBlockers = [
     ...new Set(
@@ -651,7 +652,11 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                     {t("bankVerifyStatement")}
                   </h3>
                   <p className="mt-1 text-sm text-slate-600" aria-live="polite">
-                    {data.status === "VERIFIED"
+                    {pendingReviewSaveCount > 0
+                      ? t("bankSavingSourceReview", {
+                          count: pendingReviewSaveCount,
+                        })
+                      : data.status === "VERIFIED"
                       ? t("bankStatementVerified")
                       : !reviewProgress.available
                         ? t("bankVerificationReadinessUnavailable")

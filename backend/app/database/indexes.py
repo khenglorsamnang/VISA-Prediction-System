@@ -78,6 +78,40 @@ async def ensure_verification_report_indexes(database: AsyncDatabase) -> None:
         await create_index(keys, name=index_name)
 
 
+async def ensure_settings_activity_indexes(database: AsyncDatabase) -> None:
+    """Create missing indexes for ordered, per-user activity history queries."""
+    if not callable(getattr(database, "list_collection_names", None)):
+        logger.debug(
+            "Settings activity indexes were not initialized by this database adapter"
+        )
+        return
+    collection = database["settings_activity"]
+    try:
+        create_index = collection.create_index
+    except (AttributeError, TypeError) as error:
+        logger.debug(
+            "Settings activity indexes were not initialized by this database adapter (%s)",
+            error.__class__.__name__,
+        )
+        return
+    specifications = (
+        ([("createdAt", -1)], "settings_activity_created_at"),
+        (
+            [("userEmail", ASCENDING), ("createdAt", -1)],
+            "settings_activity_email_created_at",
+        ),
+    )
+    try:
+        cursor = await collection.list_indexes()
+        existing = await cursor.to_list(length=None)
+    except (AttributeError, TypeError):
+        existing = []
+    for keys, index_name in specifications:
+        if any(list(index.get("key", {}).items()) == keys for index in existing):
+            continue
+        await create_index(keys, name=index_name)
+
+
 async def read_index_snapshot(database: AsyncDatabase) -> dict[str, list[dict[str, Any]]]:
     """Read existing index definitions without creating or changing indexes."""
     snapshot = {}

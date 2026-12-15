@@ -635,6 +635,7 @@ def test_source_review_saves_decisions_idempotently_without_recalculating(contex
     confirmed_payload = confirmed.json()
     assert confirmed_payload["transactionReview"]["transactionIndex"] == 0
     assert confirmed_payload["transactionReview"]["status"] == "CONFIRMED"
+    assert confirmed_payload["sourceReviewProgress"]["remaining"] == 1
     assert confirmed_payload["transactionReview"]["sourceDeduction"]["points"] == 0
     assert confirmed_payload["sourceReviewRecalculationStatus"] == "NOT_FINALIZED"
     assert "bankStatementAnalysis" not in confirmed_payload
@@ -676,6 +677,7 @@ def test_source_review_saves_decisions_idempotently_without_recalculating(contex
     )
     assert second_unverified.status_code == 200, second_unverified.text
     assert second_unverified.json()["transactionReview"]["status"] == "UNVERIFIED"
+    assert second_unverified.json()["sourceReviewProgress"]["remaining"] == 0
 
     confirmed_again = c.client.patch(
         "/api/bank-statements/documents/fast-source-review-doc/transactions/0/source-review-result",

@@ -2,7 +2,6 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   AlertCircle,
-  CalendarDays,
   CheckCircle2,
   ChevronDown,
   CloudUpload,
@@ -38,7 +37,7 @@ import {
   calculateApplicantAge,
   requiredApplicantConditionFieldsForApplicant,
 } from "../utils/documentApplicability.js";
-import { openDatePicker } from "./datePicker";
+import CalendarDatePicker from "./CalendarDatePicker.jsx";
 import CountrySelect from "./CountrySelect.jsx";
 import {
   getApplicationReviewSections,
@@ -853,9 +852,6 @@ export default function ApplicationCreator({
   const uploadSequence = useRef(0);
   const [expandedRequirementId, setExpandedRequirementId] = useState("");
   const fileInputRefs = useRef({});
-  const dateOfBirthInputRef = useRef(null);
-  const travelStartDateInputRef = useRef(null);
-  const returnDateInputRef = useRef(null);
   const replacementTargets = useRef({});
   const [documentAvailable, setDocumentAvailable] = useState({});
   const lastLoadedRequirements = useRef([]);
@@ -968,6 +964,14 @@ export default function ApplicationCreator({
     i18n.language === "kh"
       ? "សូមបញ្ចូលថ្ងៃ/ខែ/ឆ្នាំ (ឧ. ១២/០៣/២០២៦)"
       : "Enter day/month/year (e.g. 12/03/2026)";
+  const calendarLabels = {
+    month: t("calendarMonth"),
+    year: t("calendarYear"),
+    previousMonth: t("previousMonth"),
+    nextMonth: t("nextMonth"),
+    today: t("today"),
+    clear: t("clearDate"),
+  };
   const employmentTypeField = getEmploymentTypeField(
     applicantFieldConfiguration,
   );
@@ -3052,7 +3056,7 @@ export default function ApplicationCreator({
       <div className="px-4 pt-5 sm:px-8 sm:pt-6">
         <nav
           aria-label={t("applicationSteps")}
-          className="mx-auto grid max-w-6xl grid-cols-2 gap-2 rounded-xl bg-slate-50 p-2 sm:grid-cols-4 sm:gap-1"
+          className="mx-auto grid max-w-6xl grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-1"
         >
           {steps.map((step, index) => {
             const isActive = activeStep === index;
@@ -3065,10 +3069,10 @@ export default function ApplicationCreator({
                 aria-current={isActive ? "step" : undefined}
                 disabled={creatingDraft || submitting || activeUploadCount > 0}
                 onClick={() => goToStep(index)}
-                className={`group relative flex min-h-14 items-center gap-2 rounded-lg px-2 py-2 text-left transition sm:px-3 ${
+                className={`group relative flex min-h-12 items-center gap-2 rounded-lg px-2 py-2 text-left transition sm:px-3 ${
                   isActive
-                    ? "bg-white shadow-sm ring-1 ring-slate-200"
-                    : "hover:bg-white/70"
+                    ? ""
+                    : "hover:bg-slate-50"
                 }`}
               >
                 {index > 0 && (
@@ -3077,7 +3081,7 @@ export default function ApplicationCreator({
                 <span
                   className={`z-10 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-bold ${
                     isActive
-                      ? "bg-blue-600 text-white shadow-md shadow-blue-200"
+                      ? "bg-teal-700 text-white"
                       : isComplete
                         ? "bg-emerald-500 text-white"
                         : "bg-slate-200 text-slate-600"
@@ -3087,7 +3091,7 @@ export default function ApplicationCreator({
                 </span>
                 <span
                   className={`text-xs font-semibold sm:text-sm ${
-                    isActive ? "text-blue-800" : "text-slate-500"
+                    isActive ? "text-teal-800" : "text-slate-500"
                   }`}
                 >
                   {t(step.labelKey)} {index < 3 && `(${step.completion}%)`}
@@ -3106,19 +3110,203 @@ export default function ApplicationCreator({
       <div className="px-4 pb-5 pt-5 sm:px-8 sm:pb-8">
         <div className="mx-auto max-w-6xl min-w-0">
           {activeStep === 0 && (
-            <section className="space-y-5 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+            <section className="space-y-5 rounded-xl border border-slate-200 bg-white shadow-sm">
               <div className="application-section-heading border-b border-slate-100 pb-4">
-                <p className="text-xs font-semibold uppercase tracking-wide text-blue-600">
+                <p className="text-xs font-semibold uppercase tracking-wide text-teal-700">
                   {t("stepNumber", { number: 1 })}
                 </p>
-                <h3 className="mt-1 font-bold"> {t("applicantInformation")}</h3>
+                <h3 className="mt-1 font-bold">{t("applicantInformation")}</h3>
               </div>
-              <div className="space-y-5 p-4 sm:p-5">
+              <div className="application-applicant-fields space-y-5 p-4 sm:p-5">
+                <div className="grid gap-x-3 gap-y-4 sm:grid-cols-2">
+                  {[
+                    ["fullName", "fullNameTitle", "text"],
+                    ["nationality", "nationalityTitle", "text"],
+                    ["passportNumber", "passportNumberTitle", "text"],
+                    ["dateOfBirth", "dateOfBirthTitle", "date"],
+                    ["email", "emailTitle", "email"],
+                    ["phone", "phoneTitle", "tel"],
+                  ].map(([field, label, type]) => {
+                    const isRequired = REQUIRED_APPLICANT_FIELDS.includes(field);
+                    return (
+                      <label
+                        key={field}
+                        className="min-w-0 text-sm font-medium text-slate-700"
+                      >
+                        {t(label)}
+                        {isRequired ? (
+                          <span className="ml-1 text-red-600">*</span>
+                        ) : (
+                          <span className="ml-1 text-xs font-normal text-teal-700">
+                            {t("optional")}
+                          </span>
+                        )}
+                        {field === "nationality" ? (
+                          <CountrySelect
+                            countries={nationalityCountries}
+                            language={i18n.language}
+                            value={applicant.nationality}
+                            onChange={(value) => {
+                              if (value !== applicant.nationality) {
+                                resetVisaSelection();
+                              }
+                              setApplicant((current) => ({
+                                ...current,
+                                nationality: value,
+                              }));
+                            }}
+                            label={t(label)}
+                            placeholder={t("selectCountry")}
+                            searchLabel={t("searchCountries")}
+                            noResultsLabel={t("noCountriesFound")}
+                          />
+                        ) : type === "date" ? (
+                          <>
+                            <div className="relative mt-1.5">
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                maxLength={10}
+                                aria-required={isRequired}
+                                aria-describedby={
+                                  dateOfBirthError
+                                    ? "date-of-birth-format date-of-birth-error"
+                                    : "date-of-birth-format"
+                                }
+                                placeholder={
+                                  i18n.language === "kh"
+                                    ? "ថ្ងៃ/ខែ/ឆ្នាំ"
+                                    : "dd/mm/yyyy"
+                                }
+                                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 pr-12 text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-teal-600 focus:ring-4 focus:ring-teal-100"
+                                value={formatDateDigits(
+                                  normalizeDateDigits(dateOfBirthDraft),
+                                  i18n.language,
+                                )}
+                                onChange={(event) =>
+                                  updateDateInput(
+                                    event,
+                                    i18n.language,
+                                    setDateOfBirthDraft,
+                                    (date) =>
+                                      setApplicant((current) => ({
+                                        ...current,
+                                        dateOfBirth: date,
+                                      })),
+                                    setDateOfBirthError,
+                                    dateOfBirthDraft,
+                                    t("dateComponentsOutOfRange"),
+                                    t("invalidCalendarDate"),
+                                  )
+                                }
+                                onBlur={(event) => {
+                                  const digits = normalizeDateDigits(
+                                    event.currentTarget.value,
+                                  );
+                                  const date = isoDateFromDigits(digits);
+                                  if (date) {
+                                    setApplicant((current) => ({
+                                      ...current,
+                                      dateOfBirth: date,
+                                    }));
+                                    setDateOfBirthDraft(
+                                      formatDateDigits(digits, i18n.language),
+                                    );
+                                    setDateOfBirthError("");
+                                  } else if (digits.length === 8) {
+                                    setDateOfBirthError(
+                                      t("invalidCalendarDate"),
+                                    );
+                                  }
+                                }}
+                              />
+                              <CalendarDatePicker
+                                value={applicant.dateOfBirth}
+                                locale={i18n.language}
+                                label={t("dateOfBirthTitle")}
+                                maxDate={MAX_DATE}
+                                monthLabel={calendarLabels.month}
+                                yearLabel={calendarLabels.year}
+                                previousMonthLabel={
+                                  calendarLabels.previousMonth
+                                }
+                                nextMonthLabel={calendarLabels.nextMonth}
+                                todayLabel={calendarLabels.today}
+                                clearLabel={calendarLabels.clear}
+                                onChange={(value) => {
+                                  setApplicant((current) => ({
+                                    ...current,
+                                    dateOfBirth: value,
+                                  }));
+                                  setDateOfBirthDraft(
+                                    formatDateDigits(
+                                      dateDigitsFromIso(value),
+                                      i18n.language,
+                                    ),
+                                  );
+                                  setDateOfBirthError("");
+                                }}
+                              />
+                            </div>
+                            <span
+                              id="date-of-birth-format"
+                              className="sr-only"
+                            >
+                              {dateFormatHint}
+                            </span>
+                            {dateOfBirthError && (
+                              <p
+                                id="date-of-birth-error"
+                                role="alert"
+                                className="mt-1 text-xs font-normal text-red-600"
+                              >
+                                {dateOfBirthError}
+                              </p>
+                            )}
+                          </>
+                        ) : (
+                          <input
+                            type={type}
+                            aria-required={isRequired}
+                            autoComplete={
+                              field === "fullName"
+                                ? "name"
+                                : field === "email"
+                                  ? "email"
+                                  : field === "phone"
+                                    ? "tel"
+                                    : undefined
+                            }
+                            className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-teal-600 focus:ring-4 focus:ring-teal-100 disabled:bg-slate-50"
+                            value={applicant[field]}
+                            onChange={(event) => {
+                              if (
+                                field === "nationality" &&
+                                event.target.value !== applicant.nationality
+                              ) {
+                                resetVisaSelection();
+                              }
+                              setApplicant((current) => ({
+                                ...current,
+                                [field]: event.target.value,
+                              }));
+                            }}
+                          />
+                        )}
+                      </label>
+                    );
+                  })}
+                </div>
                 <label className="block text-sm font-medium text-slate-700">
-                  {t("useExistingCustomer")}
+                  <span className="inline-flex items-center gap-1.5">
+                    {t("useExistingCustomer")}
+                    <span className="text-xs font-normal text-teal-700">
+                      {t("optional")}
+                    </span>
+                  </span>
                   <select
                     aria-label={t("existingCustomer")}
-                    className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
+                    className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 outline-none transition focus:border-teal-600 focus:ring-4 focus:ring-teal-100"
                     value={customerId}
                     disabled={Boolean(application)}
                     onChange={(event) => selectCustomer(event.target.value)}
@@ -3132,185 +3320,6 @@ export default function ApplicationCreator({
                     ))}
                   </select>
                 </label>
-                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                  {[
-                    ["fullName", "fullNameTitle", "text"],
-                    ["email", "emailTitle", "email"],
-                    ["phone", "phoneTitle", "tel"],
-                    ["nationality", "nationalityTitle", "text"],
-                    ["passportNumber", "passportNumberTitle", "text"],
-                    ["dateOfBirth", "dateOfBirthTitle", "date"],
-                  ].map(([field, label, type]) => (
-                    <label
-                      key={field}
-                      className="text-sm font-medium text-slate-700"
-                    >
-                      {t(label)}
-                      {field === "nationality" ? (
-                        <CountrySelect
-                          countries={nationalityCountries}
-                          language={i18n.language}
-                          value={applicant.nationality}
-                          onChange={(value) => {
-                            if (value !== applicant.nationality) {
-                              resetVisaSelection();
-                            }
-                            setApplicant((current) => ({
-                              ...current,
-                              nationality: value,
-                            }));
-                          }}
-                          label={t(label)}
-                          placeholder={t("selectCountry")}
-                          searchLabel={t("searchCountries")}
-                          noResultsLabel={t("noCountriesFound")}
-                        />
-                      ) : type === "date" ? (
-                        <>
-                          <div className="relative mt-1.5">
-                            <input
-                              type="text"
-                              inputMode="numeric"
-                              maxLength={10}
-                              aria-describedby={
-                                dateOfBirthError
-                                  ? "date-of-birth-format date-of-birth-error"
-                                  : "date-of-birth-format"
-                              }
-                              placeholder={
-                                i18n.language === "kh"
-                                  ? "ថ្ងៃ/ខែ/ឆ្នាំ"
-                                  : "dd/mm/yyyy"
-                              }
-                              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 pr-12 text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
-                              value={formatDateDigits(
-                                normalizeDateDigits(dateOfBirthDraft),
-                                i18n.language,
-                              )}
-                              onChange={(event) =>
-                                updateDateInput(
-                                  event,
-                                  i18n.language,
-                                  setDateOfBirthDraft,
-                                  (date) =>
-                                    setApplicant((current) => ({
-                                      ...current,
-                                      dateOfBirth: date,
-                                    })),
-                                  setDateOfBirthError,
-                                  dateOfBirthDraft,
-                                  t("dateComponentsOutOfRange"),
-                                  t("invalidCalendarDate"),
-                                )
-                              }
-                              onBlur={(event) => {
-                                const digits = normalizeDateDigits(
-                                  event.currentTarget.value,
-                                );
-                                const date = isoDateFromDigits(digits);
-                                if (date) {
-                                  setApplicant((current) => ({
-                                    ...current,
-                                    dateOfBirth: date,
-                                  }));
-                                  setDateOfBirthDraft(
-                                    formatDateDigits(digits, i18n.language),
-                                  );
-                                  setDateOfBirthError("");
-                                } else if (digits.length === 8) {
-                                  setDateOfBirthError(t("invalidCalendarDate"));
-                                }
-                              }}
-                            />
-                            <button
-                              type="button"
-                              aria-label={t("dateOfBirthTitle")}
-                              onClick={() =>
-                                openDatePicker(dateOfBirthInputRef.current)
-                              }
-                              className="absolute right-1 top-1/2 z-20 inline-flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-teal-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
-                            >
-                              <CalendarDays aria-hidden="true" size={18} />
-                            </button>
-                            <input
-                              ref={dateOfBirthInputRef}
-                              type="date"
-                              aria-hidden="true"
-                              tabIndex={-1}
-                              max={MAX_DATE}
-                              className="pointer-events-none absolute right-2 top-1/2 h-5 w-5 -translate-y-1/2 opacity-0"
-                              value={applicant.dateOfBirth}
-                              onChange={(event) => {
-                                const value = event.target.value;
-                                setApplicant((current) => ({
-                                  ...current,
-                                  dateOfBirth: value,
-                                }));
-                                setDateOfBirthDraft(
-                                  formatDateDigits(
-                                    dateDigitsFromIso(value),
-                                    i18n.language,
-                                  ),
-                                );
-                                setDateOfBirthError("");
-                              }}
-                            />
-                          </div>
-                          <span
-                            id="date-of-birth-format"
-                            className="mt-1.5 block text-xs font-normal text-slate-500"
-                          >
-                            {dateFormatHint}
-                          </span>
-                          {dateOfBirthError && (
-                            <p
-                              id="date-of-birth-error"
-                              role="alert"
-                              className="mt-1 text-xs font-normal text-red-600"
-                            >
-                              {dateOfBirthError}
-                            </p>
-                          )}
-                        </>
-                      ) : (
-                        <input
-                          type={type}
-                          autoComplete={
-                            field === "fullName" ? "name" : undefined
-                          }
-                          className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-4 focus:ring-blue-100 disabled:bg-slate-50"
-                          value={applicant[field]}
-                          onChange={(event) => {
-                            if (
-                              field === "nationality" &&
-                              event.target.value !== applicant.nationality
-                            ) {
-                              resetVisaSelection();
-                            }
-                            setApplicant((current) => ({
-                              ...current,
-                              [field]: event.target.value,
-                            }));
-                          }}
-                        />
-                      )}
-                    </label>
-                  ))}
-                  <label className="text-sm font-medium text-slate-700 sm:col-span-2 lg:col-span-3">
-                    {t("addressTitle")}
-                    <input
-                      autoComplete="street-address"
-                      className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-slate-900 outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100 disabled:bg-slate-50"
-                      value={applicant.address}
-                      onChange={(event) =>
-                        setApplicant((current) => ({
-                          ...current,
-                          address: event.target.value,
-                        }))
-                      }
-                    />
-                  </label>
-                </div>
               </div>
             </section>
           )}
@@ -3675,30 +3684,17 @@ export default function ApplicationCreator({
                             }
                           }}
                         />
-                        <button
-                          type="button"
-                          aria-label={t("travelStartDate")}
-                          onClick={() =>
-                            openDatePicker(travelStartDateInputRef.current)
-                          }
-                          className="absolute right-1 top-1/2 z-20 inline-flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-teal-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 disabled:cursor-not-allowed disabled:opacity-50"
-                        >
-                          <CalendarDays aria-hidden="true" size={18} />
-                        </button>
-                        <input
-                          ref={travelStartDateInputRef}
-                          type="date"
-                          aria-hidden="true"
-                          tabIndex={-1}
-                          lang={
-                            i18n.language === "kh"
-                              ? "km-KH-u-nu-khmr"
-                              : undefined
-                          }
-                          className="pointer-events-none absolute right-2 top-1/2 h-5 w-5 -translate-y-1/2 opacity-0"
+                        <CalendarDatePicker
                           value={travelStartDate}
-                          onChange={(event) => {
-                            const value = event.target.value;
+                          locale={i18n.language}
+                          label={t("travelStartDate")}
+                          monthLabel={calendarLabels.month}
+                          yearLabel={calendarLabels.year}
+                          previousMonthLabel={calendarLabels.previousMonth}
+                          nextMonthLabel={calendarLabels.nextMonth}
+                          todayLabel={calendarLabels.today}
+                          clearLabel={calendarLabels.clear}
+                          onChange={(value) => {
                             setTravelStartDate(value);
                             setTravelStartDateDraft(
                               formatDateDigits(
@@ -3763,31 +3759,18 @@ export default function ApplicationCreator({
                             }
                           }}
                         />
-                        <button
-                          type="button"
-                          aria-label={t("returnDate")}
-                          onClick={() =>
-                            openDatePicker(returnDateInputRef.current)
-                          }
-                          className="absolute right-1 top-1/2 z-20 inline-flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-teal-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 disabled:cursor-not-allowed disabled:opacity-50"
-                        >
-                          <CalendarDays aria-hidden="true" size={18} />
-                        </button>
-                        <input
-                          ref={returnDateInputRef}
-                          type="date"
-                          aria-hidden="true"
-                          tabIndex={-1}
-                          min={travelStartDate || undefined}
-                          lang={
-                            i18n.language === "kh"
-                              ? "km-KH-u-nu-khmr"
-                              : undefined
-                          }
-                          className="pointer-events-none absolute right-2 top-1/2 h-5 w-5 -translate-y-1/2 opacity-0"
+                        <CalendarDatePicker
                           value={returnDate}
-                          onChange={(event) => {
-                            const value = event.target.value;
+                          locale={i18n.language}
+                          label={t("returnDate")}
+                          minDate={travelStartDate || undefined}
+                          monthLabel={calendarLabels.month}
+                          yearLabel={calendarLabels.year}
+                          previousMonthLabel={calendarLabels.previousMonth}
+                          nextMonthLabel={calendarLabels.nextMonth}
+                          todayLabel={calendarLabels.today}
+                          clearLabel={calendarLabels.clear}
+                          onChange={(value) => {
                             setReturnDate(value);
                             setReturnDateDraft(
                               formatDateDigits(
@@ -4512,7 +4495,7 @@ export default function ApplicationCreator({
                   disabled={
                     creatingDraft || submitting || activeUploadCount > 0
                   }
-                  className="rounded-lg bg-blue-700 px-5 py-2.5 font-semibold text-white shadow-sm transition hover:bg-blue-800 focus:outline-none focus:ring-4 focus:ring-blue-200"
+                  className="rounded-lg bg-teal-700 px-5 py-2.5 font-semibold text-white shadow-sm transition hover:bg-teal-800 focus:outline-none focus:ring-4 focus:ring-teal-200"
                 >
                   {activeStep === 2 ? (
                     t("continueToReviewAndVerify")

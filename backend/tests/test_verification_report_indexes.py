@@ -5,7 +5,10 @@ from typing import Any
 
 import pytest
 
-from backend.app.database.indexes import ensure_verification_report_indexes
+from backend.app.database.indexes import (
+    ensure_settings_activity_indexes,
+    ensure_verification_report_indexes,
+)
 
 
 class _Cursor:
@@ -59,3 +62,23 @@ async def test_verification_report_indexes_are_created_once_and_reuse_existing_k
     assert len(database["documents"].created) == 0
     assert len(database["verifications"].created) == 2
     assert len(database["visarequirements"].created) == 1
+
+
+@pytest.mark.asyncio
+async def test_settings_activity_indexes_are_created_once():
+    database = _Database()
+    database["settings_activity"].indexes.append(
+        {
+            "name": "existing_activity_created_at",
+            "key": {"createdAt": -1},
+        }
+    )
+
+    await ensure_settings_activity_indexes(database)
+    await ensure_settings_activity_indexes(database)
+
+    assert len(database["settings_activity"].created) == 1
+    assert database["settings_activity"].created[0][0] == [
+        ("userEmail", 1),
+        ("createdAt", -1),
+    ]

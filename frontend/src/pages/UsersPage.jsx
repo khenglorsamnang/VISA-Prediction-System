@@ -1,6 +1,11 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, useSecureData } from "./pageUtils";
+import {
+  fetchManagementUsers,
+  getCachedManagementUsers,
+  updateCachedManagementUser,
+} from "./userManagementData";
 import { countUserRoles, normalizeUserRole, USER_ROLES } from "./userRoles";
 
 const STATUSES = ["ACTIVE", "INACTIVE", "SUSPENDED"];
@@ -25,10 +30,10 @@ export default function UsersPage({ profile = {} }) {
     data: loadedUsers,
     loading,
     error: loadError,
-  } = useSecureData(async () => {
-    const response = await api.get("/users");
-    return Array.isArray(response.data.users) ? response.data.users : [];
-  }, []);
+  } = useSecureData(
+    () => fetchManagementUsers(profile),
+    getCachedManagementUsers(profile) || [],
+  );
   const [usersOverride, setUsersOverride] = useState(null);
   const users = usersOverride ?? loadedUsers;
   const [edits, setEdits] = useState({});
@@ -80,9 +85,17 @@ export default function UsersPage({ profile = {} }) {
     try {
       const response = await api.put(`/users/${encodeURIComponent(id)}`, draft);
       const updatedUser = response.data.user;
+      updateCachedManagementUser(profile, updatedUser);
       setUsersOverride((current) =>
         (current ?? loadedUsers).map((item) =>
-          String(item._id || item.email) === id ? updatedUser : item,
+          String(item._id || item.email) === id
+            ? {
+                ...item,
+                role: updatedUser.role,
+                status: updatedUser.status,
+                isActive: updatedUser.isActive,
+              }
+            : item,
         ),
       );
       setEdits((current) => {
@@ -283,7 +296,7 @@ export default function UsersPage({ profile = {} }) {
                   </td>
                 </tr>
               )}
-              {loading && (
+              {loading && users.length === 0 && (
                 <tr>
                   <td
                     colSpan={5}

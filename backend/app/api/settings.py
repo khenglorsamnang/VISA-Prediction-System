@@ -12,7 +12,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from bson import json_util
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pymongo.asynchronous.database import AsyncDatabase
@@ -624,12 +624,89 @@ async def export_data(
 async def get_activity(
     database: AsyncDatabase = Depends(get_mongo_database),
     principal: dict[str, str] = Depends(get_current_principal),
+    email: str | None = Query(default=None, max_length=254),
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=200, ge=1, le=200),
 ) -> dict[str, Any]:
     query = {} if principal["role"] == "ADMIN" else {"userId": principal["id"]}
+    if email and email.strip():
+        query["userEmail"] = email.strip()
     try:
-        records = await database["settings_activity"].find(query).to_list(length=None)
+        records = await (
+            database["settings_activity"]
+            .find(query)
+            .sort("createdAt", -1)
+            .skip(skip)
+            .limit(limit)
+            .to_list(length=limit)
+        )
     except PyMongoError as error:
         logger.exception("Could not load settings activity")
         raise APIError(503, "Activity history is unavailable") from error
-    records.sort(key=lambda item: item.get("createdAt") or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
-    return {"activity": [public_document(item) for item in records[:200]]}
+    return {"activity": [public_document(item) for item in records]}
+
+
+@router.get("/activity/users")
+async def get_activity_users(
+    database: AsyncDatabase = Depends(get_mongo_database),
+    _principal: dict[str, str] = Depends(require_roles("ADMIN")),
+    search: str = Query(default="", max_length=254),
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=10, ge=1, le=100),
+) -> dict[str, Any]:
+    try:
+        users = await database["users"].find(
+            {},
+            {"_id": 1, "name": 1, "email": 1, "avatarDataUrl": 1},
+        ).to_list(length=None)
+        activity_cursor = await database["settings_activity"].aggregate(
+            [
+                {
+                    "$group": {
+                        "_id": {
+                            "userId": "$userId",
+                            "userEmail": "$userEmail",
+                        },
+                        "activityCount": {"$sum": 1},
+                        "lastActivity": {"$max": "$createdAt"},
+                    }
+                }
+            ]
+        )
+        activity_groups = await activity_cursor.to_list(length=None)
+    except PyMongoError as error:
+        logger.exception("Could not load activity users")
+        raise APIError(503, "Activity history is unavailable") from error
+    users_by_id = {str(user["_id"]): user for user in users if "_id" in user}
+    search_text = search.strip().casefold()
+    activity_users = []
+    for group in activity_groups:
+        identity = group.get("_id") or {}
+        user = users_by_id.get(str(identity.get("userId")), {})
+        email = str(identity.get("userEmail") or user.get("email") or "").strip()
+        if not email:
+            continue
+        name = str(user.get("name") or email).strip()
+        if search_text and search_text not in name.casefold() and search_text not in email.casefold():
+            continue
+        last_activity = group.get("lastActivity")
+        if isinstance(last_activity, datetime) and last_activity.tzinfo is None:
+            last_activity = last_activity.replace(tzinfo=timezone.utc)
+        activity_users.append(
+            {
+                "name": name,
+                "email": email,
+                "avatarDataUrl": user.get("avatarDataUrl"),
+                "activityCount": group.get("activityCount", 0),
+                "lastActivity": last_activity,
+            }
+        )
+    activity_users.sort(
+        key=lambda item: (
+            item["lastActivity"] or datetime.min.replace(tzinfo=timezone.utc),
+            item["email"].casefold(),
+        ),
+        reverse=True,
+    )
+    total = len(activity_users)
+    return {"users": activity_users[skip : skip + limit], "total": total}

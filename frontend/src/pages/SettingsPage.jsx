@@ -4,6 +4,7 @@ import {
   Activity,
   Building2,
   Check,
+  ChevronLeft,
   ChevronRight,
   CircleHelp,
   Cloud,
@@ -12,6 +13,7 @@ import {
   Globe2,
   LockKeyhole,
   Save,
+  Search,
   Settings2,
   ShieldCheck,
   UserRound,
@@ -23,6 +25,8 @@ import "./SettingsPage.css";
 
 const EMPTY_GLOBAL = { general: {}, agency: {} };
 const NOOP = () => {};
+const ACTIVITY_PAGE_SIZE = 100;
+const ACTIVITY_USER_PAGE_SIZE = 10;
 const EMPTY_NOTIFICATIONS = {
   visaApplications: true,
   documentUploads: true,
@@ -122,6 +126,23 @@ function formatDate(value, locale, preferences) {
     minute: "2-digit",
   }).format(date);
   return `${dateText}, ${timeText}`;
+}
+
+function userInitials(name) {
+  const words = String(name || "").trim().split(/\s+/).filter(Boolean);
+  return words.slice(0, 2).map((word) => Array.from(word)[0]).join("").toUpperCase() || "?";
+}
+
+function ActivityAvatar({ user, index = 0 }) {
+  return (
+    <span className={`settings-activity-avatar is-${index % 4}`}>
+      {user.avatarDataUrl ? (
+        <img src={user.avatarDataUrl} alt="" aria-hidden="true" />
+      ) : (
+        userInitials(user.name)
+      )}
+    </span>
+  );
 }
 
 function Field({ label, hint, children }) {
@@ -225,6 +246,15 @@ export default function SettingsPage({
   const [system, setSystem] = useState(null);
   const [backups, setBackups] = useState([]);
   const [activity, setActivity] = useState([]);
+  const [activityOffset, setActivityOffset] = useState(0);
+  const [activityHasMore, setActivityHasMore] = useState(false);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [activityUsers, setActivityUsers] = useState([]);
+  const [activityUserSearch, setActivityUserSearch] = useState("");
+  const [activityUserPage, setActivityUserPage] = useState(0);
+  const [activityUserTotal, setActivityUserTotal] = useState(0);
+  const [activityUsersLoading, setActivityUsersLoading] = useState(false);
+  const [selectedActivityUser, setSelectedActivityUser] = useState(null);
   const [account, setAccount] = useState({
     fullName: profile.fullName || profile.name || "",
     email: profile.email || "",
@@ -244,7 +274,9 @@ export default function SettingsPage({
       setError("");
       const requests = [
         api.get("/settings/preferences"),
-        api.get("/settings/activity"),
+        ...(!isAdmin
+          ? [api.get("/settings/activity", { params: { limit: ACTIVITY_PAGE_SIZE } })]
+          : []),
         ...(isStaff ? [api.get("/settings/global")] : []),
         ...(isAdmin
           ? [api.get("/settings/system"), api.get("/settings/backups")]
@@ -267,11 +299,16 @@ export default function SettingsPage({
       } else {
         setError(messageFrom(preferenceResult.reason, "settingsErrorPreferencesLoad", t));
       }
-      const activityResult = results[index++];
-      if (activityResult.status === "fulfilled") {
-        setActivity(activityResult.value.data.activity || []);
-      } else {
-        setError((current) => current || messageFrom(activityResult.reason, "settingsErrorActivityLoad", t));
+      if (!isAdmin) {
+        const activityResult = results[index++];
+        if (activityResult.status === "fulfilled") {
+          const records = activityResult.value.data.activity || [];
+          setActivity(records);
+          setActivityOffset(records.length);
+          setActivityHasMore(records.length === ACTIVITY_PAGE_SIZE);
+        } else {
+          setError((current) => current || messageFrom(activityResult.reason, "settingsErrorActivityLoad", t));
+        }
       }
       if (isStaff) {
         const globalResult = results[index++];
@@ -299,6 +336,36 @@ export default function SettingsPage({
     void load();
     return () => { active = false; };
   }, [isAdmin, isStaff, onGlobalSettingsChange, t]);
+
+  useEffect(() => {
+    if (!isAdmin || activeSection !== "activity" || selectedActivityUser) return undefined;
+    let active = true;
+    setActivityUsersLoading(true);
+    const timer = setTimeout(async () => {
+      try {
+        const response = await api.get("/settings/activity/users", {
+          params: {
+            search: activityUserSearch.trim(),
+            skip: activityUserPage * ACTIVITY_USER_PAGE_SIZE,
+            limit: ACTIVITY_USER_PAGE_SIZE,
+          },
+        });
+        if (!active) return;
+        setActivityUsers(response.data.users || []);
+        setActivityUserTotal(response.data.total || 0);
+      } catch (requestError) {
+        if (active) {
+          setError((current) => current || messageFrom(requestError, "settingsErrorActivityLoad", t));
+        }
+      } finally {
+        if (active) setActivityUsersLoading(false);
+      }
+    }, activityUserSearch ? 250 : 0);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [activeSection, activityUserPage, activityUserSearch, isAdmin, selectedActivityUser, t]);
 
   const updateGlobal = (section, field, value) => {
     setGlobalSettings((current) => ({
@@ -409,9 +476,51 @@ export default function SettingsPage({
     }
   };
 
+  async function loadActivityPage(email, skip = 0, append = false) {
+    setActivityLoading(true);
+    setError("");
+    try {
+      const response = await api.get("/settings/activity", {
+        params: {
+          email: email || undefined,
+          skip,
+          limit: ACTIVITY_PAGE_SIZE,
+        },
+      });
+      const records = response.data.activity || [];
+      setActivity((current) => append ? [...current, ...records] : records);
+      setActivityOffset(skip + records.length);
+      setActivityHasMore(records.length === ACTIVITY_PAGE_SIZE);
+    } catch (requestError) {
+      setError((current) => current || messageFrom(requestError, "settingsErrorActivityLoad", t));
+    } finally {
+      setActivityLoading(false);
+    }
+  }
+
+  const loadMoreActivity = () => {
+    void loadActivityPage(selectedActivityUser?.email || "", activityOffset, true);
+  };
+
+  const viewActivity = (user) => {
+    setSelectedActivityUser(user);
+    setActivity([]);
+    setActivityOffset(0);
+    setActivityHasMore(false);
+    void loadActivityPage(user.email);
+  };
+
+  const returnToActivityUsers = () => {
+    setSelectedActivityUser(null);
+    setActivity([]);
+    setActivityOffset(0);
+    setActivityHasMore(false);
+  };
+
   async function refreshActivity() {
-    const response = await api.get("/settings/activity");
-    setActivity(response.data.activity || []);
+    if (!isAdmin || selectedActivityUser) {
+      await loadActivityPage(selectedActivityUser?.email || "");
+    }
   }
 
   const saveBackup = async () => {
@@ -509,7 +618,10 @@ export default function SettingsPage({
                 <Field label={t("settingsApplicationName")} hint={t("settingsApplicationNameHint")}>
                   <TextInput value={general.appName} onChange={(value) => updateGlobal("general", "appName", value)} maxLength={100} placeholder={t("settingsAppNamePlaceholder")} />
                 </Field>
-                <Field label={t("settingsDefaultLanguage")}>
+                <Field
+                  label={t("settingsDefaultLanguage")}
+                  hint={t("settingsDefaultLanguageHint")}
+                >
                   <SelectInput value={general.language || "en"} onChange={(value) => updateGlobal("general", "language", value)}>
                     <option value="en">{t("languageEnglish")}</option><option value="kh">{t("languageKhmer")}</option>
                   </SelectInput>
@@ -648,10 +760,164 @@ export default function SettingsPage({
           {!loading && activeSection === "activity" && (
             <div className="settings-card">
               <SectionHeading icon={Activity} title={t("settingsActivityLogs")} description={t(isAdmin ? "settingsActivityDescriptionAdmin" : "settingsActivityDescriptionPersonal")} />
-              {activity.length === 0 ? <div className="settings-empty-state">{t("settingsNoActivity")}</div> : (
-                <div className="settings-table-wrap"><table className="settings-table"><thead><tr><th>{t("settingsUser")}</th><th>{t("settingsAction")}</th><th>{t("settingsModule")}</th><th>{t("settingsDateTime")}</th><th>{t("settingsResult")}</th></tr></thead><tbody>
-                  {activity.map((item) => <tr key={item._id}><td>{item.userEmail || "—"}</td><td>{item.action}</td><td>{item.module}</td><td>{formatDate(item.createdAt, locale, preferences)}</td><td><StatusPill value={item.result} /></td></tr>)}
-                </tbody></table></div>
+              {isAdmin ? (
+                selectedActivityUser ? (
+                  <div className="settings-activity-details">
+                    <div className="settings-activity-detail-heading">
+                      <button
+                        className="settings-activity-back"
+                        type="button"
+                        onClick={returnToActivityUsers}
+                      >
+                        <ChevronLeft size={16} />
+                        {t("settingsActivityBack")}
+                      </button>
+                      <div className="settings-activity-user-main">
+                        <ActivityAvatar user={selectedActivityUser} />
+                        <span className="settings-activity-user-identity">
+                          <strong>{selectedActivityUser.name}</strong>
+                          <small>{selectedActivityUser.email}</small>
+                        </span>
+                      </div>
+                    </div>
+                    {activityLoading && activity.length === 0 ? (
+                      <div className="settings-loading">{t("settingsActivitySearching")}</div>
+                    ) : activity.length === 0 ? (
+                      <div className="settings-empty-state">{t("settingsNoActivity")}</div>
+                    ) : (
+                      <div className="settings-table-wrap">
+                        <table className="settings-table">
+                          <thead>
+                            <tr>
+                              <th>{t("settingsAction")}</th>
+                              <th>{t("settingsModule")}</th>
+                              <th>{t("settingsDateTime")}</th>
+                              <th>{t("settingsResult")}</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {activity.map((item) => (
+                              <tr key={item._id}>
+                                <td>{item.action}</td>
+                                <td>{item.module}</td>
+                                <td>{formatDate(item.createdAt, locale, preferences)}</td>
+                                <td><StatusPill value={item.result} /></td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                    {activityHasMore && (
+                      <div className="settings-activity-pagination">
+                        <button
+                          className="settings-secondary-button"
+                          type="button"
+                          onClick={loadMoreActivity}
+                          disabled={activityLoading}
+                        >
+                          {activityLoading ? t("settingsActivitySearching") : t("settingsActivityLoadMore")}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    <label className="settings-activity-user-search">
+                      <Search size={16} aria-hidden="true" />
+                      <input
+                        type="search"
+                        value={activityUserSearch}
+                        aria-label={t("settingsActivitySearchPlaceholder")}
+                        placeholder={t("settingsActivitySearchPlaceholder")}
+                        onChange={(event) => {
+                          setActivityUserSearch(event.target.value);
+                          setActivityUserPage(0);
+                        }}
+                      />
+                    </label>
+                    {activityUsersLoading ? (
+                      <div className="settings-loading">{t("settingsActivitySearching")}</div>
+                    ) : activityUsers.length === 0 ? (
+                      <div className="settings-empty-state">{t("settingsNoActivityUsers")}</div>
+                    ) : (
+                      <div className="settings-activity-user-list">
+                        {activityUsers.map((user, index) => (
+                          <article className="settings-activity-user-row" key={user.email}>
+                            <div className="settings-activity-user-main">
+                              <ActivityAvatar user={user} index={index} />
+                              <span className="settings-activity-user-identity">
+                                <strong title={user.name}>{user.name}</strong>
+                                <small title={user.email}>{user.email}</small>
+                              </span>
+                            </div>
+                            <span className="settings-activity-user-count">
+                              {t("settingsActivityCount", { count: user.activityCount })}
+                            </span>
+                            <span className="settings-activity-user-last">
+                              <small>{t("settingsActivityLast")}</small>
+                              {formatDate(user.lastActivity, locale, preferences)}
+                            </span>
+                            <button
+                              className="settings-activity-view"
+                              type="button"
+                              onClick={() => viewActivity(user)}
+                              aria-label={`${t("settingsActivityView")} ${user.name}`}
+                            >
+                              {t("settingsActivityView")}
+                              <ChevronRight size={15} />
+                            </button>
+                          </article>
+                        ))}
+                      </div>
+                    )}
+                    <div className="settings-activity-users-pagination">
+                      <span>
+                        {t("settingsActivityUserPagination", {
+                          count: activityUserTotal,
+                          page: activityUserPage + 1,
+                          pages: Math.max(1, Math.ceil(activityUserTotal / ACTIVITY_USER_PAGE_SIZE)),
+                        })}
+                      </span>
+                      <div>
+                        <button
+                          className="settings-secondary-button"
+                          type="button"
+                          disabled={activityUsersLoading || activityUserPage === 0}
+                          onClick={() => setActivityUserPage((page) => Math.max(0, page - 1))}
+                        >
+                          {t("settingsActivityPrevious")}
+                        </button>
+                        <button
+                          className="settings-secondary-button"
+                          type="button"
+                          disabled={
+                            activityUsersLoading
+                            || (activityUserPage + 1) * ACTIVITY_USER_PAGE_SIZE >= activityUserTotal
+                          }
+                          onClick={() => setActivityUserPage((page) => page + 1)}
+                        >
+                          {t("settingsActivityNext")}
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )
+              ) : (
+                <>
+                  {activity.length === 0 ? <div className="settings-empty-state">{t("settingsNoActivity")}</div> : (
+                    <div className="settings-table-wrap"><table className="settings-table"><thead><tr><th>{t("settingsAction")}</th><th>{t("settingsModule")}</th><th>{t("settingsDateTime")}</th><th>{t("settingsResult")}</th></tr></thead><tbody>
+                      {activity.map((item) => <tr key={item._id}><td>{item.action}</td><td>{item.module}</td><td>{formatDate(item.createdAt, locale, preferences)}</td><td><StatusPill value={item.result} /></td></tr>)}
+                    </tbody></table></div>
+                  )}
+                  {activityHasMore && (
+                    <div className="settings-activity-pagination">
+                      <button className="settings-secondary-button" type="button" onClick={loadMoreActivity} disabled={activityLoading}>
+                        {activityLoading ? t("settingsActivitySearching") : t("settingsActivityLoadMore")}
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
               <p className="settings-muted-note settings-audit-note">{t("settingsAuditHistoryNote")}</p>
             </div>

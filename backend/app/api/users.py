@@ -30,6 +30,30 @@ async def list_users(
     return JSONResponse(content={"users": [public_document(user) for user in users]})
 
 
+@router.get("/management")
+async def list_users_for_management(
+    database: AsyncDatabase = Depends(get_mongo_database),
+    _principal: dict[str, str] = Depends(require_roles("ADMIN")),
+) -> JSONResponse:
+    projection = {
+        "_id": 1,
+        "name": 1,
+        "fullName": 1,
+        "email": 1,
+        "phone": 1,
+        "role": 1,
+        "status": 1,
+        "isActive": 1,
+        "createdAt": 1,
+    }
+    try:
+        users = await database["users"].find({}, projection).to_list(length=None)
+    except PyMongoError as error:
+        logger.exception("Could not load user management list: %s", error.__class__.__name__)
+        raise APIError(503, "Users are unavailable") from error
+    return JSONResponse(content={"users": [public_document(user) for user in users]})
+
+
 @router.put("/{user_id}")
 async def update_user(
     user_id: str,

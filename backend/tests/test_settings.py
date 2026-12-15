@@ -5,6 +5,7 @@ import base64
 import json
 import zipfile
 from collections.abc import Iterator
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -23,6 +24,21 @@ from backend.app.core.errors import APIError
 class Cursor:
     def __init__(self, documents: list[dict]) -> None:
         self.documents = documents
+
+    def sort(self, key: str, direction: int) -> Cursor:
+        self.documents.sort(
+            key=lambda item: item.get(key) or datetime.min.replace(tzinfo=timezone.utc),
+            reverse=direction < 0,
+        )
+        return self
+
+    def skip(self, amount: int) -> Cursor:
+        self.documents = self.documents[amount:]
+        return self
+
+    def limit(self, amount: int) -> Cursor:
+        self.documents = self.documents[:amount]
+        return self
 
     async def to_list(self, length: int | None = None) -> list[dict]:
         return [dict(item) for item in self.documents]
@@ -63,8 +79,37 @@ class Collection:
             target.pop(pieces[-1], None)
         return SimpleNamespace(matched_count=1)
 
-    def find(self, query: dict) -> Cursor:
-        return Cursor([item for item in self.documents if self._matches(item, query)])
+    def find(self, query: dict, projection: dict | None = None) -> Cursor:
+        documents = [item for item in self.documents if self._matches(item, query)]
+        if projection:
+            documents = [
+                {key: value for key, value in item.items() if projection.get(key)}
+                for item in documents
+            ]
+        return Cursor(documents)
+
+    async def distinct(self, key: str) -> list:
+        return list(dict.fromkeys(item.get(key) for item in self.documents if key in item))
+
+    async def aggregate(self, _pipeline: list[dict]) -> Cursor:
+        groups: dict[tuple[str | None, str | None], dict] = {}
+        for item in self.documents:
+            key = (item.get("userId"), item.get("userEmail"))
+            group = groups.setdefault(
+                key,
+                {
+                    "_id": {"userId": key[0], "userEmail": key[1]},
+                    "activityCount": 0,
+                    "lastActivity": None,
+                },
+            )
+            group["activityCount"] += 1
+            if item.get("createdAt") and (
+                group["lastActivity"] is None
+                or item["createdAt"] > group["lastActivity"]
+            ):
+                group["lastActivity"] = item["createdAt"]
+        return Cursor(list(groups.values()))
 
     @staticmethod
     def _matches(document: dict, query: dict) -> bool:
@@ -150,6 +195,40 @@ def test_global_settings_update_persists_and_records_activity(settings_client) -
     assert defaults["language"] == "kh"
     assert defaults["dateFormat"] == "DD/MM/YYYY"
     assert defaults["timezone"] == "Asia/Bangkok"
+
+
+def test_user_management_returns_only_fields_needed_for_user_list(settings_client) -> None:
+    client, database, _principal = settings_client
+    database["users"].documents.append(
+        {
+            "_id": "staff-1",
+            "name": "Staff User",
+            "fullName": "Staff User",
+            "email": "staff@example.test",
+            "phone": "+855 12345678",
+            "role": "STAFF",
+            "status": "ACTIVE",
+            "createdAt": datetime(2026, 12, 1, tzinfo=timezone.utc),
+            "avatarDataUrl": "data:image/png;base64,large-avatar",
+            "passwordHash": "must-not-be-returned",
+            "largePrivateField": "not-needed-for-management",
+        }
+    )
+
+    response = client.get("/api/users/management")
+
+    assert response.status_code == 200
+    staff = next(user for user in response.json()["users"] if user["_id"] == "staff-1")
+    assert staff == {
+        "_id": "staff-1",
+        "name": "Staff User",
+        "fullName": "Staff User",
+        "email": "staff@example.test",
+        "phone": "+855 12345678",
+        "role": "STAFF",
+        "status": "ACTIVE",
+        "createdAt": "2026-12-01T00:00:00.000Z",
+    }
 
 
 def test_global_settings_reject_invalid_email_timezone_and_logo(settings_client) -> None:
@@ -344,3 +423,144 @@ def test_backup_export_and_activity_are_role_limited_to_admin(settings_client) -
     principal.update(id="staff-1", email="staff@example.test", role="STAFF")
     assert client.get("/api/settings/export").status_code == 403
     assert client.get("/api/settings/activity").status_code == 200
+
+
+def test_activity_can_be_filtered_by_email_and_paginated(settings_client) -> None:
+    client, database, _principal = settings_client
+    older = datetime(2026, 12, 14, tzinfo=timezone.utc)
+    newer = datetime(2026, 12, 15, tzinfo=timezone.utc)
+    database["settings_activity"].documents.extend(
+        [
+            {
+                "_id": "alice-older",
+                "userId": "staff-1",
+                "userEmail": "alice@example.test",
+                "action": "Older action",
+                "module": "Settings",
+                "result": "success",
+                "createdAt": older,
+            },
+            {
+                "_id": "alice-newer",
+                "userId": "staff-1",
+                "userEmail": "alice@example.test",
+                "action": "Newer action",
+                "module": "Settings",
+                "result": "success",
+                "createdAt": newer,
+            },
+            {
+                "_id": "bob-action",
+                "userId": "staff-2",
+                "userEmail": "bob@example.test",
+                "action": "Other user's action",
+                "module": "Settings",
+                "result": "success",
+                "createdAt": newer,
+            },
+        ]
+    )
+
+    first_page = client.get(
+        "/api/settings/activity",
+        params={"email": "alice@example.test", "limit": 1},
+    )
+    second_page = client.get(
+        "/api/settings/activity",
+        params={"email": "alice@example.test", "skip": 1, "limit": 1},
+    )
+
+    assert first_page.status_code == 200
+    assert [row["action"] for row in first_page.json()["activity"]] == ["Newer action"]
+    assert [row["action"] for row in second_page.json()["activity"]] == ["Older action"]
+
+
+def test_activity_email_filter_keeps_non_admin_records_scoped(settings_client) -> None:
+    client, database, principal = settings_client
+    principal.update(id="staff-1", email="staff@example.test", role="STAFF")
+    database["settings_activity"].documents.extend(
+        [
+            {
+                "_id": "other-user",
+                "userId": "staff-2",
+                "userEmail": "other@example.test",
+                "action": "Other user's action",
+                "createdAt": datetime(2026, 12, 15, tzinfo=timezone.utc),
+            },
+            {
+                "_id": "staff-user",
+                "userId": "staff-1",
+                "userEmail": "staff@example.test",
+                "action": "Staff action",
+                "createdAt": datetime(2026, 12, 14, tzinfo=timezone.utc),
+            },
+        ]
+    )
+
+    response = client.get(
+        "/api/settings/activity",
+        params={"email": "other@example.test"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["activity"] == []
+
+
+def test_activity_users_include_names_counts_search_and_pagination(settings_client) -> None:
+    client, database, principal = settings_client
+    database["users"].documents.extend(
+        [
+            {
+                "_id": "alice-1",
+                "name": "Alice Example",
+                "email": "alice@example.test",
+                "avatarDataUrl": "data:image/png;base64,YWxpY2U=",
+            },
+            {"_id": "bob-1", "name": "Bob Sample", "email": "bob@example.test"},
+        ]
+    )
+    database["settings_activity"].documents.extend(
+        [
+            {
+                "userId": "alice-1",
+                "userEmail": "alice@example.test",
+                "createdAt": datetime(2026, 12, 14),
+            },
+            {
+                "userId": "alice-1",
+                "userEmail": "alice@example.test",
+                "createdAt": datetime(2026, 12, 15),
+            },
+            {
+                "userId": "bob-1",
+                "userEmail": "bob@example.test",
+                "createdAt": datetime(2026, 12, 16),
+            },
+        ]
+    )
+
+    filtered = client.get(
+        "/api/settings/activity/users",
+        params={"search": "alice"},
+    )
+    second_page = client.get(
+        "/api/settings/activity/users",
+        params={"skip": 1, "limit": 1},
+    )
+
+    assert filtered.status_code == 200
+    assert filtered.json()["total"] == 1
+    alice = filtered.json()["users"][0]
+    assert alice["name"] == "Alice Example"
+    assert alice["email"] == "alice@example.test"
+    assert alice["avatarDataUrl"] == "data:image/png;base64,YWxpY2U="
+    assert alice["activityCount"] == 2
+    assert datetime.fromisoformat(alice["lastActivity"].replace("Z", "+00:00")) == datetime(
+        2026, 12, 15, tzinfo=timezone.utc
+    )
+    assert second_page.status_code == 200
+    assert second_page.json()["total"] == 2
+    assert second_page.json()["users"][0]["name"] == "Alice Example"
+
+    principal.update(id="staff-1", email="staff@example.test", role="STAFF")
+    assert client.get("/api/settings/activity/users").status_code == 403
