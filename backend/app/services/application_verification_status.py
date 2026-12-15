@@ -2,11 +2,17 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import logging
+import time
 from typing import Any
+
+from pymongo import DESCENDING
+from pymongo.asynchronous.database import AsyncDatabase
 
 from .document_metrics import ordinary_requirement_assessment_statuses
 from .document_processing_policy import is_bank_statement_requirement
 
+logger = logging.getLogger(__name__)
 
 _INACTIVE_DOCUMENT_STATES = {"DELETED", "REPLACED", "MISSING", "OPTIONAL"}
 _VERIFIED_STATES = {"VERIFIED", "APPROVED", "PASSED", "PASS"}
@@ -31,6 +37,56 @@ _RESULT_INFERABLE_STATES = (
     | _REVIEW_STATES
     | _PENDING_STATES
 ) - {"UPLOADED"}
+
+
+async def latest_verification_for_application(
+    database: AsyncDatabase,
+    application_id: str,
+) -> dict[str, Any] | None:
+    collection = database["verifications"]
+    started_at = time.perf_counter()
+
+    created_cursor = collection.find(
+        {
+            "applicationId": application_id,
+            "createdAt": {
+                "$exists": True,
+                "$nin": [None, "", False, 0],
+            },
+        }
+    ).sort("createdAt", DESCENDING).limit(1)
+    created_rows = await created_cursor.to_list(length=1)
+    logger.info(
+        "performance event=mongo_query collection=verifications "
+        "operation=latest_created_at duration_ms=%.2f",
+        (time.perf_counter() - started_at) * 1000,
+    )
+
+    updated_started_at = time.perf_counter()
+    updated_cursor = collection.find(
+        {
+            "applicationId": application_id,
+            "$or": [
+                {"createdAt": {"$exists": False}},
+                {"createdAt": {"$in": [None, "", False, 0]}},
+            ],
+        }
+    ).sort("updatedAt", DESCENDING).limit(1)
+    updated_rows = await updated_cursor.to_list(length=1)
+    logger.info(
+        "performance event=mongo_query collection=verifications "
+        "operation=latest_updated_at_fallback duration_ms=%.2f",
+        (time.perf_counter() - updated_started_at) * 1000,
+    )
+
+    candidates = [*created_rows, *updated_rows]
+    return max(
+        candidates,
+        key=lambda item: str(
+            item.get("createdAt") or item.get("updatedAt") or ""
+        ),
+        default=None,
+    )
 
 
 def latest_verifications_by_application(

@@ -42,7 +42,10 @@ from .core.config import settings
 from .core.logging_config import configure_logging
 from .core.rate_limit import ProcessLocalRateLimiter
 from .database.country_master import seed_country_master
-from .database.indexes import ensure_application_id_index
+from .database.indexes import (
+    ensure_application_id_index,
+    ensure_verification_report_indexes,
+)
 from .database.mongodb import create_mongo_client
 
 
@@ -114,6 +117,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         application.state.database_status = "connected"
         await _ensure_password_reset_indexes(application.state.database)
         await ensure_application_id_index(application.state.database)
+        await ensure_verification_report_indexes(application.state.database)
         try:
             added_countries = await seed_country_master(
                 application.state.database

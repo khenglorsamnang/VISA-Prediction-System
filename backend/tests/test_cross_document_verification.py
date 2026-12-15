@@ -21,7 +21,11 @@ class _Collection:
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self.rows = rows
 
-    def find(self, _query: dict[str, Any]) -> _Cursor:
+    def find(
+        self,
+        _query: dict[str, Any],
+        _projection: dict[str, Any] | None = None,
+    ) -> _Cursor:
         return _Cursor(self.rows)
 
     async def find_one(self, query: dict[str, Any]) -> dict[str, Any] | None:

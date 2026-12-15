@@ -175,8 +175,20 @@ class FakeCursor:
     def __init__(self, documents: list[dict[str, Any]]) -> None:
         self.documents = documents
 
+    def sort(self, key: str, direction: int) -> "FakeCursor":
+        self.documents.sort(
+            key=lambda document: document.get(key) or "",
+            reverse=direction < 0,
+        )
+        return self
+
+    def limit(self, length: int) -> "FakeCursor":
+        self.documents = self.documents[:length]
+        return self
+
     async def to_list(self, length: int | None = None) -> list[dict[str, Any]]:
-        return [document.copy() for document in self.documents]
+        documents = self.documents if length is None else self.documents[:length]
+        return [document.copy() for document in documents]
 
 
 class FakeCollection:
@@ -189,7 +201,17 @@ class FakeCollection:
         _query: dict[str, Any],
         _projection: dict[str, Any] | None = None,
     ) -> FakeCursor:
-        return FakeCursor(self.documents)
+        if self.name != "verifications" or not (
+            "createdAt" in _query or "$or" in _query
+        ):
+            return FakeCursor(self.documents)
+        return FakeCursor(
+            [
+                document
+                for document in self.documents
+                if self._matches(document, _query)
+            ]
+        )
 
     @staticmethod
     def _matches(document: dict[str, Any], query: dict[str, Any]) -> bool:
@@ -201,6 +223,8 @@ class FakeCollection:
             actual = document.get(key)
             if isinstance(expected, dict):
                 if "$in" in expected and actual not in expected["$in"]:
+                    return False
+                if "$nin" in expected and actual in expected["$nin"]:
                     return False
                 if "$ne" in expected and actual == expected["$ne"]:
                     return False
@@ -6975,6 +6999,23 @@ def test_finalization_generates_one_receipt_and_public_qr_verifies_it(
     monkeypatch.setattr(
         verification_reports_api, "_RECEIPT_DIR", temporary_receipt_dir
     )
+    bank_score_requirement_maxima: list[float] = []
+
+    def capture_bank_score_assessment(
+        document: dict[str, Any],
+        analysis: dict[str, Any],
+        customer: dict[str, Any],
+        *,
+        requirement_maximum: float,
+    ) -> dict[str, Any]:
+        bank_score_requirement_maxima.append(requirement_maximum)
+        return {}
+
+    monkeypatch.setattr(
+        verification_reports_api,
+        "calculate_bank_score_assessment",
+        capture_bank_score_assessment,
+    )
     database["visaapplications"].documents.append(
         {
             "_id": "final-application",
@@ -6987,7 +7028,14 @@ def test_finalization_generates_one_receipt_and_public_qr_verifies_it(
                     "name": "Passport",
                     "required": True,
                     "weight": 100,
-                }
+                },
+                {
+                    "requirementId": "bank-statement",
+                    "requirementCode": "BANK_STATEMENT",
+                    "name": "Bank Statement",
+                    "required": False,
+                    "maximumEarnedPoints": 30,
+                },
             ],
             "predictionStatus": "UNAVAILABLE",
         }
@@ -7014,11 +7062,40 @@ def test_finalization_generates_one_receipt_and_public_qr_verifies_it(
             "awardedPoints": 100,
         }
     )
+    database["documents"].documents.append(
+        {
+            "_id": "final-bank-statement",
+            "applicationId": "final-application",
+            "requirementId": "bank-statement",
+            "requirementCode": "BANK_STATEMENT",
+            "fileName": "statement.pdf",
+            "mimeType": "application/pdf",
+            "status": "VERIFIED",
+            "ocrStatus": "OCR_COMPLETED",
+            "ocrPagesProcessed": 1,
+            "ocrTotalPages": 1,
+            "ocrProgressPercent": 100,
+            "ocrPageNumbers": [1],
+        }
+    )
     database["verifications"].documents.append(
         {
             "_id": "final-run",
             "applicationId": "final-application",
-            "results": [],
+            "results": [
+                {
+                    "requirementId": "bank-statement",
+                    "status": "VERIFIED",
+                    "bankStatements": [
+                        {
+                            "documentId": "final-bank-statement",
+                            "analysis": {
+                                "bankStatementScore": {"points": 25, "maximum": 30}
+                            },
+                        }
+                    ],
+                }
+            ],
         }
     )
 
@@ -7037,6 +7114,7 @@ def test_finalization_generates_one_receipt_and_public_qr_verifies_it(
     verified = client.get(f"/api/verification/receipts/verify/{token}")
 
     assert finalized.status_code == 200
+    assert bank_score_requirement_maxima == [30.0, 30.0]
     assert (temporary_receipt_dir / f"{receipt_number}.pdf").is_file()
     assert repeated.status_code == 200
     assert repeated.json()["receiptNumber"] == receipt_number

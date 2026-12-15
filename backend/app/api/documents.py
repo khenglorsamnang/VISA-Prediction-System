@@ -23,7 +23,7 @@ from ..core.config import BANK_STATEMENT_MAX_FILE_SIZE, PROJECT_ROOT, settings
 from ..core.errors import APIError
 from ..services.application_verification_status import (
     application_verification_status,
-    latest_verifications_by_application,
+    latest_verification_for_application,
 )
 from ..services.bank_statement_scoring import calculate_document_verification_score
 from ..services.aba_integration import analyze_aba_pdf, aba_to_legacy_ocr, decrypted_render_bytes, reviewed_analysis
@@ -126,7 +126,17 @@ async def _refresh_application_score(
             }
             for item in requirements
         ]
-        documents = await database["documents"].find({"applicationId": str(application["_id"])}).to_list(length=None)
+        documents = await database["documents"].find(
+            {"applicationId": str(application["_id"])},
+            {
+                "extractedFields.transactionHistory": 0,
+                "ocrText": 0,
+                "automatedVerificationHistory": 0,
+                "transactionSourceReviews": 0,
+                "bankStatementAnalysis.bankStatementScore.transactionReviews": 0,
+                "bankStatementAnalysis.transactionSourceReviews": 0,
+            },
+        ).to_list(length=None)
         documents = [d for d in documents if str(d.get("applicationId") or "") == str(application["_id"])]
         summary = canonical_summary(application, requirements, documents)
         snapshot = policy_snapshot(application)
@@ -137,11 +147,9 @@ async def _refresh_application_score(
             and str(application.get("verificationJobStatus") or "").upper()
             not in {"QUEUED", "PROCESSING"}
         ):
-            verifications = await database["verifications"].find(
-                {"applicationId": str(application["_id"])}
-            ).to_list(length=None)
-            latest = latest_verifications_by_application(verifications).get(
-                str(application["_id"])
+            latest = await latest_verification_for_application(
+                database,
+                str(application["_id"]),
             )
             verification_status_update["verificationStatus"] = (
                 application_verification_status(
@@ -211,9 +219,16 @@ async def _refresh_cross_document_consistency(
     application_id: str,
     *,
     raise_application_score_errors: bool = False,
+    refresh_application_score_if_unchanged: bool = True,
 ) -> None:
+    started_at = time.perf_counter()
     application = await database["visaapplications"].find_one(id_query(application_id))
     if not application:
+        logger.info(
+            "performance event=cross_document_consistency duration_ms=%.2f "
+            "document_count=0 updated_count=0",
+            (time.perf_counter() - started_at) * 1000,
+        )
         return
     owner_id = str(application.get("customer") or application.get("customerId") or "")
     applicant = (
@@ -226,7 +241,12 @@ async def _refresh_cross_document_consistency(
         ).to_list(length=None)
     requirements = application_requirements(application, requirements)
     documents = await database["documents"].find(
-        {"applicationId": application_id}
+        {"applicationId": application_id},
+        {
+            "extractedFields.transactionHistory": 0,
+            "ocrText": 0,
+            "bankStatementAnalysis": 0,
+        },
     ).to_list(length=None)
     documents = [
         item
@@ -238,6 +258,7 @@ async def _refresh_cross_document_consistency(
         application, applicant, requirements, documents
     )
     updated_any = False
+    updated_count = 0
     now = datetime.now(timezone.utc)
     for document in documents:
         document_id = str(document.get("_id") or "")
@@ -430,8 +451,10 @@ async def _refresh_cross_document_consistency(
                 }
             },
         )
-        updated_any = updated_any or bool(update_result.matched_count)
-    if updated_any or documents:
+        if update_result.matched_count:
+            updated_any = True
+            updated_count += 1
+    if updated_any or (documents and refresh_application_score_if_unchanged):
         if raise_application_score_errors:
             await _refresh_application_score(
                 database,
@@ -440,23 +463,70 @@ async def _refresh_cross_document_consistency(
             )
         else:
             await _refresh_application_score(database, application)
+    logger.info(
+        "performance event=cross_document_consistency duration_ms=%.2f "
+        "document_count=%d updated_count=%d",
+        (time.perf_counter() - started_at) * 1000,
+        len(documents),
+        updated_count,
+    )
 
 
 async def _persist_initial_bank_statement_analysis(
     document: dict[str, Any],
     database: AsyncDatabase,
-) -> None:
+    application: dict[str, Any] | None = None,
+) -> bool:
+    started_at = time.perf_counter()
+    if application:
+        snapshots = application_requirements(application, [])
+        requirement = next(
+            (
+                item
+                for item in snapshots
+                if item.get("requirementId")
+                == str(document.get("requirementId") or "")
+            ),
+            {},
+        )
+        if not _is_bank_requirement(
+            requirement or {"code": document.get("requirementCode")},
+            document,
+        ):
+            return False
+        scoring_context = bank_statement_scoring_context(application, document)
+        input_fingerprint = bank_statement_analysis_input_fingerprint(document)
+        existing_analysis = document.get("bankStatementAnalysis")
+        if (
+            isinstance(existing_analysis, dict)
+            and existing_analysis.get("visaRequirementConfigurationFingerprint")
+            == scoring_context["configurationFingerprint"]
+            and existing_analysis.get("bankAnalysisInputFingerprint")
+            == input_fingerprint
+            and bank_statement_analysis_thresholds_match_snapshot(
+                existing_analysis, scoring_context
+            )
+        ):
+            logger.info(
+                "performance event=bank_statement_processing cache_hit=true "
+                "duration_ms=%.2f",
+                (time.perf_counter() - started_at) * 1000,
+            )
+            return False
+
     fresh_document = await database["documents"].find_one(
         id_query(str(document.get("_id") or ""))
     )
     if not fresh_document:
-        return
+        return True
     if int(fresh_document.get("transactionSourceReviewRevision") or 0) > int(
         fresh_document.get("bankStatementScoreRevision") or 0
     ):
-        return
+        return False
     application_id = str(fresh_document.get("applicationId") or "")
-    application = await database["visaapplications"].find_one(id_query(application_id))
+    application = application or await database["visaapplications"].find_one(
+        id_query(application_id)
+    )
     snapshots = application_requirements(application or {}, [])
     requirement = next(
         (
@@ -468,7 +538,7 @@ async def _persist_initial_bank_statement_analysis(
         {},
     )
     if not _is_bank_requirement(requirement or {"code": fresh_document.get("requirementCode")}, fresh_document):
-        return
+        return False
     scoring_context = bank_statement_scoring_context(
         application or {},
         fresh_document,
@@ -485,13 +555,13 @@ async def _persist_initial_bank_statement_analysis(
             existing_analysis, scoring_context
         )
     ):
-        return
+        return False
     if isinstance(existing_analysis, dict) and not fresh_document.get("extractedFields"):
         logger.warning(
             "Kept existing bank analysis for document_id=%s because extracted fields are unavailable for recalculation",
             fresh_document.get("_id"),
         )
-        return
+        return False
     owner_id = str(
         (application or {}).get("customer")
         or (application or {}).get("customerId")
@@ -546,7 +616,7 @@ async def _persist_initial_bank_statement_analysis(
             "Skipped stale bank analysis for document_id=%s after VISA requirements changed",
             fresh_document.get("_id"),
         )
-        return
+        return True
     saved = await database["documents"].update_one(
         {"_id": fresh_document["_id"], "updatedAt": fresh_document.get("updatedAt")},
         {
@@ -561,6 +631,13 @@ async def _persist_initial_bank_statement_analysis(
             "Skipped stale bank analysis for document_id=%s after document evidence changed",
             fresh_document.get("_id"),
         )
+        return True
+    logger.info(
+        "performance event=bank_statement_processing cache_hit=false "
+        "duration_ms=%.2f",
+        (time.perf_counter() - started_at) * 1000,
+    )
+    return True
 
 
 async def _persist_bank_statement_requirement_validation(

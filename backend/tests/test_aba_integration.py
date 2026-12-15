@@ -130,7 +130,7 @@ class Collection:
                     if operator == '$lte' and (actual is None or actual > value): return False
             elif actual != wanted: return False
         return True
-    def find(self, query):
+    def find(self, query, projection=None):
         async def to_list(length=None): return deepcopy([r for r in self.rows if self.matches(r, query)])
         return SimpleNamespace(to_list=to_list)
     async def find_one(self, query, projection=None):

@@ -9,6 +9,7 @@ import re
 import secrets
 from datetime import datetime, timezone
 from pathlib import Path
+import time
 from typing import Any
 from uuid import uuid4
 
@@ -22,6 +23,7 @@ from ..core.config import PROJECT_ROOT
 from ..core.errors import APIError
 from ..services.application_verification_status import (
     application_verification_status,
+    latest_verification_for_application,
 )
 from ..services.document_metrics import (
     bank_requirement_points,
@@ -58,6 +60,24 @@ _PRIVATE_DIR = PROJECT_ROOT / "backend" / "storage" / "private"
 _RECEIPT_DIR = PROJECT_ROOT / "backend" / "storage" / "receipts"
 _RISK_HIGH_REJECTION_MINIMUM = 0.70
 _RISK_LOW_REJECTION_MAXIMUM = 0.30
+
+
+async def _timed_mongo_query(
+    collection_name: str,
+    operation: str,
+    query: Any,
+) -> Any:
+    started_at = time.perf_counter()
+    try:
+        return await query
+    finally:
+        logger.info(
+            "performance event=mongo_query collection=%s operation=%s "
+            "duration_ms=%.2f",
+            collection_name,
+            operation,
+            (time.perf_counter() - started_at) * 1000,
+        )
 
 
 def _mask_passport(value: Any) -> str:
@@ -131,33 +151,59 @@ async def _load_context(
     list[dict[str, Any]],
     list[dict[str, Any]],
 ]:
+    started_at = time.perf_counter()
     try:
-        application = await database["visaapplications"].find_one(id_query(application_id))
+        application = await _timed_mongo_query(
+            "visaapplications",
+            "find_application",
+            database["visaapplications"].find_one(id_query(application_id)),
+        )
         if not application or application.get("deletedAt"):
             raise APIError(404, "Application not found")
         owner_id = str(application.get("customer") or application.get("customerId") or "")
         customer = (
-            await database["customers"].find_one(id_query(owner_id))
+            await _timed_mongo_query(
+                "customers",
+                "find_applicant",
+                database["customers"].find_one(id_query(owner_id)),
+            )
             if owner_id
             else {}
         ) or {}
         visa_type_id = str(application.get("visaTypeId") or application.get("visaType") or "")
         visa_type = (
-            await database["visatypes"].find_one(id_query(visa_type_id))
+            await _timed_mongo_query(
+                "visatypes",
+                "find_visa_type",
+                database["visatypes"].find_one(id_query(visa_type_id)),
+            )
             if visa_type_id
             else {}
         ) or {}
-        live_requirements = await database["visarequirements"].find(
-            {"visaTypeId": visa_type.get("_id") or visa_type_id, "status": "ACTIVE"}
-        ).to_list(length=None)
+        live_requirements = await _timed_mongo_query(
+            "visarequirements",
+            "find_active_requirements",
+            database["visarequirements"]
+            .find(
+                {
+                    "visaTypeId": visa_type.get("_id") or visa_type_id,
+                    "status": "ACTIVE",
+                }
+            )
+            .to_list(length=None),
+        )
         requirements = application_requirements(application, live_requirements or application.get("requirementSnapshot") or [])
         requirements = [
             {**item, "requirementId": str(item.get("_id") or item.get("requirementId"))}
             for item in requirements
         ]
-        documents = await database["documents"].find(
-            {"applicationId": str(application.get("_id") or application_id)}
-        ).to_list(length=None)
+        documents = await _timed_mongo_query(
+            "documents",
+            "find_application_documents",
+            database["documents"]
+            .find({"applicationId": str(application.get("_id") or application_id)})
+            .to_list(length=None),
+        )
         documents = [
             item
             for item in documents
@@ -169,6 +215,13 @@ async def _load_context(
     except PyMongoError as error:
         logger.exception("Could not load verification report data")
         raise APIError(503, "Verification report data is unavailable") from error
+    logger.info(
+        "performance event=application_context_load duration_ms=%.2f "
+        "requirement_count=%d document_count=%d",
+        (time.perf_counter() - started_at) * 1000,
+        len(requirements),
+        len(documents),
+    )
     return application, customer, visa_type, requirements, documents
 
 
@@ -641,19 +694,15 @@ def _latest_verification_id(application_id: str, verification: dict[str, Any]) -
 async def _latest_verification(
     database: AsyncDatabase, application_id: str
 ) -> dict[str, Any] | None:
-    records = await database["verifications"].find(
-        {"applicationId": application_id}
-    ).to_list(length=None)
-    records = [
-        item
-        for item in records
-        if str(item.get("applicationId") or "") == application_id
-    ]
-    records.sort(
-        key=lambda item: str(item.get("createdAt") or item.get("updatedAt") or ""),
-        reverse=True,
+    started_at = time.perf_counter()
+    latest = await latest_verification_for_application(database, application_id)
+    logger.info(
+        "performance event=latest_verification_retrieval duration_ms=%.2f "
+        "found=%s",
+        (time.perf_counter() - started_at) * 1000,
+        latest is not None,
     )
-    return records[0] if records else None
+    return latest
 
 
 async def _prediction_context(application, customer, requirements, documents, database):
@@ -792,6 +841,7 @@ async def get_verification_results(
     database: AsyncDatabase = Depends(get_mongo_database),
     principal: dict[str, str] = Depends(require_roles("ADMIN", "STAFF")),
 ) -> JSONResponse:
+    request_started_at = time.perf_counter()
     application, customer, visa_type, requirements, documents = await _load_context(
         application_id, database, principal
     )
@@ -808,29 +858,58 @@ async def get_verification_results(
             _refresh_cross_document_consistency,
         )
 
+        bank_processing_started_at = time.perf_counter()
+        bank_analysis_changed = False
         for document in documents:
             requirement = requirements_by_id.get(
                 str(document.get("requirementId") or ""), {}
             )
             if _is_bank_requirement(requirement, document) and has_completed_ocr(document):
-                await _persist_initial_bank_statement_analysis(document, database)
-        documents = await database["documents"].find(
-            {"applicationId": str(application.get("_id") or application_id)}
-        ).to_list(length=None)
-        documents = [
-            item
-            for item in documents
-            if str(item.get("status") or "").upper()
-            not in {"DELETED", "REPLACED", "MISSING", "OPTIONAL"}
-        ]
+                bank_analysis_changed = (
+                    await _persist_initial_bank_statement_analysis(
+                        document,
+                        database,
+                        application=application,
+                    )
+                    or bank_analysis_changed
+                )
+        if bank_analysis_changed:
+            documents = await _timed_mongo_query(
+                "documents",
+                "reload_after_bank_analysis",
+                database["documents"]
+                .find(
+                    {"applicationId": str(application.get("_id") or application_id)}
+                )
+                .to_list(length=None),
+            )
+            documents = [
+                item
+                for item in documents
+                if str(item.get("status") or "").upper()
+                not in {"DELETED", "REPLACED", "MISSING", "OPTIONAL"}
+            ]
+        logger.info(
+            "performance event=bank_statement_processing duration_ms=%.2f "
+            "analysis_changed=%s",
+            (time.perf_counter() - bank_processing_started_at) * 1000,
+            bank_analysis_changed,
+        )
         if any(
             _needs_finalized_bank_status_reconciliation(document)
             for document in documents
         ):
+            cross_document_started_at = time.perf_counter()
             await _refresh_cross_document_consistency(
                 database,
                 str(application.get("_id") or application_id),
                 raise_application_score_errors=True,
+                refresh_application_score_if_unchanged=False,
+            )
+            logger.info(
+                "performance event=cross_document_consistency_request "
+                "duration_ms=%.2f",
+                (time.perf_counter() - cross_document_started_at) * 1000,
             )
             application, customer, visa_type, requirements, documents = (
                 await _load_context(application_id, database, principal)
@@ -871,6 +950,7 @@ async def get_verification_results(
     except PyMongoError as error:
         logger.exception("Could not load verification history")
         raise APIError(503, "Verification results are unavailable") from error
+    response_started_at = time.perf_counter()
     not_applicable = {
         str(item.get("requirementId") or "")
         for item in (latest or {}).get("results") or []
@@ -1240,7 +1320,7 @@ async def get_verification_results(
         requirements,
         documents,
     )
-    return JSONResponse(
+    response = JSONResponse(
         content=jsonable_encoder(
             {
                 "application": {
@@ -1318,6 +1398,17 @@ async def get_verification_results(
         ),
         headers={"Cache-Control": "no-store"},
     )
+    logger.info(
+        "performance event=verification_response_generation duration_ms=%.2f "
+        "response_size_bytes=%d",
+        (time.perf_counter() - response_started_at) * 1000,
+        len(response.body),
+    )
+    logger.info(
+        "performance event=verification_results_total duration_ms=%.2f",
+        (time.perf_counter() - request_started_at) * 1000,
+    )
+    return response
 
 
 @router.post("/{application_id}/predict")
@@ -1749,7 +1840,7 @@ async def finalize_verification(
                         analysis,
                         customer,
                         requirement_maximum=_requirement_points(
-                            requirements_by_id.get(
+                            requirement_by_id.get(
                                 str(document.get("requirementId") or ""),
                                 {},
                             ),
@@ -1767,7 +1858,7 @@ async def finalize_verification(
                         analysis,
                         customer,
                         requirement_maximum=_requirement_points(
-                            requirements_by_id.get(
+                            requirement_by_id.get(
                                 str(
                                     final_documents_by_id[document_id].get(
                                         "requirementId"

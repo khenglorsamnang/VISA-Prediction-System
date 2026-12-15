@@ -4314,7 +4314,7 @@ export default function ApplicationCreator({
                   {(application?.applicableFinancialInstructions || []).length > 0 && (
                     <section className="mt-5 space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-4">
                       <h5 className="font-semibold text-amber-950">
-                        Financial conditions and instructions
+                        {t("financialConditionsAndInstructions")}
                       </h5>
                       {(application.applicableFinancialInstructions || []).map((item) => (
                         <div key={item.ruleId} className="text-sm text-amber-900">

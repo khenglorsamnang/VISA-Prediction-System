@@ -25,6 +25,59 @@ async def ensure_application_id_index(database: AsyncDatabase) -> None:
     )
 
 
+async def ensure_verification_report_indexes(database: AsyncDatabase) -> None:
+    """Create only the query indexes missing from the current database."""
+    if not callable(getattr(database, "list_collection_names", None)):
+        logger.debug(
+            "Report query indexes were not initialized by this database adapter"
+        )
+        return
+    specifications = (
+        (
+            "verifications",
+            [("applicationId", ASCENDING), ("createdAt", -1)],
+            "verification_application_created_at",
+        ),
+        (
+            "verifications",
+            [("applicationId", ASCENDING), ("updatedAt", -1)],
+            "verification_application_updated_at",
+        ),
+        (
+            "documents",
+            [("applicationId", ASCENDING)],
+            "document_application_id",
+        ),
+        (
+            "visarequirements",
+            [("visaTypeId", ASCENDING), ("status", ASCENDING)],
+            "requirement_visa_type_status",
+        ),
+    )
+
+    for collection_name, keys, index_name in specifications:
+        collection = database[collection_name]
+        try:
+            create_index = collection.create_index
+        except (AttributeError, TypeError) as error:
+            logger.debug(
+                "Report query indexes were not initialized by this database adapter (%s)",
+                error.__class__.__name__,
+            )
+            continue
+        try:
+            cursor = await collection.list_indexes()
+            existing = await cursor.to_list(length=None)
+        except (AttributeError, TypeError):
+            existing = []
+        if any(
+            list(index.get("key", {}).items()) == keys
+            for index in existing
+        ):
+            continue
+        await create_index(keys, name=index_name)
+
+
 async def read_index_snapshot(database: AsyncDatabase) -> dict[str, list[dict[str, Any]]]:
     """Read existing index definitions without creating or changing indexes."""
     snapshot = {}

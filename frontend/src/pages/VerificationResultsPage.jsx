@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import {
   ArrowLeft,
@@ -17,11 +24,15 @@ import {
   X,
 } from "lucide-react";
 import { Link, useLocation, useParams } from "react-router-dom";
-import { api, isBankStatementRequirement } from "./pageUtils";
+import {
+  api,
+  getStoredAuthToken,
+  isBankStatementRequirement,
+} from "./pageUtils";
 import { getCountryDisplayName } from "./countryDropdownUtils.js";
 import { buildDocumentRequirementRows } from "../utils/documentRequirementRows.js";
 import { buildReceiptVerificationSections } from "../utils/receiptVerificationSections.js";
-import AbaBankPanel from "../components/AbaBankPanel";
+const AbaBankPanel = lazy(() => import("../components/AbaBankPanel"));
 import {
   getBankStatementDocumentDetails,
   groupVerificationDocuments,
@@ -58,16 +69,30 @@ const APPLICANT_PHOTO_MIME_TYPES = new Set([
   "image/jpg",
   "image/png",
 ]);
+const VERIFICATION_RESULTS_CACHE_TTL_MS = 15000;
+const MAX_VERIFICATION_RESULTS_CACHE_ENTRIES = 5;
+const verificationResultsCache = new Map();
 
 export default function VerificationResultsPage({ profile = {} }) {
   const { t, i18n } = useTranslation();
+  const reportEnglish = i18n.getFixedT("en");
+  const reportKhmer = i18n.getFixedT("kh");
   const appLocale = i18n.language === "kh" ? "km-KH" : "en-US";
   const formatNumber = (value) =>
     Number(value).toLocaleString(appLocale, { maximumFractionDigits: 2 });
   const { applicationId } = useParams();
   const { search } = useLocation();
   const requestedDocumentId = new URLSearchParams(search).get("documentId");
-  const [results, setResults] = useState(null);
+  const resultsCacheKey = `${getStoredAuthToken()}:${applicationId || ""}`;
+  const cachedResults =
+    verificationResultsCache.get(resultsCacheKey)?.data || null;
+  const [resultsState, setResultsState] = useState(
+    () => ({ cacheKey: resultsCacheKey, data: cachedResults }),
+  );
+  const results =
+    resultsState.cacheKey === resultsCacheKey
+      ? resultsState.data
+      : cachedResults;
   const [receiptLanguageOverride, setReceiptLanguageOverride] = useState(null);
   const receiptLanguage =
     receiptLanguageOverride || receiptLanguageFromAppLanguage(i18n.language);
@@ -93,7 +118,19 @@ export default function VerificationResultsPage({ profile = {} }) {
   const [isDocumentPreviewOpen, setIsDocumentPreviewOpen] = useState(false);
   const [downloadingDocumentId, setDownloadingDocumentId] = useState("");
   const requestedDocumentScrollKey = useRef("");
-  const [error, setError] = useState("");
+  const activeResultsRequestRef = useRef(null);
+  const pageRequestSignalRef = useRef(null);
+  const resultsPollTimerRef = useRef(null);
+  const [errorState, setErrorState] = useState({
+    cacheKey: resultsCacheKey,
+    message: "",
+  });
+  const error =
+    errorState.cacheKey === resultsCacheKey ? errorState.message : "";
+  const setError = useCallback(
+    (message) => setErrorState({ cacheKey: resultsCacheKey, message }),
+    [resultsCacheKey],
+  );
   const canManage = ["ADMIN", "STAFF"].includes(profile.role);
 
   useEffect(() => {
@@ -119,10 +156,123 @@ export default function VerificationResultsPage({ profile = {} }) {
     };
   }, [isReceiptLanguageMenuOpen]);
 
-  const loadResults = async () => {
-    const response = await api.get(`/verification/results/${applicationId}`);
-    setResults(response.data);
-  };
+  const loadResults = useCallback(
+    (options = {}) => {
+      const force = Boolean(options.force);
+      const signal = options.signal || pageRequestSignalRef.current;
+      const activeRequest = activeResultsRequestRef.current;
+      if (
+        !force &&
+        activeRequest &&
+        activeRequest.applicationId === applicationId &&
+        activeRequest.cacheKey === resultsCacheKey &&
+        !activeRequest.controller.signal.aborted
+      ) {
+        return activeRequest.promise;
+      }
+
+      activeRequest?.controller.abort();
+      const controller = new AbortController();
+      const abortRequest = () => controller.abort();
+      if (signal) {
+        if (signal.aborted) {
+          controller.abort();
+        } else {
+          signal.addEventListener("abort", abortRequest, { once: true });
+        }
+      }
+
+      setError("");
+      const promise = api
+        .get(`/verification/results/${applicationId}`, {
+          signal: controller.signal,
+        })
+        .then((response) => {
+          if (!controller.signal.aborted) {
+            const cachedAt = Date.now();
+            for (const [key, entry] of verificationResultsCache) {
+              if (
+                cachedAt - entry.cachedAt >=
+                VERIFICATION_RESULTS_CACHE_TTL_MS
+              ) {
+                verificationResultsCache.delete(key);
+              }
+            }
+            verificationResultsCache.set(resultsCacheKey, {
+              data: response.data,
+              cachedAt,
+            });
+            while (
+              verificationResultsCache.size >
+              MAX_VERIFICATION_RESULTS_CACHE_ENTRIES
+            ) {
+              verificationResultsCache.delete(
+                verificationResultsCache.keys().next().value,
+              );
+            }
+            setResultsState({
+              cacheKey: resultsCacheKey,
+              data: response.data,
+            });
+          }
+        })
+        .catch((requestError) => {
+          if (
+            !controller.signal.aborted &&
+            requestError?.code !== "ERR_CANCELED"
+          ) {
+            setError(
+              requestError?.response?.data?.message ||
+                "Unable to load verification results.",
+            );
+          }
+        })
+        .finally(() => {
+          signal?.removeEventListener("abort", abortRequest);
+          if (
+            activeResultsRequestRef.current?.controller === controller
+          ) {
+            activeResultsRequestRef.current = null;
+          }
+        });
+
+      activeResultsRequestRef.current = {
+        applicationId,
+        cacheKey: resultsCacheKey,
+        controller,
+        promise,
+      };
+      return promise;
+    },
+    [applicationId, resultsCacheKey, setError],
+  );
+  const refreshResults = useCallback(
+    () => loadResults({ force: true }),
+    [loadResults],
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    pageRequestSignalRef.current = controller.signal;
+    const cached = verificationResultsCache.get(resultsCacheKey);
+    if (
+      !cached ||
+      Date.now() - cached.cachedAt >= VERIFICATION_RESULTS_CACHE_TTL_MS
+    ) {
+      void loadResults({ signal: controller.signal });
+    }
+    return () => {
+      controller.abort();
+      if (pageRequestSignalRef.current === controller.signal) {
+        pageRequestSignalRef.current = null;
+      }
+      if (
+        activeResultsRequestRef.current?.applicationId === applicationId
+      ) {
+        activeResultsRequestRef.current.controller.abort();
+      }
+    };
+  }, [applicationId, loadResults, resultsCacheKey]);
   const selectedDocument =
     results?.documents?.find(
       (item) => item.documentId === selectedDocumentId,
@@ -145,6 +295,11 @@ export default function VerificationResultsPage({ profile = {} }) {
         applicantPhoto.mimeType === applicantPhotoMimeType
       ? applicantPhoto.status
       : "loading";
+  const thumbnailSourcesKey = JSON.stringify(
+    (results?.documents || [])
+      .filter((item) => item.mimeType?.startsWith("image/"))
+      .map((item) => [item.documentId, item.contentUrl]),
+  );
 
   const downloadDocument = async (item) => {
     if (!item.contentUrl) {
@@ -172,26 +327,6 @@ export default function VerificationResultsPage({ profile = {} }) {
       setDownloadingDocumentId("");
     }
   };
-
-  useEffect(() => {
-    let active = true;
-    api
-      .get(`/verification/results/${applicationId}`)
-      .then((response) => {
-        if (active) setResults(response.data);
-      })
-      .catch((requestError) => {
-        if (active) {
-          setError(
-            requestError?.response?.data?.message ||
-              "Unable to load verification results.",
-          );
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [applicationId]);
 
   useEffect(() => {
     if (
@@ -262,6 +397,7 @@ export default function VerificationResultsPage({ profile = {} }) {
     applicantPhotoDocumentId,
     applicantPhotoMimeType,
     applicantPhotoPath,
+    setError,
   ]);
 
   useEffect(() => {
@@ -297,32 +433,41 @@ export default function VerificationResultsPage({ profile = {} }) {
       );
     });
     if (!needsRefresh) return undefined;
-    const timer = window.setInterval(() => {
-      api
-        .get(`/verification/results/${applicationId}`)
-        .then((response) => setResults(response.data))
-        .catch((requestError) =>
-          setError(
-            requestError?.response?.data?.message ||
-              "Unable to refresh automated verification results.",
-          ),
-        );
-    }, 1500);
-    return () => window.clearInterval(timer);
-  }, [applicationId, results]);
+    const controller = new AbortController();
+    const poll = async () => {
+      await loadResults({ signal: controller.signal });
+      if (!controller.signal.aborted) {
+        resultsPollTimerRef.current = window.setTimeout(poll, 1500);
+      }
+    };
+    resultsPollTimerRef.current = window.setTimeout(poll, 1500);
+    return () => {
+      controller.abort();
+      window.clearTimeout(resultsPollTimerRef.current);
+    };
+  }, [applicationId, loadResults, results]);
 
   useEffect(() => {
-    if (!results?.documents?.length) return undefined;
+    const imageDocuments = JSON.parse(thumbnailSourcesKey).map(
+      ([documentId, contentUrl]) => ({ documentId, contentUrl }),
+    );
+    if (!imageDocuments.length) {
+      return undefined;
+    }
+
+    const controller = new AbortController();
     let active = true;
     const objectUrls = [];
     Promise.all(
-      results.documents
-        .filter((document) => document.mimeType?.startsWith("image/"))
-        .map(async (document) => {
+      imageDocuments.map(async (document) => {
           try {
             const response = await api.get(document.contentUrl, {
               responseType: "blob",
+              signal: controller.signal,
             });
+            if (!active || controller.signal.aborted) {
+              return [document.documentId, ""];
+            }
             const url = URL.createObjectURL(response.data);
             objectUrls.push(url);
             return [document.documentId, url];
@@ -336,9 +481,10 @@ export default function VerificationResultsPage({ profile = {} }) {
     });
     return () => {
       active = false;
+      controller.abort();
       objectUrls.forEach((url) => URL.revokeObjectURL(url));
     };
-  }, [results]);
+  }, [thumbnailSourcesKey]);
 
   useEffect(() => {
     if (
@@ -1054,12 +1200,24 @@ export default function VerificationResultsPage({ profile = {} }) {
             />
           )}
           {item.abaStatementAnalysis && canManage && (
-            <AbaBankPanel
-              documentId={item.documentId}
-              applicationId={applicationId}
-              canManage={canManage}
-              onChange={loadResults}
-            />
+            <Suspense
+              fallback={
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="text-sm text-slate-500"
+                >
+                  {t("loading")}
+                </div>
+              }
+            >
+              <AbaBankPanel
+                documentId={item.documentId}
+                applicationId={applicationId}
+                canManage={canManage}
+                onChange={refreshResults}
+              />
+            </Suspense>
           )}
           {item.bankStatementAnalysis && !item.abaStatementAnalysis && (
             <BankStatementAnalysis
@@ -1071,7 +1229,7 @@ export default function VerificationResultsPage({ profile = {} }) {
               }
               documentId={item.documentId}
               canManage={canManage}
-              onChange={loadResults}
+              onChange={refreshResults}
               requirementScore={{
                 ...(bankRequirementScores[item.documentId] || {}),
                 maximumConfiguredPoints: bankRequirementScores[
@@ -1756,39 +1914,39 @@ export default function VerificationResultsPage({ profile = {} }) {
 
         <div className="verification-invoice-section">
           <h2>
-            Applicant Information
-            <small>ព័ត៌មានអ្នកដាក់ពាក្យ</small>
+            {reportEnglish("reportApplicantInformationLabel")}
+            <small>{reportKhmer("reportApplicantInformationLabel")}</small>
           </h2>
           <div className="verification-invoice-applicant grid gap-3 sm:grid-cols-[minmax(0,1fr)_84px] sm:items-center">
             <div className="verification-invoice-grid grid grid-cols-2 gap-2 sm:grid-cols-3">
               <div>
-                <span>Applicant Name</span>
-                <small>ឈ្មោះអ្នកដាក់ពាក្យ</small>
+                <span>{reportEnglish("reportApplicantNameLabel")}</span>
+                <small>{reportKhmer("reportApplicantNameLabel")}</small>
                 <strong>{applicant.fullName || "—"}</strong>
               </div>
               <div>
-                <span>Passport Number</span>
-                <small>លេខលិខិតឆ្លងដែន</small>
+                <span>{reportEnglish("reportPassportNumberLabel")}</span>
+                <small>{reportKhmer("reportPassportNumberLabel")}</small>
                 <strong>{applicant.passportNumber || "—"}</strong>
               </div>
               <div>
-                <span>Nationality</span>
-                <small>សញ្ជាតិ</small>
+                <span>{reportEnglish("reportNationalityLabel")}</span>
+                <small>{reportKhmer("reportNationalityLabel")}</small>
                 <strong>{applicant.nationality || "—"}</strong>
               </div>
               <div>
-                <span>Destination Country</span>
-                <small>ប្រទេសគោលដៅ</small>
+                <span>{reportEnglish("reportDestinationCountryLabel")}</span>
+                <small>{reportKhmer("reportDestinationCountryLabel")}</small>
                 <strong>{getCountryDisplayName(application.destination || "—", "en")}</strong>
               </div>
               <div>
-                <span>Visa Type</span>
-                <small>ប្រភេទ VISA</small>
+                <span>{reportEnglish("reportVisaTypeLabel")}</span>
+                <small>{reportKhmer("reportVisaTypeLabel")}</small>
                 <strong>{application.visaTypeName || "—"}</strong>
               </div>
               <div>
-                <span>Application ID</span>
-                <small>លេខសម្គាល់ពាក្យស្នើសុំ</small>
+                <span>{reportEnglish("reportApplicationIdLabel")}</span>
+                <small>{reportKhmer("reportApplicationIdLabel")}</small>
                 <strong>
                   {application.applicationNumber || application.id || "—"}
                 </strong>

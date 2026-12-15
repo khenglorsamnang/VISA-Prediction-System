@@ -1,5 +1,12 @@
 // Route setup and document workflows live in this module.
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   BrowserRouter,
   NavLink,
@@ -7,21 +14,29 @@ import {
   Route,
   Routes,
 } from "react-router-dom";
-import SettingsPage from "./SettingsPage";
-import UsersPage from "./UsersPage";
 import i18n from "i18next";
 import { initReactI18next, useTranslation } from "react-i18next";
-import LoginPage from "./LoginPage";
-import {
-  ForgotPasswordPage,
-  ResetPasswordPage,
-} from "./PasswordRecoveryPage";
-import FirstRunSetup from "../components/FirstRunSetup";
-import DashboardPage from "./DashboardPage";
-import ApplicationsPage from "./ApplicationsPage";
-import RequirementsPage from "./PremiumRequirementsPage";
-import ReportsPage from "./ReportsPage";
-import VerificationResultsPage from "./VerificationResultsPage";
+const SettingsPage = lazy(() => import("./SettingsPage"));
+const UsersPage = lazy(() => import("./UsersPage"));
+const LoginPage = lazy(() => import("./LoginPage"));
+const ForgotPasswordPage = lazy(() =>
+  import("./PasswordRecoveryPage").then((module) => ({
+    default: module.ForgotPasswordPage,
+  })),
+);
+const ResetPasswordPage = lazy(() =>
+  import("./PasswordRecoveryPage").then((module) => ({
+    default: module.ResetPasswordPage,
+  })),
+);
+const FirstRunSetup = lazy(() => import("../components/FirstRunSetup"));
+const DashboardPage = lazy(() => import("./DashboardPage"));
+const ApplicationsPage = lazy(() => import("./ApplicationsPage"));
+const RequirementsPage = lazy(() => import("./PremiumRequirementsPage"));
+const ReportsPage = lazy(() => import("./ReportsPage"));
+const VerificationResultsPage = lazy(
+  () => import("./VerificationResultsPage"),
+);
 import {
   api,
   getStoredAuthToken,
@@ -31,7 +46,6 @@ import {
 import { getCountryDisplayName } from "./countryDropdownUtils.js";
 import {
   BriefcaseBusiness,
-  ChevronDown,
   FileCheck,
   LayoutDashboard,
   Menu,
@@ -316,6 +330,15 @@ const resources = {
       visaProgramNotEligible:
         "Choose an active VISA program classified for this applicant's nationality.",
       applicantInformation: "Applicant Information",
+      reportApplicantInformationLabel: "Applicant Information",
+      reportApplicantNameLabel: "Applicant Name",
+      reportPassportNumberLabel: "Passport Number",
+      reportNationalityLabel: "Nationality",
+      reportDestinationCountryLabel: "Destination Country",
+      reportVisaTypeLabel: "Visa Type",
+      reportApplicationIdLabel: "Application ID",
+      financialConditionsAndInstructions:
+        "Financial conditions and instructions",
       useExistingCustomer: "Use existing customer (optional)",
       enterNewApplicant: "Enter a new applicant",
       fullNameTitle: "Full Name",
@@ -1853,6 +1876,15 @@ const resources = {
       visaProgramNotEligible:
         "សូមជ្រើសរើសកម្មវិធី VISA សកម្មដែលបានចាត់ថ្នាក់តាមសញ្ជាតិអ្នកដាក់ពាក្យ។",
       applicantInformation: "ព័ត៌មានអ្នកដាក់ពាក្យ",
+      reportApplicantInformationLabel: "ព័ត៌មានអ្នកដាក់ពាក្យ",
+      reportApplicantNameLabel: "ឈ្មោះអ្នកដាក់ពាក្យ",
+      reportPassportNumberLabel: "លេខលិខិតឆ្លងដែន",
+      reportNationalityLabel: "សញ្ជាតិ",
+      reportDestinationCountryLabel: "ប្រទេសគោលដៅ",
+      reportVisaTypeLabel: "ប្រភេទ VISA",
+      reportApplicationIdLabel: "លេខសម្គាល់ពាក្យស្នើសុំ",
+      financialConditionsAndInstructions:
+        "លក្ខខណ្ឌហិរញ្ញវត្ថុ និងសេចក្តីណែនាំ",
       useExistingCustomer: "ប្រើអតិថិជនដែលមានស្រាប់ (មិនចាំបាច់)",
       enterNewApplicant: "បញ្ចូលអ្នកដាក់ពាក្យថ្មី",
       fullNameTitle: "ឈ្មោះពេញ",
@@ -3121,6 +3153,19 @@ const resources = {
   },
 };
 
+function RouteLoadingFallback() {
+  const { t } = useTranslation();
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="flex min-h-[12rem] items-center justify-center text-sm text-slate-600"
+    >
+      {t("loading")}
+    </div>
+  );
+}
+
 const storedLanguage = localStorage.getItem("lang") === "kh" ? "kh" : "en";
 const englishTranslationKeys = Object.keys(resources.en.translation);
 const missingTranslationKeys = Object.fromEntries(
@@ -3400,50 +3445,58 @@ function AppShell({ onLogout, onProfileChange, profile = {} }) {
 
             {shellError && <p role="alert" className="mx-6 mt-3 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{shellError}</p>}
             <div className="workspace-content min-h-full min-w-0">
-              <Routes>
-                <Route path="/" element={<DashboardPage profile={profile} />} />
-                <Route
-                  path="/applications/:applicationId/checklist"
-                  element={<ApplicationsPage profile={profile} />}
-                />
-                <Route
-                  path="/applications"
-                  element={<ApplicationsPage profile={profile} />}
-                />
-                <Route
-                  path="/applications/:applicationId/results"
-                  element={<VerificationResultsPage profile={profile} />}
-                />
-                <Route path="/verification" element={<VerificationPage />} />
-                <Route
-                  path="/bank-statement-analysis"
-                  element={<Navigate to="/applications" replace />}
-                />
-                <Route path="/requirements" element={<RequirementsPage />} />
-                <Route path="/reports" element={<ReportsPage />} />
-                <Route
-                  path="/users"
-                  element={
-                    isAdmin ? (
-                      <UsersPage profile={profile} />
-                    ) : (
-                      <Navigate to="/" replace />
-                    )
-                  }
-                />
-                <Route
-                  path="/settings"
-                  element={
-                    <SettingsPage
-                      profile={profile}
-                      onPreferencesChange={applyPreferences}
-                      onProfileChange={onProfileChange}
-                      onGlobalSettingsChange={setBranding}
-                    />
-                  }
-                />
-                <Route path="*" element={<Navigate to="/" replace />} />
-              </Routes>
+              <Suspense fallback={<RouteLoadingFallback />}>
+                <Routes>
+                  <Route
+                    path="/"
+                    element={<DashboardPage profile={profile} />}
+                  />
+                  <Route
+                    path="/applications/:applicationId/checklist"
+                    element={<ApplicationsPage profile={profile} />}
+                  />
+                  <Route
+                    path="/applications"
+                    element={<ApplicationsPage profile={profile} />}
+                  />
+                  <Route
+                    path="/applications/:applicationId/results"
+                    element={<VerificationResultsPage profile={profile} />}
+                  />
+                  <Route path="/verification" element={<VerificationPage />} />
+                  <Route
+                    path="/bank-statement-analysis"
+                    element={<Navigate to="/applications" replace />}
+                  />
+                  <Route
+                    path="/requirements"
+                    element={<RequirementsPage />}
+                  />
+                  <Route path="/reports" element={<ReportsPage />} />
+                  <Route
+                    path="/users"
+                    element={
+                      isAdmin ? (
+                        <UsersPage profile={profile} />
+                      ) : (
+                        <Navigate to="/" replace />
+                      )
+                    }
+                  />
+                  <Route
+                    path="/settings"
+                    element={
+                      <SettingsPage
+                        profile={profile}
+                        onPreferencesChange={applyPreferences}
+                        onProfileChange={onProfileChange}
+                        onGlobalSettingsChange={setBranding}
+                      />
+                    }
+                  />
+                  <Route path="*" element={<Navigate to="/" replace />} />
+                </Routes>
+              </Suspense>
             </div>
           </main>
         </div>
@@ -4197,25 +4250,27 @@ function App() {
           </button>
         </div>
       ) : auth.status === "signed-out" ? (
-        setupRequired ? (
-          <FirstRunSetup
-            onComplete={(profile) => {
-              setSetupRequired(false);
-              handleLogin(profile);
-            }}
-          />
-        ) : (
-          <Routes>
-            <Route
-              path="/forgot-password"
-              element={<ForgotPasswordPage />}
+        <Suspense fallback={<RouteLoadingFallback />}>
+          {setupRequired ? (
+            <FirstRunSetup
+              onComplete={(profile) => {
+                setSetupRequired(false);
+                handleLogin(profile);
+              }}
             />
-            <Route path="/reset-password" element={<ResetPasswordPage />} />
-            <Route path="/" element={<LoginPage onLogin={handleLogin} />} />
-            <Route path="/login" element={<LoginPage onLogin={handleLogin} />} />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
-        )
+          ) : (
+            <Routes>
+              <Route
+                path="/forgot-password"
+                element={<ForgotPasswordPage />}
+              />
+              <Route path="/reset-password" element={<ResetPasswordPage />} />
+              <Route path="/" element={<LoginPage onLogin={handleLogin} />} />
+              <Route path="/login" element={<LoginPage onLogin={handleLogin} />} />
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+          )}
+        </Suspense>
       ) : (
         <AppShell profile={auth.profile} onProfileChange={handleProfileChange} onLogout={handleLogout} />
       )}
