@@ -1,0 +1,61 @@
+﻿C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_aba_integration.py:17 | dashboard as dashboard_api,
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_aba_integration.py:1986 | dashboard = json.loads(
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_aba_integration.py:1987 | asyncio.run(dashboard_api.dashboard(c.db)).body
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_aba_integration.py:1989 | assert dashboard["metrics"]["verifiedDocuments"] == 2
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_aba_integration.py:1990 | assert dashboard["metrics"]["needsReviewDocuments"] == 0
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_aba_integration.py:1992 | dashboard["recentApplications"][0]["overallVerificationPercentage"]
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_aba_integration.py:1995 | dashboard_document = next(
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_aba_integration.py:1997 | for item in dashboard["recentApplications"][0]["documentVerification"]
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_aba_integration.py:2000 | assert dashboard_document["status"] == "VERIFIED"
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_aba_integration.py:2001 | assert dashboard_document["score"]["points"] == 41.75
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_aba_integration.py:2289 | dashboard = json.loads(asyncio.run(dashboard_api.dashboard(c.db)).body)
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_aba_integration.py:2290 | assert dashboard["recentApplications"][0]["overallVerificationPercentage"] == (
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_aba_integration.py:2293 | repaired_by_dashboard = asyncio.run(
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_aba_integration.py:2296 | assert repaired_by_dashboard["verificationSynchronization"]["status"] == "COMPLETE"
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_entities.py:3193 | dashboard = client.get("/api/dashboard", headers=_headers("STAFF"))
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_entities.py:3194 | assert dashboard.status_code == 200
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_entities.py:3195 | assert dashboard.json()["recentApplications"][0]["visaTypeCode"] == (
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_entities.py:3198 | trend = dashboard.json()["analytics"]["applicationTrend"]
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_entities.py:3333 | dashboard = client.get(
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_entities.py:3334 | "/api/dashboard",
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_entities.py:3342 | assert dashboard.status_code == 200
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_entities.py:3343 | assert dashboard.json()["metrics"]["totalVisaApplications"] == 1
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_entities.py:3344 | assert dashboard.json()["metrics"]["verifiedDocuments"] == 1
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_entities.py:3345 | assert dashboard.json()["metrics"]["pendingDocuments"] == 1
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_entities.py:3346 | assert dashboard.json()["metrics"]["rejectedDocuments"] == 1
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_entities.py:3347 | assert dashboard.json()["metrics"]["failedDocuments"] == 0
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_entities.py:3349 | item["_id"] for item in dashboard.json()["recentApplications"]
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_entities.py:3360 | def test_dashboard_resolves_customer_id_and_visa_details_from_live_records(
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_entities.py:3365 | {"_id": "dashboard-customer", "fullName": "Real Applicant"}
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_entities.py:3369 | "_id": "dashboard-visa",
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_entities.py:3376 | "_id": "dashboard-application",
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_entities.py:3377 | "customerId": "dashboard-customer",
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_entities.py:3378 | "visaTypeId": "dashboard-visa",
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_entities.py:3383 | response = client.get("/api/dashboard", headers=_headers("STAFF"))
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_entities.py:3392 | def test_dashboard_bank_score_uses_canonical_computed_score_not_awarded_points(
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_entities.py:3396 | application_id = "dashboard-bank-score-application"
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_entities.py:3411 | "requirementId": "dashboard-bank-requirement",
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_entities.py:3421 | "_id": "dashboard-bank-document",
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_entities.py:3423 | "requirementId": "dashboard-bank-requirement",
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_entities.py:3434 | response = client.get("/api/dashboard", headers=_headers("STAFF"))
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_health.py:76 | "/api/dashboard",
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_reports.py:6 | from backend.app.api import dashboard, reports
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_reports.py:152 | def test_dashboard_and_reports_share_verified_status_and_readiness_with_missing_documents():
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_reports.py:235 | app.include_router(dashboard.router, prefix="/api/dashboard")
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_reports.py:240 | dashboard_response = client.get("/api/dashboard")
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_reports.py:242 | refreshed_dashboard_response = client.get("/api/dashboard")
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_reports.py:245 | assert dashboard_response.status_code == 200
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_reports.py:247 | assert refreshed_dashboard_response.status_code == 200
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_reports.py:249 | dashboard_data = dashboard_response.json()
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_reports.py:250 | dashboard_application = dashboard_data["recentApplications"][0]
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_reports.py:252 | assert dashboard_application["verificationStatus"] == "VERIFIED"
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_reports.py:258 | refreshed_dashboard_response.json()["recentApplications"][0][
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_reports.py:264 | assert dashboard_application["documentReadiness"] == 62.5
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_reports.py:265 | assert dashboard_data["metrics"]["averageReadinessScore"] == 62.5
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_reports.py:267 | assert len(dashboard_application["documentVerification"]) == 5
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_reports.py:268 | assert dashboard_data["metrics"]["totalDocuments"] == 5
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_reports.py:269 | assert dashboard_data["metrics"]["verifiedDocuments"] == 5
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_reports.py:274 | assert dashboard_data["metrics"]["verifiedApplications"] == 1
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_reports.py:275 | assert dashboard_data["metrics"]["approvedApplications"] == 0
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_setup_and_exports.py:79 | def test_aggregate_reports_and_dashboard_are_staff_only():
+C:\Users\ASUS\OneDrive\Desktop\VISA_predisction_sys\visa-platform\backend\tests\test_setup_and_exports.py:85 | assert client.get('/api/dashboard').status_code==403

@@ -323,6 +323,7 @@ const resources = {
       requirementsFromAdmin:
         "Requirements come from Admin configuration for the selected VISA type.",
       selectVisaCode: "Select VISA Type Code",
+      searchVisaCode: "Search VISA code, country, or purpose",
       noVisaCodesForType:
         "No active VISA codes are configured for this VISA Type.",
       applicantNationalityRequiredForVisaType:
@@ -1890,6 +1891,7 @@ const resources = {
       requirementsFromAdmin:
         "តម្រូវការត្រូវបានកំណត់ដោយអ្នកគ្រប់គ្រងសម្រាប់ប្រភេទVISAដែលបានជ្រើសរើស។",
       selectVisaCode: "ជ្រើសរើសកូដប្រភេទVISA",
+      searchVisaCode: "ស្វែងរកកូដ VISA ប្រទេស ឬគោលបំណង",
       noVisaCodesForType:
         "មិនមានកូដ VISA សកម្មសម្រាប់ប្រភេទ VISA នេះទេ។",
       applicantNationalityRequiredForVisaType:

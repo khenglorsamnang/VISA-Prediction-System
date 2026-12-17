@@ -1,0 +1,20 @@
+ backend/app/api/bank_statements.py                |  67 [32m+++[m[31m-[m
+ backend/app/api/settings.py                       |  85 [32m+++[m[31m-[m
+ backend/app/api/users.py                          |  24 [32m++[m
+ backend/app/database/indexes.py                   |  34 [32m++[m
+ backend/app/main.py                               |   2 [32m+[m
+ backend/benchmark_mongodb.py                      |  37 [31m--[m
+ backend/tests/test_aba_integration.py             |   2 [32m+[m
+ backend/tests/test_settings.py                    | 224 [32m++++++++++[m[31m-[m
+ backend/tests/test_verification_report_indexes.py |  25 [32m+[m[31m-[m
+ frontend/src/Workspace.css                        |  38 [32m+[m[31m-[m
+ frontend/src/components/AbaBankPanel.jsx          |   7 [32m+[m[31m-[m
+ frontend/src/components/ApplicationCreator.jsx    | 465 [32m+++++++++++[m[31m-----------[m
+ frontend/src/pages/AppPages.jsx                   | 105 [32m++++[m[31m-[m
+ frontend/src/pages/RequirementsPage.css           |   4 [32m+[m
+ frontend/src/pages/SettingsPage.css               | 359 [32m++++++++++++++[m[31m---[m
+ frontend/src/pages/SettingsPage.jsx               | 292 [32m+++++++++++++[m[31m-[m
+ frontend/src/pages/UsersPage.jsx                  |  25 [32m+[m[31m-[m
+ frontend/src/pages/countryDropdownUtils.js        |   2 [32m+[m
+ frontend/tests/countryDropdownUtils.test.js       |   1 [32m+[m
+ 19 files changed, 1416 insertions(+), 382 deletions(-)

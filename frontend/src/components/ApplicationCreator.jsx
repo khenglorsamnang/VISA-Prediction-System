@@ -537,13 +537,48 @@ function ApplicationVisaTypeDropdown({
   loadingMessage,
   retryLabel,
   emptyMessage,
+  onOpenChange,
 }) {
   const [isOpen, setIsOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
   const dropdownRef = useRef(null);
   const triggerRef = useRef(null);
+  const searchInputRef = useRef(null);
+  const onOpenChangeRef = useRef(onOpenChange);
+  useEffect(() => {
+    onOpenChangeRef.current = onOpenChange;
+  }, [onOpenChange]);
   const optionRefs = useRef([]);
   const listboxId = useId();
-  const menuOptions = options.length ? [null, ...options] : [];
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filteredOptions = useMemo(
+    () =>
+      !normalizedQuery
+        ? options
+        : options.filter((visa) =>
+            [
+              visa.visa_code,
+              visa.visaTypeCode,
+              getCountryDisplayName(visa, "en"),
+              visa.travel_purpose,
+              visa.travelPurpose,
+              visa.category,
+              visa.visa_description,
+              visa.description,
+              visa.additionalNotes,
+            ]
+              .filter(Boolean)
+              .some((value) =>
+                String(value).toLowerCase().includes(normalizedQuery),
+              ),
+          ),
+    [normalizedQuery, options],
+  );
+  const menuOptions = filteredOptions.length
+    ? normalizedQuery
+      ? filteredOptions
+      : [null, ...filteredOptions]
+    : [];
   const selectedVisa = options.find((visa) => visa._id === value);
   const visaCode = (visa) => visa.visa_code || visa.visaTypeCode || "";
   const visaCountry = (visa) => getCountryDisplayName(visa, "en");
@@ -562,6 +597,8 @@ function ApplicationVisaTypeDropdown({
 
   useEffect(() => {
     if (!isOpen) return undefined;
+    onOpenChangeRef.current?.(true);
+    window.requestAnimationFrame(() => searchInputRef.current?.focus());
     const closeOnOutsidePointer = (event) => {
       if (!dropdownRef.current?.contains(event.target)) setIsOpen(false);
     };
@@ -578,29 +615,24 @@ function ApplicationVisaTypeDropdown({
     };
   }, [isOpen]);
 
+  useEffect(() => {
+    if (!isOpen) onOpenChangeRef.current?.(false);
+  }, [isOpen]);
+
   const focusOption = (index) => {
     if (!menuOptions.length) return;
     const nextIndex = (index + menuOptions.length) % menuOptions.length;
     window.requestAnimationFrame(() => optionRefs.current[nextIndex]?.focus());
   };
-  const openDropdown = (index) => {
+  const openDropdown = () => {
     if (disabled) return;
+    setSearchQuery("");
     setIsOpen(true);
-    if (menuOptions.length) focusOption(index);
   };
   const handleTriggerKeyDown = (event) => {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     event.preventDefault();
-    const selectedIndex = menuOptions.findIndex(
-      (visa) => (visa?._id || "") === value,
-    );
-    openDropdown(
-      selectedIndex >= 0
-        ? selectedIndex + (event.key === "ArrowDown" ? 1 : -1)
-        : event.key === "ArrowDown"
-          ? 0
-          : menuOptions.length - 1,
-    );
+    openDropdown();
   };
   const handleOptionKeyDown = (event, index) => {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -647,45 +679,79 @@ function ApplicationVisaTypeDropdown({
 
   return (
     <div className="relative mt-2" ref={dropdownRef}>
-      <button
-        ref={triggerRef}
-        type="button"
-        aria-label={`${label}: ${
-          selectedVisa
-            ? `${visaTypeLabel(selectedVisa)} · ${visaCode(selectedVisa)} · ${visaCountry(selectedVisa)}`
-            : label
-        }`}
-        aria-haspopup="listbox"
-        aria-expanded={isOpen}
-        aria-controls={listboxId}
-        aria-required="true"
-        disabled={disabled}
-        className="flex min-h-[48px] w-full items-center gap-3 rounded-lg border border-slate-300 bg-white px-3 py-2 text-left text-slate-900 shadow-sm outline-none transition hover:border-teal-500 focus:border-teal-600 focus:ring-4 focus:ring-teal-100 disabled:cursor-not-allowed disabled:bg-slate-50"
-        onClick={() => {
-          if (isOpen) {
-            setIsOpen(false);
-            return;
-          }
-          const selectedIndex = menuOptions.findIndex(
-            (visa) => (visa?._id || "") === value,
-          );
-          openDropdown(selectedIndex);
-        }}
-        onKeyDown={handleTriggerKeyDown}
-      >
-        {selectedVisa ? (
-          renderVisaLabel(selectedVisa, false)
-        ) : (
-          <span className="min-w-0 flex-1 text-slate-400">{label}</span>
-        )}
-        <ChevronDown
-          size={17}
-          aria-hidden="true"
-          className={`shrink-0 text-slate-500 transition-transform ${isOpen ? "rotate-180" : ""}`}
-        />
-      </button>
+      {isOpen ? (
+        <div className="flex min-h-[48px] w-full items-center gap-2 bg-white px-3 py-2">
+          <input
+            ref={searchInputRef}
+            type="search"
+            value={searchQuery}
+            onChange={(event) => setSearchQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "ArrowDown") {
+                event.preventDefault();
+                focusOption(normalizedQuery ? 0 : 1);
+              } else if (event.key === "Escape") {
+                setIsOpen(false);
+                triggerRef.current?.focus();
+              } else if (event.key === "Enter" && filteredOptions.length) {
+                event.preventDefault();
+                onChange(filteredOptions[0]._id || "");
+                setIsOpen(false);
+                triggerRef.current?.focus();
+              }
+            }}
+            placeholder={t("searchVisaCode")}
+            aria-label={t("searchVisaCode")}
+            aria-haspopup="listbox"
+            aria-controls={listboxId}
+            className="min-w-0 flex-1 rounded-lg border-0 bg-transparent p-0 text-sm text-slate-900 outline-none placeholder:text-slate-400"
+          />
+          <button
+            ref={triggerRef}
+            type="button"
+            aria-label={t("close")}
+            className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-slate-500 hover:bg-slate-100"
+            onClick={() => setIsOpen(false)}
+          >
+            <ChevronDown
+              size={17}
+              aria-hidden="true"
+              className="rotate-180"
+            />
+          </button>
+        </div>
+      ) : (
+        <button
+          ref={triggerRef}
+          type="button"
+          aria-label={`${label}: ${
+            selectedVisa
+              ? `${visaTypeLabel(selectedVisa)} · ${visaCode(selectedVisa)} · ${visaCountry(selectedVisa)}`
+              : label
+          }`}
+          aria-haspopup="listbox"
+          aria-expanded={isOpen}
+          aria-controls={listboxId}
+          aria-required="true"
+          disabled={disabled}
+          className="flex min-h-[48px] w-full items-center gap-3 rounded-lg border border-slate-300 bg-white px-3 py-2 text-left text-slate-900 shadow-sm outline-none transition hover:border-teal-500 focus:border-teal-600 focus:ring-4 focus:ring-teal-100 disabled:cursor-not-allowed disabled:bg-slate-50"
+          onClick={() => openDropdown()}
+          onKeyDown={handleTriggerKeyDown}
+        >
+          {selectedVisa ? (
+            renderVisaLabel(selectedVisa, false)
+          ) : (
+            <span className="min-w-0 flex-1 text-slate-400">{label}</span>
+          )}
+          <ChevronDown
+            size={17}
+            aria-hidden="true"
+            className="shrink-0 text-slate-500"
+          />
+        </button>
+      )}
       {isOpen && (
-        <div className="absolute left-0 right-0 top-[calc(100%+5px)] z-50 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl">
+        <div className="absolute left-0 right-0 top-[calc(100%+5px)] z-[60] rounded-lg border border-slate-200 bg-white p-1.5 shadow-xl">
           {loading ? (
             <p role="status" className="px-3 py-4 text-sm text-slate-500">
               {loadingMessage}
@@ -706,47 +772,55 @@ function ApplicationVisaTypeDropdown({
               {emptyMessage}
             </p>
           ) : (
-            <div
-              id={listboxId}
-              role="listbox"
-              aria-label={label}
-              className="max-h-64 overflow-y-auto"
-            >
-              {menuOptions.map((visa, index) => (
-                <button
-                  key={visa?._id || "placeholder"}
-                  ref={(element) => {
-                    optionRefs.current[index] = element;
-                  }}
-                  type="button"
-                  role="option"
-                  aria-selected={(visa?._id || "") === value}
-                  tabIndex={-1}
-                  className="flex min-h-[54px] w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left text-slate-800 hover:bg-sky-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-300 aria-selected:bg-sky-50"
-                  onClick={() => {
-                    onChange(visa?._id || "");
-                    setIsOpen(false);
-                    triggerRef.current?.focus();
-                  }}
-                  onKeyDown={(event) => handleOptionKeyDown(event, index)}
+            <>
+              {filteredOptions.length ? (
+                <div
+                  id={listboxId}
+                  role="listbox"
+                  aria-label={label}
+                  className="max-h-64 overflow-y-auto"
                 >
-                  {visa ? (
-                    renderVisaLabel(visa)
-                  ) : (
-                    <span className="min-w-0 flex-1 text-sm text-slate-500">
-                      {label}
-                    </span>
-                  )}
-                  {visa?._id === value && (
-                    <CheckCircle2
-                      size={16}
-                      className="shrink-0 text-teal-600"
-                      aria-hidden="true"
-                    />
-                  )}
-                </button>
-              ))}
-            </div>
+                  {menuOptions.map((visa, index) => (
+                    <button
+                      key={visa?._id || "placeholder"}
+                      ref={(element) => {
+                        optionRefs.current[index] = element;
+                      }}
+                      type="button"
+                      role="option"
+                      aria-selected={(visa?._id || "") === value}
+                      tabIndex={-1}
+                      className="flex min-h-[54px] w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left text-slate-800 hover:bg-sky-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-300 aria-selected:bg-sky-50"
+                      onClick={() => {
+                        onChange(visa?._id || "");
+                        setIsOpen(false);
+                        triggerRef.current?.focus();
+                      }}
+                      onKeyDown={(event) => handleOptionKeyDown(event, index)}
+                    >
+                      {visa ? (
+                        renderVisaLabel(visa)
+                      ) : (
+                        <span className="min-w-0 flex-1 text-sm text-slate-500">
+                          {label}
+                        </span>
+                      )}
+                      {visa?._id === value && (
+                        <CheckCircle2
+                          size={16}
+                          className="shrink-0 text-teal-600"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <p role="status" className="px-3 py-4 text-sm text-slate-500">
+                  {t("noMatchingVisaCodes")}
+                </p>
+              )}
+            </>
           )}
         </div>
       )}
@@ -3452,6 +3526,12 @@ export default function ApplicationCreator({
                       loadingMessage={t("loadingVisaPrograms")}
                       retryLabel={t("retry")}
                       emptyMessage={t("noVisaCodesForType")}
+                      onOpenChange={(open) => {
+                        if (!open) return;
+                        setDateOfBirthCalendarOpen(false);
+                        setTravelStartCalendarOpen(false);
+                        setReturnCalendarOpen(false);
+                      }}
                     />
                   </div>
                 )}
