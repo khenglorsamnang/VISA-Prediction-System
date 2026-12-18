@@ -533,6 +533,7 @@ async def login_user(
         "message": "Login successful",
         "token": token,
         "access_token": token,
+        "sessionId": session_id,
         "user": _public_user(user),
     }
     return JSONResponse(status_code=200, content=response_payload)

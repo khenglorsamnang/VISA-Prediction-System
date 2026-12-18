@@ -1,4 +1,5 @@
 import logging
+import asyncio
 from typing import Any
 
 import jwt
@@ -62,19 +63,31 @@ async def get_current_principal(request: Request) -> dict[str, str]:
                 403,
                 "This login session is not active.",
             )
-        try:
-            session = await database["user_sessions"].find_one(
+        async def load_session():
+            return await database["user_sessions"].find_one(
                 {
                     "userId": claims["id"],
                     "sessionId": session_id,
                 },
-                {"logoutAt": 1, "revokedAt": 1, "status": 1},
+                {"logoutAt": 1, "revokedAt": 1, "status": 1, "lastHeartbeatAt": 1},
+            )
+
+        async def load_user():
+            return await database["users"].find_one(
+                id_query(claims["id"]),
+                {"status": 1, "isActive": 1, "preferences": 1, "role": 1},
+            )
+
+        try:
+            session, user = await asyncio.gather(
+                load_session(),
+                load_user(),
             )
         except (AttributeError, TypeError):
-            session = None
+            session, user = None, None
         except (PyMongoError, TypeError, ValueError) as error:
-            logger.exception("Could not verify login session")
-            raise APIError(503, "Session status could not be verified") from error
+            logger.exception("Could not verify session or account status")
+            raise APIError(503, "Account status could not be verified") from error
         if (
             not session
             or session.get("logoutAt")
@@ -84,16 +97,6 @@ async def get_current_principal(request: Request) -> dict[str, str]:
                 403,
                 "This login session has been revoked.",
             )
-        try:
-            user = await database["users"].find_one(
-                id_query(claims["id"]),
-                {"status": 1, "isActive": 1},
-            )
-        except (AttributeError, TypeError):
-            user = None
-        except (PyMongoError, TypeError, ValueError) as error:
-            logger.exception("Could not verify account status")
-            raise APIError(503, "Account status could not be verified") from error
         if not user:
             raise APIError(401, "Invalid or expired token")
         account_status = str(user.get("status") or "ACTIVE").strip().upper()
@@ -112,6 +115,7 @@ async def get_current_principal(request: Request) -> dict[str, str]:
         "email": claims["email"],
         "role": role,
         "sid": claims.get("sid", ""),
+        "preferences": user.get("preferences", {}) if isinstance(user, dict) else {},
     }
 
 

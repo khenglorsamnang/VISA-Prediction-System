@@ -7,7 +7,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from fastapi.exceptions import RequestValidationError
-from pymongo import ASCENDING, AsyncMongoClient
+from pymongo import ASCENDING, DESCENDING, AsyncMongoClient
 from pymongo.errors import PyMongoError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -77,6 +77,10 @@ async def _ensure_activity_indexes(database) -> None:
         await sessions.create_index(
             [("lastHeartbeatAt", ASCENDING)],
             name="session_last_heartbeat",
+        )
+        await sessions.create_index(
+            [("userId", ASCENDING), ("lastHeartbeatAt", DESCENDING)],
+            name="user_last_heartbeat",
         )
         await sessions.create_index(
             [("logoutAt", ASCENDING)],

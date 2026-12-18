@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone, timedelta
 from typing import Any
 import time
+import asyncio
 import logging
 
 from fastapi import APIRouter, Depends, Request
@@ -18,6 +19,9 @@ from .mongo_helpers import public_document
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+_online_users_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_ONLINE_USERS_CACHE_SECONDS = 5.0
 
 IDLE_AFTER = timedelta(minutes=5)
 OFFLINE_AFTER = timedelta(minutes=2)
@@ -144,31 +148,7 @@ async def heartbeat(
             "This login session is not active.",
         )
 
-    try:
-        existing_session = await database["user_sessions"].find_one(
-            {"userId": principal["id"], "sessionId": payload.sessionId}
-        )
-    except (AttributeError, TypeError):
-        existing_session = None
-    except PyMongoError as error:
-        raise APIError(503, "Activity status could not be verified") from error
-    if (
-        existing_session
-        and (
-            existing_session.get("logoutAt")
-            or existing_session.get("revokedAt")
-        )
-    ):
-        raise APIError(
-            403,
-            "This login session has been revoked.",
-        )
     if session_sid != payload.sessionId:
-        raise APIError(
-            403,
-            "This login session is not active.",
-        )
-    if session_sid and existing_session is None:
         raise APIError(
             403,
             "This login session is not active.",
@@ -256,31 +236,53 @@ async def online_users(
     database: AsyncDatabase = Depends(get_mongo_database),
 ) -> JSONResponse:
     started = time.perf_counter()
+    cache_key = "admin" if principal["role"] == "ADMIN" else f"user:{principal['id']}"
+    cached = _online_users_cache.get(cache_key)
+    if cached:
+        expires_at, cached_users = cached
+        if time.monotonic() < expires_at:
+            logger.info(
+                "GET /api/activity/online-users completed in %.2fms (cache)",
+                (time.perf_counter() - started) * 1000,
+            )
+            return JSONResponse(content=jsonable_encoder({"users": cached_users}))
+        _online_users_cache.pop(cache_key, None)
     try:
-        if principal["role"] == "ADMIN":
-            users = await database["users"].find(
-                {},
-                {"_id": 1, "name": 1, "fullName": 1, "email": 1, "avatarDataUrl": 1},
-            ).to_list(length=None)
-        else:
-            users = await database["users"].find(
+        async def load_users():
+            if principal["role"] == "ADMIN":
+                return await database["users"].find(
+                    {},
+                    {"_id": 1, "name": 1, "fullName": 1, "email": 1},
+                ).to_list(length=None)
+            return await database["users"].find(
                 {"email": principal["email"]},
-                {"_id": 1, "name": 1, "fullName": 1, "email": 1, "avatarDataUrl": 1},
+                {"_id": 1, "name": 1, "fullName": 1, "email": 1},
             ).to_list(length=2)
 
+        async def load_sessions():
+            session_query = (
+                {}
+                if principal["role"] == "ADMIN"
+                else {"userId": principal["id"]}
+            )
+            return await database["user_sessions"].find(
+                session_query,
+                {
+                    "userId": 1,
+                    "sessionId": 1,
+                    "lastActivityAt": 1,
+                    "lastHeartbeatAt": 1,
+                    "logoutAt": 1,
+                    "status": 1,
+                },
+            ).to_list(length=1000)
+
+        users, sessions = await asyncio.gather(
+            load_users(),
+            load_sessions(),
+        )
+
         now = utc_now()
-        user_ids = [str(user["_id"]) for user in users]
-        sessions = await database["user_sessions"].find(
-            {"userId": {"$in": user_ids}},
-            {
-                "userId": 1,
-                "sessionId": 1,
-                "lastActivityAt": 1,
-                "lastHeartbeatAt": 1,
-                "logoutAt": 1,
-                "status": 1,
-            },
-        ).to_list(length=1000)
         sessions_by_user: dict[str, list[dict[str, Any]]] = {}
         for session in sessions:
             sessions_by_user.setdefault(str(session.get("userId") or ""), []).append(session)
@@ -297,13 +299,16 @@ async def online_users(
                 "name": public.get("name") or public.get("fullName"),
                 "fullName": public.get("fullName") or public.get("name"),
                 "email": public.get("email"),
-                "avatarDataUrl": public.get("avatarDataUrl"),
                 **summary,
             })
     except PyMongoError as error:
         raise APIError(503, "Online status is unavailable") from error
 
     response = JSONResponse(content=jsonable_encoder({"users": result}))
+    _online_users_cache[cache_key] = (
+        time.monotonic() + _ONLINE_USERS_CACHE_SECONDS,
+        result,
+    )
     logger.info(
         "GET /api/activity/online-users completed in %.2fms",
         (time.perf_counter() - started) * 1000,

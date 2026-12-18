@@ -324,16 +324,22 @@ async def get_preferences(
 ) -> dict[str, Any]:
     started = time.perf_counter()
     try:
-        user = await database["users"].find_one(id_query(principal["id"]))
         global_document = await database["app_settings"].find_one({"_id": "global"})
     except PyMongoError as error:
         logger.exception("Could not load user preferences")
         raise APIError(503, "Preferences are unavailable") from error
-    if not user:
-        raise APIError(404, "User not found")
-    preferences = user.get("preferences")
+    preferences = principal.get("preferences")
     if not isinstance(preferences, dict):
-        preferences = {}
+        try:
+            user = await database["users"].find_one(id_query(principal["id"]))
+        except PyMongoError as error:
+            logger.exception("Could not load user preferences")
+            raise APIError(503, "Preferences are unavailable") from error
+        if not user:
+            raise APIError(404, "User not found")
+        preferences = user.get("preferences")
+        if not isinstance(preferences, dict):
+            preferences = {}
     general_defaults = (global_document or {}).get("general", {})
     result = {
         "language": preferences.get("language", general_defaults.get("language", "en")),

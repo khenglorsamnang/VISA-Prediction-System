@@ -361,6 +361,7 @@ def test_login_creates_matching_active_session_and_accepts_heartbeat(
     claims = jwt.decode(
         login.json()["token"], TEST_JWT_SECRET, algorithms=["HS256"]
     )
+    assert login.json()["sessionId"] == claims["sid"]
     server_session_id = claims["sid"]
     assert server_session_id
     assert server_session_id != "browser-a"

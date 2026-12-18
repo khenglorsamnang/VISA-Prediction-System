@@ -13,7 +13,6 @@ import {
   Sun,
 } from "lucide-react";
 import { api } from "./pageUtils";
-import { createNewActivitySessionId } from "./activityTracker";
 import "./LoginPage.css";
 
 export function LoginIllustration() {
@@ -56,11 +55,7 @@ function LoginPage({ onLogin, accountNotice = "" }) {
       const endpoint = isRegister ? "/auth/register" : "/auth/login";
       const payload = isRegister
         ? formData
-        : {
-            email: formData.email,
-            password: formData.password,
-            sessionId: createNewActivitySessionId(),
-          };
+        : { email: formData.email, password: formData.password };
       const response = await api.post(endpoint, payload);
       if (isRegister) {
         setInfo(t("registrationPendingApproval"));
@@ -71,6 +66,10 @@ function LoginPage({ onLogin, accountNotice = "" }) {
       const token = response?.data?.access_token || response?.data?.token;
       if (!token) {
         throw new Error("Authentication token missing from server response.");
+      }
+      const serverSessionId = response?.data?.sessionId;
+      if (serverSessionId) {
+        sessionStorage.setItem("visadoc_activity_session", serverSessionId);
       }
       localStorage.removeItem("visadoc_token");
       localStorage.removeItem("access_token");
