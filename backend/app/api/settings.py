@@ -40,13 +40,13 @@ def _validate_image_data(value: str | None) -> str | None:
     if not match:
         raise ValueError("Use a PNG, JPEG, or WebP image")
     if len(match.group(2)) > 4 * ((MAX_LOGO_BYTES + 2) // 3):
-        raise ValueError("Image must be smaller than 2 MB")
+        raise ValueError("Image must be smaller than 5 MB")
     try:
         decoded = base64.b64decode(match.group(2), validate=True)
     except binascii.Error as error:
         raise ValueError("The image data is invalid") from error
     if not decoded or len(decoded) > MAX_LOGO_BYTES:
-        raise ValueError("Image must be smaller than 2 MB")
+        raise ValueError("Image must be smaller than 5 MB")
     image_type = match.group(1)
     valid_signature = (
         decoded.startswith(b"\x89PNG\r\n\x1a\n")

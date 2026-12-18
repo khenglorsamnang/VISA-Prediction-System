@@ -60,6 +60,11 @@ import {
   UploadCloud,
   FolderCog,
 } from "lucide-react";
+import {
+  logoutActivitySession,
+  startActivityTracking,
+  stopActivityTracking,
+} from "./activityTracker";
 
 import "../Workspace.css";
 
@@ -225,6 +230,23 @@ const resources = {
       languageKhmer: "Khmer",
       chooseLanguage: "Choose language",
       logout: "Logout",
+      confirmDeactivateAccount:
+        "Deactivate this account? The user will be logged out from every device.",
+      confirmSuspendAccount:
+        "Suspend this account? The user will be logged out from every device.",
+      close: "Close",
+      onlineStatusOnline: "Active now",
+      onlineStatusIdle: "Idle",
+      onlineStatusOffline: "Offline",
+      onlineUsers: "Online users",
+      offlineUsers: "Offline users",
+      onlineStatus: "Online status",
+      lastSeen: "Last seen",
+      activeSessions: "Active sessions",
+      activeNow: "Active now",
+      activeMinutesAgo: "Active {{count}} minutes ago",
+      activeHoursAgo: "Active {{count}} hours ago",
+      lastSeenYesterday: "Last seen yesterday",
       totalCustomers: "Total Customers",
       totalVisaApplications: "Total VISA Applications",
       totalDocuments: "Total Documents",
@@ -1772,6 +1794,23 @@ const resources = {
       languageKhmer: "ខ្មែរ",
       chooseLanguage: "ជ្រើសរើសភាសា",
       logout: "ចាកចេញ",
+      confirmDeactivateAccount:
+        "បិទគណនីនេះ? អ្នកប្រើនឹងត្រូវបានចាកចេញពីគ្រប់ឧបករណ៍។",
+      confirmSuspendAccount:
+        "ផ្អាកគណនីនេះ? អ្នកប្រើនឹងត្រូវបានចាកចេញពីគ្រប់ឧបករណ៍។",
+      close: "បិទ",
+      onlineStatusOnline: "សកម្មឥឡូវ",
+      onlineStatusIdle: "មិនសកម្ម",
+      onlineStatusOffline: "ក្រៅបណ្ដាញ",
+      onlineUsers: "អ្នកប្រើលើបណ្ដាញ",
+      offlineUsers: "អ្នកប្រើក្រៅបណ្ដាញ",
+      onlineStatus: "ស្ថានភាពលើបណ្ដាញ",
+      lastSeen: "បានមើលចុងក្រោយ",
+      activeSessions: "វគ្គសកម្ម",
+      activeNow: "សកម្មឥឡូវ",
+      activeMinutesAgo: "សកម្ម {{count}} នាទីមុន",
+      activeHoursAgo: "សកម្ម {{count}} ម៉ោងមុន",
+      lastSeenYesterday: "បានមើលចុងក្រោយកាលពីម្សិលមិញ",
       totalCustomers: "អតិថិជនសរុប",
       totalVisaApplications: "ពាក្យសុំ VISA សរុប",
       totalDocuments: "ឯកសារ Total",
@@ -3281,6 +3320,7 @@ const sidebarItems = [
 
 function AppShell({ onLogout, onProfileChange, profile = {} }) {
   const { t, i18n: i18nInstance } = useTranslation();
+  const [onlineStatus, setOnlineStatus] = useState("offline");
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth >= 1024);
   const [darkMode, setDarkMode] = useState(() => localStorage.getItem("theme") === "dark");
   const [preferences, setPreferences] = useState({
@@ -3351,6 +3391,11 @@ function AppShell({ onLogout, onProfileChange, profile = {} }) {
     return () => window.removeEventListener("resize", handleResize);
   }, []);
 
+  useEffect(() => {
+    const profileId = String(profile._id || profile.id || "");
+    return startActivityTracking(setOnlineStatus, profileId);
+  }, [profile._id, profile.id]);
+
   return (
     <div className={`workspace-ui ${darkMode ? "theme-dark" : "theme-light"}`}>
       <div className="h-screen overflow-hidden bg-slate-100 text-slate-900">
@@ -3418,7 +3463,7 @@ function AppShell({ onLogout, onProfileChange, profile = {} }) {
                   <NavLink
                     key={key}
                     to={`/${key === "dashboard" ? "" : key}`}
-                    end={key === "dashboard"}
+                    end={key === "dashboard" || key === "users" || key === "settings"}
                     aria-label={t(labelKey)}
                     title={!sidebarOpen ? t(labelKey) : undefined}
                     className={({ isActive }) =>
@@ -3516,22 +3561,33 @@ function AppShell({ onLogout, onProfileChange, profile = {} }) {
                   )}
                 </button>
                 <span className="workspace-user">
-                  {profile.avatarDataUrl ? (
-                    <img
-                      className="workspace-user-avatar"
-                      src={profile.avatarDataUrl}
-                      alt=""
-                    />
-                  ) : (
+                  <span className="workspace-user-avatar-wrap">
+                    {profile.avatarDataUrl ? (
+                      <img
+                        className="workspace-user-avatar"
+                        src={profile.avatarDataUrl}
+                        alt=""
+                      />
+                    ) : (
+                      <span
+                        className="workspace-user-avatar workspace-user-avatar-fallback"
+                        aria-hidden="true"
+                      >
+                        <UserRound size={18} />
+                      </span>
+                    )}
                     <span
-                      className="workspace-user-avatar workspace-user-avatar-fallback"
-                      aria-hidden="true"
-                    >
-                      <UserRound size={18} />
+                      className={`workspace-status-dot is-${onlineStatus}`}
+                      aria-label={t(`onlineStatus${onlineStatus[0].toUpperCase()}${onlineStatus.slice(1)}`)}
+                    />
+                  </span>
+                  <span className="workspace-user-copy">
+                    <span className="workspace-user-name">
+                      {profile.name || profile.fullName || t("account")}
                     </span>
-                  )}
-                  <span className="workspace-user-name">
-                    {profile.name || profile.fullName || t("account")}
+                    <span className={`workspace-presence-text is-${onlineStatus}`}>
+                      {t(`onlineStatus${onlineStatus[0].toUpperCase()}${onlineStatus.slice(1)}`)}
+                    </span>
                   </span>
                 </span>
                 <button type="button" onClick={onLogout}>{t("logout")}</button>
@@ -4243,6 +4299,7 @@ function App() {
     const token = getStoredAuthToken();
     if (!token) {
       sessionToken.current = "";
+      stopActivityTracking();
       setAuth({ status: "signed-out", profile: null, error: "" });
       return;
     }
@@ -4250,6 +4307,12 @@ function App() {
     setAuth({ status: "checking", profile: null, error: "" });
     try {
       const response = await api.get("/auth/me");
+      if (getStoredAuthToken() !== token) {
+        stopActivityTracking();
+        sessionToken.current = "";
+        setAuth({ status: "signed-out", profile: null, error: "" });
+        return;
+      }
       sessionToken.current = token;
       setAuth({
         status: "authenticated",
@@ -4258,11 +4321,36 @@ function App() {
       });
     } catch (error) {
       const status = error?.response?.status;
+      const message = error?.response?.data?.message || "";
       if (status === 401 || status === 404) {
+        stopActivityTracking();
         localStorage.removeItem("visadoc_token");
         localStorage.removeItem("access_token");
+        sessionStorage.removeItem("visadoc_token");
+        sessionStorage.removeItem("access_token");
         sessionToken.current = "";
         setAuth({ status: "signed-out", profile: null, error: "" });
+        return;
+      }
+      if (
+        status === 403 &&
+        (
+          message.includes("account has been deactivated") ||
+          message.includes("account has been suspended") ||
+          message.includes("login session")
+        )
+      ) {
+        stopActivityTracking();
+        localStorage.removeItem("visadoc_token");
+        localStorage.removeItem("access_token");
+        sessionStorage.removeItem("visadoc_token");
+        sessionStorage.removeItem("access_token");
+        sessionToken.current = "";
+        setAuth({
+          status: "signed-out",
+          profile: null,
+          error: message,
+        });
         return;
       }
       setAuth({
@@ -4289,22 +4377,38 @@ function App() {
       if (token) {
         void restoreSession();
       } else {
+        stopActivityTracking();
         setAuth({ status: "signed-out", profile: null, error: "" });
       }
     };
     const expireSession = () => {
+      stopActivityTracking();
       sessionToken.current = "";
       setAuth({ status: "signed-out", profile: null, error: "" });
     };
+    const accountRevoked = (event) => {
+      stopActivityTracking();
+      sessionToken.current = "";
+      setAuth({
+        status: "signed-out",
+        profile: null,
+        error:
+          event?.detail?.message ||
+          "Your account has been deactivated. Please contact your administrator.",
+      });
+    };
     window.addEventListener("storage", syncSession);
     window.addEventListener("visadoc:auth-expired", expireSession);
+    window.addEventListener("visadoc:account-revoked", accountRevoked);
     return () => {
       window.removeEventListener("storage", syncSession);
       window.removeEventListener("visadoc:auth-expired", expireSession);
+      window.removeEventListener("visadoc:account-revoked", accountRevoked);
     };
   }, [restoreSession]);
 
   const handleLogout = () => {
+    void logoutActivitySession();
     localStorage.removeItem("visadoc_token");
     localStorage.removeItem("access_token");
     sessionStorage.removeItem("visadoc_token");
@@ -4360,8 +4464,14 @@ function App() {
                 element={<ForgotPasswordPage />}
               />
               <Route path="/reset-password" element={<ResetPasswordPage />} />
-              <Route path="/" element={<LoginPage onLogin={handleLogin} />} />
-              <Route path="/login" element={<LoginPage onLogin={handleLogin} />} />
+              <Route
+                path="/"
+                element={<LoginPage onLogin={handleLogin} accountNotice={auth.error} />}
+              />
+              <Route
+                path="/login"
+                element={<LoginPage onLogin={handleLogin} accountNotice={auth.error} />}
+              />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           )}

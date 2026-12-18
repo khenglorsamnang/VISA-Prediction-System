@@ -4,9 +4,11 @@ from typing import Any
 import jwt
 from fastapi import Depends, Request
 from pymongo.asynchronous.database import AsyncDatabase
+from pymongo.errors import PyMongoError
 
 from ..core.config import settings
 from ..core.errors import APIError
+from .mongo_helpers import id_query
 
 VALID_ROLES = frozenset({"ADMIN", "STAFF"})
 logger = logging.getLogger(__name__)
@@ -51,10 +53,33 @@ async def get_current_principal(request: Request) -> dict[str, str]:
     if role not in VALID_ROLES:
         logger.warning("Authentication rejected: unknown role")
         raise APIError(403, "Insufficient permissions")
+
+    database = getattr(request.app.state, "database", None)
+    if database is not None:
+        try:
+            user = await database["users"].find_one(id_query(claims["id"]))
+        except (AttributeError, TypeError):
+            user = None
+        except (PyMongoError, TypeError, ValueError) as error:
+            logger.exception("Could not verify account status")
+            raise APIError(503, "Account status could not be verified") from error
+        if user:
+            account_status = str(user.get("status") or "ACTIVE").strip().upper()
+            if account_status == "INACTIVE" or user.get("isActive") is False:
+                raise APIError(
+                    403,
+                    "Your account has been deactivated. Please contact your administrator.",
+                )
+            if account_status == "SUSPENDED":
+                raise APIError(
+                    403,
+                    "Your account has been suspended. Please contact your administrator.",
+                )
     return {
         "id": claims["id"],
         "email": claims["email"],
         "role": role,
+        "sid": claims.get("sid", ""),
     }
 
 

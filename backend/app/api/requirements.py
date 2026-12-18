@@ -593,7 +593,7 @@ async def list_requirements_for_visa_type(
 async def create_requirement(
     payload: dict[str, Any],
     database: AsyncDatabase = Depends(get_mongo_database),
-    principal: dict[str, str] = Depends(require_roles("ADMIN")),
+    principal: dict[str, str] = Depends(require_roles("ADMIN", "STAFF")),
 ) -> JSONResponse:
     message = _validate(payload, creating=True)
     if message:
@@ -780,7 +780,7 @@ async def update_requirement(
     requirement_id: str,
     payload: dict[str, Any],
     database: AsyncDatabase = Depends(get_mongo_database),
-    principal: dict[str, str] = Depends(require_roles("ADMIN")),
+    principal: dict[str, str] = Depends(require_roles("ADMIN", "STAFF")),
 ) -> JSONResponse:
     message = _validate(payload)
     if message:
@@ -883,7 +883,7 @@ async def update_requirement(
 async def delete_requirement(
     requirement_id: str,
     database: AsyncDatabase = Depends(get_mongo_database),
-    principal: dict[str, str] = Depends(require_roles("ADMIN")),
+    principal: dict[str, str] = Depends(require_roles("ADMIN", "STAFF")),
 ) -> JSONResponse:
     try:
         collection = database["visarequirements"]
@@ -951,7 +951,7 @@ async def recalculate_application_requirements(
     application_id: str,
     payload: dict[str, Any],
     database: AsyncDatabase = Depends(get_mongo_database),
-    principal: dict[str, str] = Depends(require_roles("ADMIN")),
+    principal: dict[str, str] = Depends(require_roles("ADMIN", "STAFF")),
 ) -> JSONResponse:
     reason = str(payload.get("reason") or "").strip()
     if len(reason) < 5:

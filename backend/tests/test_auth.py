@@ -57,6 +57,13 @@ class FakeUpdateResult:
 def _matches_document(
     document: dict[str, object], query: dict[str, object]
 ) -> bool:
+    if "$or" in query:
+        alternatives = query["$or"]
+        if not isinstance(alternatives, list):
+            return False
+        if not any(_matches_document(document, alternative) for alternative in alternatives):
+            return False
+        query = {key: value for key, value in query.items() if key != "$or"}
     for key, value in query.items():
         actual = document.get(key)
         if not isinstance(value, dict):
@@ -90,6 +97,8 @@ def _apply_update(
 ) -> None:
     for key, values in update.items():
         if key == "$set":
+            document.update(values)
+        elif key == "$setOnInsert":
             document.update(values)
         elif key == "$unset":
             for field in values:
@@ -149,6 +158,34 @@ class FakePasswordResetTokensCollection:
         return FakeUpdateResult(matched_count=matched_count)
 
 
+class FakeUserSessionsCollection:
+    def __init__(self) -> None:
+        self.documents: list[dict[str, object]] = []
+
+    async def find_one(self, query: dict[str, object]) -> dict[str, object] | None:
+        for document in self.documents:
+            if _matches_document(document, query):
+                return document
+        return None
+
+    async def update_one(
+        self,
+        query: dict[str, object],
+        update: dict[str, object],
+        upsert: bool = False,
+    ) -> FakeUpdateResult:
+        for document in self.documents:
+            if _matches_document(document, query):
+                _apply_update(document, update)
+                return FakeUpdateResult(matched_count=1)
+        if upsert:
+            document = dict(query)
+            _apply_update(document, update)
+            self.documents.append(document)
+            return FakeUpdateResult(matched_count=1)
+        return FakeUpdateResult(matched_count=0)
+
+
 class FakeVisaTypesCollection:
     def find(self, _query: dict[str, object]) -> "FakeVisaTypesCollection":
         return self
@@ -182,6 +219,7 @@ class FakeCountriesCollection(FakeVisaApplicationsCollection):
 class FakeDatabase:
     def __init__(self) -> None:
         self.users = FakeUsersCollection()
+        self.user_sessions = FakeUserSessionsCollection()
         self.password_reset_tokens = FakePasswordResetTokensCollection()
         self.visa_types = FakeVisaTypesCollection()
         self.visa_applications = FakeVisaApplicationsCollection()
@@ -191,6 +229,8 @@ class FakeDatabase:
     def __getitem__(self, collection_name: str) -> object:
         if collection_name == "users":
             return self.users
+        if collection_name == "user_sessions":
+            return self.user_sessions
         if collection_name == "password_reset_tokens":
             return self.password_reset_tokens
         if collection_name == "visatypes":
@@ -277,6 +317,176 @@ def _active_user(
 
 def _extract_reset_token(reset_url: str) -> str:
     return parse_qs(urlsplit(reset_url).fragment)["token"][0]
+
+
+@pytest.mark.parametrize(
+    ("role", "email"),
+    [
+        ("ADMIN", "active-admin@example.test"),
+        ("STAFF", "active-staff@example.test"),
+    ],
+)
+def test_login_creates_matching_active_session_and_accepts_heartbeat(
+    auth_client: tuple[TestClient, FakeDatabase],
+    role: str,
+    email: str,
+) -> None:
+    client, database = auth_client
+    password = bcrypt.hashpw(b"Password123", bcrypt.gensalt()).decode("ascii")
+    user = {
+        "_id": f"{role.lower()}-session",
+        "name": f"Active {role}",
+        "email": email,
+        "password": password,
+        "role": role,
+        "status": "ACTIVE",
+        "isActive": True,
+    }
+    database.users.documents.append(user)
+
+    login = client.post(
+        "/api/auth/login",
+        json={"email": email, "password": "Password123", "sessionId": "browser-a"},
+    )
+
+    assert login.status_code == 200
+    claims = jwt.decode(
+        login.json()["token"], TEST_JWT_SECRET, algorithms=["HS256"]
+    )
+    assert claims["sid"] == "browser-a"
+    session = next(
+        item for item in database.user_sessions.documents
+        if item["sessionId"] == "browser-a"
+    )
+    assert session["userId"] == user["_id"]
+    assert session["logoutAt"] is None
+    assert session["status"] == "online"
+
+    heartbeat = client.post(
+        "/api/activity/heartbeat",
+        json={"sessionId": "browser-a", "lastActivityAt": datetime.now(timezone.utc).isoformat()},
+        headers={"Authorization": f"Bearer {login.json()['token']}"},
+    )
+    assert heartbeat.status_code == 200
+    assert heartbeat.json()["status"] in {"online", "idle"}
+
+
+def test_revoked_session_cannot_be_reactivated_by_heartbeat(
+    auth_client: tuple[TestClient, FakeDatabase],
+) -> None:
+    client, database = auth_client
+    password = bcrypt.hashpw(b"Password123", bcrypt.gensalt()).decode("ascii")
+    user = {
+        "_id": "revoked-session-user",
+        "email": "revoked@example.test",
+        "password": password,
+        "role": "STAFF",
+        "status": "ACTIVE",
+        "isActive": True,
+    }
+    database.users.documents.append(user)
+    login = client.post(
+        "/api/auth/login",
+        json={"email": user["email"], "password": "Password123", "sessionId": "revoked-browser"},
+    )
+    session = database.user_sessions.documents[0]
+    session["logoutAt"] = datetime.now(timezone.utc)
+    session["status"] = "offline"
+
+    heartbeat = client.post(
+        "/api/activity/heartbeat",
+        json={"sessionId": "revoked-browser"},
+        headers={"Authorization": f"Bearer {login.json()['token']}"},
+    )
+
+    assert heartbeat.status_code == 403
+    assert heartbeat.json()["message"] == "This login session has been revoked."
+
+
+def test_login_heartbeat_logout_and_revoked_heartbeat(
+    auth_client: tuple[TestClient, FakeDatabase],
+) -> None:
+    client, database = auth_client
+    password = bcrypt.hashpw(b"Password123", bcrypt.gensalt()).decode("ascii")
+    user = {
+        "_id": "logout-session-user",
+        "email": "logout@example.test",
+        "password": password,
+        "role": "STAFF",
+        "status": "ACTIVE",
+        "isActive": True,
+    }
+    database.users.documents.append(user)
+
+    login = client.post(
+        "/api/auth/login",
+        json={"email": user["email"], "password": "Password123", "sessionId": "tab-a"},
+    )
+    assert login.status_code == 200
+    token = login.json()["token"]
+
+    heartbeat = client.post(
+        "/api/activity/heartbeat",
+        json={"sessionId": "tab-a"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert heartbeat.status_code == 200
+
+    logout = client.post(
+        "/api/activity/logout",
+        json={"sessionId": "tab-a"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert logout.status_code == 200
+
+    revoked = client.post(
+        "/api/activity/heartbeat",
+        json={"sessionId": "tab-a"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert revoked.status_code == 403
+    assert revoked.json()["message"] == "This login session has been revoked."
+
+
+def test_multiple_tabs_have_independent_sessions(
+    auth_client: tuple[TestClient, FakeDatabase],
+) -> None:
+    client, database = auth_client
+    password = bcrypt.hashpw(b"Password123", bcrypt.gensalt()).decode("ascii")
+    user = {
+        "_id": "multi-tab-user",
+        "email": "multi-tab@example.test",
+        "password": password,
+        "role": "STAFF",
+        "status": "ACTIVE",
+        "isActive": True,
+    }
+    database.users.documents.append(user)
+
+    tab_a = client.post(
+        "/api/auth/login",
+        json={"email": user["email"], "password": "Password123", "sessionId": "tab-a"},
+    )
+    tab_b = client.post(
+        "/api/auth/login",
+        json={"email": user["email"], "password": "Password123", "sessionId": "tab-b"},
+    )
+    assert tab_a.status_code == 200
+    assert tab_b.status_code == 200
+
+    logout_a = client.post(
+        "/api/activity/logout",
+        json={"sessionId": "tab-a"},
+        headers={"Authorization": f"Bearer {tab_a.json()['token']}"},
+    )
+    assert logout_a.status_code == 200
+
+    heartbeat_b = client.post(
+        "/api/activity/heartbeat",
+        json={"sessionId": "tab-b"},
+        headers={"Authorization": f"Bearer {tab_b.json()['token']}"},
+    )
+    assert heartbeat_b.status_code == 200
 
 
 def test_registration_creates_inactive_staff_and_rejects_role_override(
@@ -618,8 +828,60 @@ def test_inactive_account_is_rejected_without_changing_user_record(
     )
 
     assert response.status_code == 403
-    assert response.json() == {"message": "Account is not active"}
+    assert response.json() == {
+        "message": "Your account has been deactivated. Please contact your administrator."
+    }
     assert database.users.documents == [account]
+
+
+def test_suspended_account_is_rejected_with_suspension_message(
+    auth_client: tuple[TestClient, FakeDatabase],
+) -> None:
+    client, database = auth_client
+    account = {
+        "_id": "suspended-user",
+        "email": "suspended@example.com",
+        "password": bcrypt.hashpw(b"Password123", bcrypt.gensalt()).decode("ascii"),
+        "role": "STAFF",
+        "status": "SUSPENDED",
+    }
+    database.users.documents.append(account.copy())
+
+    response = client.post(
+        "/api/auth/login",
+        json={"email": "suspended@example.com", "password": "Password123"},
+    )
+
+    assert response.status_code == 403
+    assert response.json() == {
+        "message": "Your account has been suspended. Please contact your administrator."
+    }
+
+
+def test_disabled_account_token_is_rejected_by_protected_request(
+    auth_client: tuple[TestClient, FakeDatabase],
+) -> None:
+    client, database = auth_client
+    account = {
+        "_id": "disabled-user",
+        "email": "disabled@example.com",
+        "password": bcrypt.hashpw(b"Password123", bcrypt.gensalt()).decode("ascii"),
+        "role": "STAFF",
+        "status": "ACTIVE",
+    }
+    database.users.documents.append(account.copy())
+    token = auth_api._sign_token(account)
+
+    account["status"] = "INACTIVE"
+    database.users.documents[-1]["status"] = "INACTIVE"
+
+    response = client.get(
+        "/api/auth/me",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 403
+    assert "deactivated" in response.json()["message"]
 
 
 def test_login_rejects_an_unsupported_legacy_role(

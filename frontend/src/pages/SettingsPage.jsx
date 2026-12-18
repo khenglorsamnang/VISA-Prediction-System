@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { api } from "./pageUtils";
+import ProfileAvatar from "../components/ProfileAvatar";
 import "./SettingsPage.css";
 
 const EMPTY_GLOBAL = { general: {}, agency: {} };
@@ -663,9 +664,13 @@ export default function SettingsPage({
             <form className="settings-card" onSubmit={saveProfile}>
               <SectionHeading icon={UserRound} title={t("settingsYourProfile")} description={t("settingsYourProfileDescription")} />
               <div className="settings-avatar-row">
-                <div className="settings-avatar">
-                  {account.avatarDataUrl ? <img src={account.avatarDataUrl} alt={t("settingsProfilePicture")} /> : <UserRound size={25} />}
-                </div>
+                <ProfileAvatar
+                  src={account.avatarDataUrl}
+                  name={account.fullName}
+                  frameClassName="settings-avatar profile-avatar-button"
+                  imageClassName="settings-avatar-image"
+                  fallbackClassName="settings-avatar-fallback"
+                />
                 <div><strong>{t("settingsProfilePicture")}</strong><p>{t("settingsImageLimit")}</p></div>
                 <label className="settings-secondary-button settings-file-button">{t("settingsUploadPicture")}<input type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => readImage(event.target.files?.[0], (value) => setAccount((current) => ({ ...current, avatarDataUrl: value })))} /></label>
               </div>

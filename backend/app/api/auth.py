@@ -11,6 +11,7 @@ from email.message import EmailMessage
 from email.utils import formataddr
 from typing import Any
 from urllib.parse import quote, urlsplit
+from uuid import uuid4
 
 import bcrypt
 import jwt
@@ -51,6 +52,7 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: str | None = None
     password: str | None = None
+    sessionId: str | None = None
 
 
 class ForgotPasswordRequest(BaseModel):
@@ -120,19 +122,22 @@ def _send_password_reset_email(
         connection.send_message(message)
 
 
-def _sign_token(user: dict[str, Any]) -> str:
+def _sign_token(user: dict[str, Any], session_id: str | None = None) -> str:
     role = str(user.get("role", "")).strip().upper()
     if role not in VALID_ROLES:
         raise ValueError("User role is not supported")
     issued_at = datetime.now(timezone.utc)
+    claims: dict[str, Any] = {
+        "id": str(user["_id"]),
+        "email": user["email"],
+        "role": role,
+        "iat": issued_at,
+        "exp": issued_at + parse_jwt_lifetime(settings.jwt_expires_in),
+    }
+    if session_id:
+        claims["sid"] = session_id
     return jwt.encode(
-        {
-            "id": str(user["_id"]),
-            "email": user["email"],
-            "role": role,
-            "iat": issued_at,
-            "exp": issued_at + parse_jwt_lifetime(settings.jwt_expires_in),
-        },
+        claims,
         settings.jwt_secret,
         algorithm="HS256",
     )
@@ -448,9 +453,24 @@ async def login_user(
     ) and user.get("isActive") is not False
     logger.info("Login account lookup succeeded; active=%s", account_is_active)
     if not account_is_active:
-        logger.warning("Login rejected: account inactive")
+        account_status = str(account_status or "").strip().upper()
+        logger.warning(
+            "Login rejected: account inactive userId=%s status=%s",
+            str(user.get("_id") or ""),
+            account_status or "INACTIVE",
+        )
+        if account_status == "SUSPENDED":
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "message": "Your account has been suspended. Please contact your administrator."
+                },
+            )
         return JSONResponse(
-            status_code=403, content={"message": "Account is not active"}
+            status_code=403,
+            content={
+                "message": "Your account has been deactivated. Please contact your administrator."
+            },
         )
     stored_role = str(user.get("role", "")).strip().upper()
     if stored_role not in VALID_ROLES:
@@ -482,9 +502,35 @@ async def login_user(
         )
     logger.info("Login password verification succeeded")
 
+    session_id = (
+        payload.sessionId.strip()
+        if isinstance(payload.sessionId, str)
+        else ""
+    )
+    if not session_id or len(session_id) > 128:
+        session_id = str(uuid4())
+
     try:
-        token = _sign_token(user)
-    except (KeyError, TypeError, ValueError):
+        now = datetime.now(timezone.utc)
+        await database["user_sessions"].update_one(
+            {"userId": str(user["_id"]), "sessionId": session_id},
+            {
+                "$set": {
+                    "lastActivityAt": now,
+                    "lastHeartbeatAt": now,
+                    "logoutAt": None,
+                    "status": "online",
+                    "revokedAt": None,
+                    "revocationReason": None,
+                },
+                "$setOnInsert": {
+                    "loginAt": now,
+                },
+            },
+            upsert=True,
+        )
+        token = _sign_token(user, session_id)
+    except (KeyError, TypeError, ValueError, PyMongoError):
         logger.exception("JWT generation failed")
         return JSONResponse(
             status_code=500,

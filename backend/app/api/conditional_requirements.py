@@ -103,7 +103,7 @@ async def list_rules(visa_type_id: str | None = Query(None, alias="visaTypeId"),
 
 
 @router.post("", status_code=201)
-async def create_rule(payload: dict[str, Any], database: AsyncDatabase = Depends(get_mongo_database), principal: dict[str, str] = Depends(require_roles("ADMIN"))) -> JSONResponse:
+async def create_rule(payload: dict[str, Any], database: AsyncDatabase = Depends(get_mongo_database), principal: dict[str, str] = Depends(require_roles("ADMIN", "STAFF"))) -> JSONResponse:
     visa_type_id = str(payload.get("visaTypeId") or "")
     visa = await database["visatypes"].find_one(id_query(visa_type_id))
     if not visa:
@@ -118,7 +118,7 @@ async def create_rule(payload: dict[str, Any], database: AsyncDatabase = Depends
 
 
 @router.put("/{rule_id}")
-async def update_rule(rule_id: str, payload: dict[str, Any], database: AsyncDatabase = Depends(get_mongo_database), _principal: dict[str, str] = Depends(require_roles("ADMIN"))) -> JSONResponse:
+async def update_rule(rule_id: str, payload: dict[str, Any], database: AsyncDatabase = Depends(get_mongo_database), _principal: dict[str, str] = Depends(require_roles("ADMIN", "STAFF"))) -> JSONResponse:
     current = await database["visaconditionalrequirements"].find_one(id_query(rule_id))
     if not current:
         return JSONResponse(status_code=404, content={"message": "Conditional rule not found"})
@@ -131,7 +131,7 @@ async def update_rule(rule_id: str, payload: dict[str, Any], database: AsyncData
 
 
 @router.delete("/{rule_id}")
-async def delete_rule(rule_id: str, database: AsyncDatabase = Depends(get_mongo_database), _principal: dict[str, str] = Depends(require_roles("ADMIN"))) -> JSONResponse:
+async def delete_rule(rule_id: str, database: AsyncDatabase = Depends(get_mongo_database), _principal: dict[str, str] = Depends(require_roles("ADMIN", "STAFF"))) -> JSONResponse:
     result = await database["visaconditionalrequirements"].delete_one(id_query(rule_id))
     if not result.deleted_count:
         return JSONResponse(status_code=404, content={"message": "Conditional rule not found"})

@@ -1,6 +1,7 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, useSecureData } from "./pageUtils";
+import { subscribeOnlineUsers } from "./activityTracker";
 import {
   fetchManagementUsers,
   getCachedManagementUsers,
@@ -36,6 +37,7 @@ export default function UsersPage({ profile = {} }) {
   );
   const [usersOverride, setUsersOverride] = useState(null);
   const users = usersOverride ?? loadedUsers;
+  const [activityUsers, setActivityUsers] = useState({});
   const [edits, setEdits] = useState({});
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState("ALL");
@@ -45,6 +47,24 @@ export default function UsersPage({ profile = {} }) {
   const error = actionError || loadError;
 
   const counts = useMemo(() => countUserRoles(users), [users]);
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = subscribeOnlineUsers((users) => {
+      if (!active) return;
+      setActivityUsers(
+        Object.fromEntries(
+          users.map((user) => [
+            String(user._id || user.email),
+            user,
+          ]),
+        ),
+      );
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
 
   const filteredUsers = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -62,6 +82,18 @@ export default function UsersPage({ profile = {} }) {
 
   const updateDraft = (user, field, value) => {
     const id = String(user._id || user.email);
+    if (
+      field === "status" &&
+      value !== "ACTIVE" &&
+      getUserStatus(user) !== value
+    ) {
+      const confirmed = window.confirm(
+        value === "SUSPENDED"
+          ? t("confirmSuspendAccount")
+          : t("confirmDeactivateAccount"),
+      );
+      if (!confirmed) return;
+    }
     setEdits((current) => ({
       ...current,
       [id]: {
@@ -196,6 +228,7 @@ export default function UsersPage({ profile = {} }) {
             <thead className="bg-white text-xs uppercase tracking-wide text-slate-500">
               <tr>
                 <th className="px-4 py-3">{t("name")}</th>
+                <th className="px-4 py-3">{t("email")}</th>
                 <th className="px-4 py-3">{t("role")}</th>
                 <th className="px-4 py-3">{t("accountStatus")}</th>
                 <th className="px-4 py-3">{t("created")}</th>
@@ -205,6 +238,8 @@ export default function UsersPage({ profile = {} }) {
             <tbody className="divide-y divide-slate-100">
               {filteredUsers.map((user) => {
                 const id = String(user._id || user.email);
+                const activity = activityUsers[id] || {};
+                const presence = activity.onlineStatus || "offline";
                 const draft = edits[id] || {
                   role: normalizeUserRole(user.role),
                   status: getUserStatus(user),
@@ -217,13 +252,27 @@ export default function UsersPage({ profile = {} }) {
                 return (
                   <tr key={id} className="hover:bg-slate-50">
                     <td className="px-4 py-3">
-                      <p className="font-semibold text-slate-900">
-                        {user.fullName || user.name || user.email || "—"}
-                      </p>
-                      <p className="mt-0.5 text-xs text-slate-500">
-                        {user.email || "—"}
-                      </p>
+                      <div className="flex items-center gap-2">
+                        <span className={`messenger-avatar-frame is-${presence}`}>
+                          {activity.avatarDataUrl || user.avatarDataUrl ? (
+                            <img
+                              className="h-9 w-9 rounded-full object-cover"
+                              src={activity.avatarDataUrl || user.avatarDataUrl}
+                              alt=""
+                            />
+                          ) : (
+                            <span className="grid h-9 w-9 place-items-center rounded-full bg-slate-100 text-slate-500">
+                              {(user.fullName || user.name || "?").charAt(0).toUpperCase()}
+                            </span>
+                          )}
+                          <span className={`messenger-avatar-status is-${presence}`} />
+                        </span>
+                        <p className="font-semibold text-slate-900">
+                          {user.fullName || user.name || "—"}
+                        </p>
+                      </div>
                     </td>
+                    <td className="px-4 py-3 text-slate-600">{user.email || "—"}</td>
                     <td className="px-4 py-3">
                       <select
                         value={draft.role}
@@ -289,7 +338,7 @@ export default function UsersPage({ profile = {} }) {
               {!loading && filteredUsers.length === 0 && (
                 <tr>
                   <td
-                    colSpan={5}
+                    colSpan={6}
                     className="px-4 py-10 text-center text-sm text-slate-500"
                   >
                     {users.length ? t("noMatchingUsers") : t("noUsers")}
@@ -299,7 +348,7 @@ export default function UsersPage({ profile = {} }) {
               {loading && users.length === 0 && (
                 <tr>
                   <td
-                    colSpan={5}
+                    colSpan={6}
                     className="px-4 py-10 text-center text-sm text-slate-500"
                   >
                     {t("loading")}

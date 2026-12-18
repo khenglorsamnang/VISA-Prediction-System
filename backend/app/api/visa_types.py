@@ -971,7 +971,7 @@ async def _save_visa_and_requirements(
 async def create_visa_type_with_requirements(
     payload: dict[str, Any],
     database: AsyncDatabase = Depends(get_mongo_database),
-    principal: dict[str, str] = Depends(require_roles("ADMIN")),
+    principal: dict[str, str] = Depends(require_roles("ADMIN", "STAFF")),
 ) -> JSONResponse:
     return await _save_visa_and_requirements(payload, database, principal)
 
@@ -981,7 +981,7 @@ async def update_visa_type_with_requirements(
     visa_type_id: str,
     payload: dict[str, Any],
     database: AsyncDatabase = Depends(get_mongo_database),
-    principal: dict[str, str] = Depends(require_roles("ADMIN")),
+    principal: dict[str, str] = Depends(require_roles("ADMIN", "STAFF")),
 ) -> JSONResponse:
     return await _save_visa_and_requirements(payload, database, principal, visa_type_id)
 
@@ -1115,7 +1115,7 @@ async def get_visa_type(
 async def create_visa_type(
     payload: dict[str, Any],
     database: AsyncDatabase = Depends(get_mongo_database),
-    _principal: dict[str, str] = Depends(require_roles("ADMIN")),
+    _principal: dict[str, str] = Depends(require_roles("ADMIN", "STAFF")),
 ) -> JSONResponse:
     payload = dict(payload)
     if "visa_type" in payload:
@@ -1184,7 +1184,7 @@ async def update_visa_type(
     visa_type_id: str,
     payload: dict[str, Any],
     database: AsyncDatabase = Depends(get_mongo_database),
-    _principal: dict[str, str] = Depends(require_roles("ADMIN")),
+    _principal: dict[str, str] = Depends(require_roles("ADMIN", "STAFF")),
 ) -> JSONResponse:
     payload = dict(payload)
     if "visa_type" in payload:
@@ -1269,7 +1269,7 @@ async def update_visa_type(
 async def archive_visa_type(
     visa_type_id: str,
     database: AsyncDatabase = Depends(get_mongo_database),
-    _principal: dict[str, str] = Depends(require_roles("ADMIN")),
+    _principal: dict[str, str] = Depends(require_roles("ADMIN", "STAFF")),
 ) -> JSONResponse:
     return await update_visa_type(
         visa_type_id,
@@ -1283,7 +1283,7 @@ async def archive_visa_type(
 async def duplicate_visa_type(
     visa_type_id: str,
     database: AsyncDatabase = Depends(get_mongo_database),
-    principal: dict[str, str] = Depends(require_roles("ADMIN")),
+    principal: dict[str, str] = Depends(require_roles("ADMIN", "STAFF")),
 ) -> JSONResponse:
     visa_collection = database["visatypes"]
     requirement_collection = database["visarequirements"]
@@ -1413,7 +1413,7 @@ async def duplicate_visa_type(
 async def delete_visa_type(
     visa_type_id: str,
     database: AsyncDatabase = Depends(get_mongo_database),
-    _principal: dict[str, str] = Depends(require_roles("ADMIN")),
+    _principal: dict[str, str] = Depends(require_roles("ADMIN", "STAFF")),
 ) -> JSONResponse:
     try:
         collection = database["visatypes"]

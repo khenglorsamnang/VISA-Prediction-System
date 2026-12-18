@@ -113,6 +113,16 @@ function createApiClient(baseURL, timeout = BUSINESS_API_TIMEOUT) {
         status === 401 ||
         (status === 403 && message === "Invalid or expired token");
 
+      const accountRevoked =
+        status === 403 &&
+        typeof message === "string" &&
+        (
+          message.includes("account has been deactivated") ||
+          message.includes("account has been suspended") ||
+          message.includes("login session has been revoked") ||
+          message.includes("login session is not active")
+        );
+
       if (!isPublicAuthRequest && tokenExpired) {
         localStorage.removeItem("visadoc_token");
         localStorage.removeItem("access_token");
@@ -121,6 +131,18 @@ function createApiClient(baseURL, timeout = BUSINESS_API_TIMEOUT) {
         sessionStorage.removeItem("access_token");
 
         window.dispatchEvent(new Event("visadoc:auth-expired"));
+      }
+
+      if (!isPublicAuthRequest && accountRevoked) {
+        localStorage.removeItem("visadoc_token");
+        localStorage.removeItem("access_token");
+        sessionStorage.removeItem("visadoc_token");
+        sessionStorage.removeItem("access_token");
+        window.dispatchEvent(
+          new CustomEvent("visadoc:account-revoked", {
+            detail: { message },
+          }),
+        );
       }
 
       return Promise.reject(error);

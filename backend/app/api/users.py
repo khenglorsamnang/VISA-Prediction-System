@@ -45,6 +45,7 @@ async def list_users_for_management(
         "status": 1,
         "isActive": 1,
         "createdAt": 1,
+        "avatarDataUrl": 1,
     }
     try:
         users = await database["users"].find({}, projection).to_list(length=None)
@@ -74,9 +75,20 @@ async def update_user(
         changes["status"] = account_status
     if not changes:
         return JSONResponse(status_code=400, content={"message": "No supported user fields were provided"})
+    if (
+        user_id == principal["id"]
+        and "status" in changes
+        and changes["status"] != "ACTIVE"
+    ):
+        return JSONResponse(
+            status_code=400,
+            content={"message": "You must not deactivate your own account"},
+        )
     if user_id == principal["id"] and changes.get("role", principal["role"]) != principal["role"]:
         return JSONResponse(status_code=400, content={"message": "Administrators cannot change their own role"})
     changes["updatedAt"] = datetime.now(timezone.utc)
+    if "status" in changes:
+        changes["isActive"] = changes["status"] == "ACTIVE"
     try:
         collection = database["users"]
         user = await collection.find_one(id_query(user_id))
@@ -93,6 +105,25 @@ async def update_user(
             )
         await collection.update_one({"_id": user["_id"]}, {"$set": changes})
         user.update(changes)
+        if "status" in changes and changes["status"] != "ACTIVE":
+            revoked_at = datetime.now(timezone.utc)
+            try:
+                sessions = database["user_sessions"]
+                await sessions.update_many(
+                    {"userId": str(user["_id"])},
+                    {
+                        "$set": {
+                            "logoutAt": revoked_at,
+                            "status": "offline",
+                            "revokedAt": revoked_at,
+                            "revocationReason": changes["status"],
+                        }
+                    },
+                )
+            except (AttributeError, TypeError):
+                logger.debug(
+                    "Session revocation collection is not available in this database adapter"
+                )
         await record_activity(
             database,
             principal,

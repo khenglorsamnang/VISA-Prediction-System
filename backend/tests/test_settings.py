@@ -79,6 +79,15 @@ class Collection:
             target.pop(pieces[-1], None)
         return SimpleNamespace(matched_count=1)
 
+    async def update_many(self, query: dict, update: dict) -> SimpleNamespace:
+        matched = 0
+        for document in self.documents:
+            if self._matches(document, query):
+                matched += 1
+                for key, value in update.get("$set", {}).items():
+                    document[key] = value
+        return SimpleNamespace(matched_count=matched)
+
     def find(self, query: dict, projection: dict | None = None) -> Cursor:
         documents = [item for item in self.documents if self._matches(item, query)]
         if projection:
@@ -148,6 +157,8 @@ def settings_client(monkeypatch, tmp_path: Path) -> Iterator[tuple[TestClient, D
             "phone": "+855 12345678",
             "role": "ADMIN",
             "password": bcrypt.hashpw(b"CurrentPass123", bcrypt.gensalt()).decode(),
+            "status": "ACTIVE",
+            "isActive": True,
         }
     )
     principal = {"id": "admin-1", "email": "admin@example.test", "role": "ADMIN"}
@@ -228,6 +239,7 @@ def test_user_management_returns_only_fields_needed_for_user_list(settings_clien
         "role": "STAFF",
         "status": "ACTIVE",
         "createdAt": "2026-12-01T00:00:00.000Z",
+        "avatarDataUrl": "data:image/png;base64,large-avatar",
     }
 
 
@@ -351,9 +363,33 @@ def test_system_configuration_reports_real_local_health_fields_only(settings_cli
 
 def test_user_permission_changes_are_audited(settings_client) -> None:
     client, database, _principal = settings_client
-    response = client.put("/api/users/admin-1", json={"status": "SUSPENDED"})
+    database["users"].documents.append(
+        {
+            "_id": "staff-1",
+            "name": "Suspended Staff",
+            "email": "staff@example.test",
+            "role": "STAFF",
+            "status": "ACTIVE",
+            "isActive": True,
+        }
+    )
+    database["user_sessions"].documents.append(
+        {
+            "_id": "session-1",
+            "userId": "staff-1",
+            "sessionId": "browser-a",
+            "status": "online",
+        }
+    )
+    response = client.put("/api/users/staff-1", json={"status": "SUSPENDED"})
     assert response.status_code == 200
-    assert database["users"].documents[0]["status"] == "SUSPENDED"
+    assert database["users"].documents[1]["status"] == "SUSPENDED"
+    assert database["users"].documents[1]["isActive"] is False
+    revoked_session = database["user_sessions"].documents[0]
+    assert revoked_session["status"] == "offline"
+    assert revoked_session["logoutAt"] is not None
+    assert database["users"].documents[0]["status"] == "ACTIVE"
+    assert database["users"].documents[0]["isActive"] is True
     assert database["settings_activity"].documents[0]["module"] == "Users & Permissions"
 
 

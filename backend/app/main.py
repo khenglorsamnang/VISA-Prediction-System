@@ -35,6 +35,7 @@ from .api.policy_profiles import router as policy_profiles_router
 from .api.first_run import router as first_run_router
 from .api.assessment_exports import router as assessment_exports_router
 from .api.settings import router as settings_router
+from .api.activity import router as activity_router
 
 from .api.dependencies import get_current_principal, require_roles
 from .core.errors import APIError
@@ -59,6 +60,39 @@ configure_logging()
 logger = logging.getLogger(__name__)
 
 rate_limiter = ProcessLocalRateLimiter()
+
+
+async def _ensure_activity_indexes(database) -> None:
+    try:
+        sessions = database["user_sessions"]
+        await sessions.create_index(
+            [("userId", ASCENDING), ("sessionId", ASCENDING)],
+            unique=True,
+            name="user_session_unique",
+        )
+        await sessions.create_index(
+            [("userId", ASCENDING), ("status", ASCENDING)],
+            name="user_status",
+        )
+        await sessions.create_index(
+            [("lastHeartbeatAt", ASCENDING)],
+            name="session_last_heartbeat",
+        )
+        await sessions.create_index(
+            [("logoutAt", ASCENDING)],
+            sparse=True,
+            name="session_logout",
+        )
+    except (AttributeError, AssertionError, TypeError) as error:
+        logger.debug(
+            "Activity indexes were not initialized by this database adapter (%s)",
+            error.__class__.__name__,
+        )
+    except PyMongoError as error:
+        logger.error(
+            "Could not ensure activity indexes (%s)",
+            error.__class__.__name__,
+        )
 
 
 async def _ensure_password_reset_indexes(database) -> None:
@@ -116,6 +150,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         application.state.database = client.get_database(settings.mongodb_database)
         await client.admin.command("ping")
         application.state.database_status = "connected"
+        await _ensure_activity_indexes(application.state.database)
         await _ensure_password_reset_indexes(application.state.database)
         await ensure_application_id_index(application.state.database)
         await ensure_verification_report_indexes(application.state.database)
@@ -548,6 +583,12 @@ app.include_router(
     settings_router,
     prefix="/api/settings",
     tags=["settings"],
+)
+
+app.include_router(
+    activity_router,
+    prefix="/api/activity",
+    tags=["activity"],
 )
 
 app.include_router(

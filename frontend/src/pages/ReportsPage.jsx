@@ -2,7 +2,6 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import {
   ArrowDownToLine,
   ArrowRight,
-  FileCheck2,
   Search,
   Trash2,
 } from "lucide-react";
@@ -285,14 +284,9 @@ export default function ReportsPage() {
   };
 
   return (
-    <div className="space-y-6 p-4 sm:p-6 lg:p-8">
+    <div className="space-y-6 px-4 pb-4 pt-2 sm:px-6 sm:pt-3 lg:px-8 lg:pt-4">
       <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-blue-700">
-            <FileCheck2 size={18} />
-            {t("reports")}
-          </div>
-
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
             {t("reportTitle")}
           </h1>

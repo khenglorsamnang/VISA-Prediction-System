@@ -32,7 +32,7 @@ async def list_profiles(visa_type_id: str|None=Query(None,alias="visaTypeId"),da
 
 @router.post("",status_code=201)
 @router.post("/",status_code=201)
-async def create_profile(payload:dict[str,Any],database:AsyncDatabase=Depends(get_mongo_database),principal:dict[str,str]=Depends(require_roles("ADMIN"))):
+async def create_profile(payload:dict[str,Any],database:AsyncDatabase=Depends(get_mongo_database),principal:dict[str,str]=Depends(require_roles("ADMIN","STAFF"))):
     visa=await database["visatypes"].find_one(id_query(str(payload.get("visaTypeId") or "")))
     if not visa:raise APIError(404,"Visa type not found")
     requirements=payload.get("requirements")
@@ -76,7 +76,7 @@ async def get_profile(profile_id:str,database:AsyncDatabase=Depends(get_mongo_da
 
 
 @router.put("/{profile_id}")
-async def edit_profile(profile_id:str,payload:dict[str,Any],database:AsyncDatabase=Depends(get_mongo_database),principal:dict[str,str]=Depends(require_roles("ADMIN"))):
+async def edit_profile(profile_id:str,payload:dict[str,Any],database:AsyncDatabase=Depends(get_mongo_database),principal:dict[str,str]=Depends(require_roles("ADMIN","STAFF"))):
     current=await database[COLLECTION].find_one(id_query(profile_id))
     if not current:raise APIError(404,"Profile not found")
     if current.get("status")!="DRAFT":raise APIError(409,"Published profiles are immutable; create a new draft/version")
@@ -90,7 +90,7 @@ async def edit_profile(profile_id:str,payload:dict[str,Any],database:AsyncDataba
 
 
 @router.post("/{profile_id}/publish",status_code=201)
-async def publish_profile(profile_id:str,payload:dict[str,Any],database:AsyncDatabase=Depends(get_mongo_database),principal:dict[str,str]=Depends(require_roles("ADMIN"))):
+async def publish_profile(profile_id:str,payload:dict[str,Any],database:AsyncDatabase=Depends(get_mongo_database),principal:dict[str,str]=Depends(require_roles("ADMIN","STAFF"))):
     draft=await database[COLLECTION].find_one(id_query(profile_id))
     if not draft:raise APIError(404,"Profile not found")
     if draft.get("status")!="DRAFT":raise APIError(409,"Only a draft can be published")

@@ -13,6 +13,7 @@ import {
   Sun,
 } from "lucide-react";
 import { api } from "./pageUtils";
+import { createNewActivitySessionId } from "./activityTracker";
 import "./LoginPage.css";
 
 export function LoginIllustration() {
@@ -25,7 +26,7 @@ export function LoginIllustration() {
   );
 }
 
-function LoginPage({ onLogin }) {
+function LoginPage({ onLogin, accountNotice = "" }) {
   const { t } = useTranslation();
   const [isRegister, setIsRegister] = useState(false);
   const [formData, setFormData] = useState({
@@ -33,7 +34,7 @@ function LoginPage({ onLogin }) {
     email: "",
     password: "",
   });
-  const [error, setError] = useState("");
+  const [error, setError] = useState(accountNotice);
   const [info, setInfo] = useState("");
   const [rememberMe, setRememberMe] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
@@ -55,7 +56,11 @@ function LoginPage({ onLogin }) {
       const endpoint = isRegister ? "/auth/register" : "/auth/login";
       const payload = isRegister
         ? formData
-        : { email: formData.email, password: formData.password };
+        : {
+            email: formData.email,
+            password: formData.password,
+            sessionId: createNewActivitySessionId(),
+          };
       const response = await api.post(endpoint, payload);
       if (isRegister) {
         setInfo(t("registrationPendingApproval"));
