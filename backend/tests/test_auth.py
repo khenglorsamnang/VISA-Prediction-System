@@ -28,7 +28,11 @@ class FakeUsersCollection:
     def __init__(self) -> None:
         self.documents: list[dict[str, object]] = []
 
-    async def find_one(self, query: dict[str, object]) -> dict[str, object] | None:
+    async def find_one(
+        self,
+        query: dict[str, object],
+        projection: dict[str, object] | None = None,
+    ) -> dict[str, object] | None:
         for document in self.documents:
             if _matches_document(document, query):
                 return document
@@ -162,7 +166,11 @@ class FakeUserSessionsCollection:
     def __init__(self) -> None:
         self.documents: list[dict[str, object]] = []
 
-    async def find_one(self, query: dict[str, object]) -> dict[str, object] | None:
+    async def find_one(
+        self,
+        query: dict[str, object],
+        projection: dict[str, object] | None = None,
+    ) -> dict[str, object] | None:
         for document in self.documents:
             if _matches_document(document, query):
                 return document
@@ -353,10 +361,12 @@ def test_login_creates_matching_active_session_and_accepts_heartbeat(
     claims = jwt.decode(
         login.json()["token"], TEST_JWT_SECRET, algorithms=["HS256"]
     )
-    assert claims["sid"] == "browser-a"
+    server_session_id = claims["sid"]
+    assert server_session_id
+    assert server_session_id != "browser-a"
     session = next(
         item for item in database.user_sessions.documents
-        if item["sessionId"] == "browser-a"
+        if item["sessionId"] == server_session_id
     )
     assert session["userId"] == user["_id"]
     assert session["logoutAt"] is None
@@ -364,11 +374,45 @@ def test_login_creates_matching_active_session_and_accepts_heartbeat(
 
     heartbeat = client.post(
         "/api/activity/heartbeat",
-        json={"sessionId": "browser-a", "lastActivityAt": datetime.now(timezone.utc).isoformat()},
+        json={"sessionId": server_session_id, "lastActivityAt": datetime.now(timezone.utc).isoformat()},
         headers={"Authorization": f"Bearer {login.json()['token']}"},
     )
     assert heartbeat.status_code == 200
     assert heartbeat.json()["status"] in {"online", "idle"}
+
+
+def test_login_ignores_caller_session_id_and_creates_fresh_session(
+    auth_client: tuple[TestClient, FakeDatabase],
+) -> None:
+    client, database = auth_client
+    password = bcrypt.hashpw(b"Password123", bcrypt.gensalt()).decode("ascii")
+    user = {
+        "_id": "fresh-session-user",
+        "email": "fresh-session@example.test",
+        "password": password,
+        "role": "STAFF",
+        "status": "ACTIVE",
+        "isActive": True,
+    }
+    database.users.documents.append(user)
+
+    first = client.post(
+        "/api/auth/login",
+        json={"email": user["email"], "password": "Password123", "sessionId": "caller-controlled"},
+    )
+    second = client.post(
+        "/api/auth/login",
+        json={"email": user["email"], "password": "Password123", "sessionId": "caller-controlled"},
+    )
+    assert first.status_code == 200
+    assert second.status_code == 200
+
+    first_sid = jwt.decode(first.json()["token"], TEST_JWT_SECRET, algorithms=["HS256"])["sid"]
+    second_sid = jwt.decode(second.json()["token"], TEST_JWT_SECRET, algorithms=["HS256"])["sid"]
+    assert first_sid != "caller-controlled"
+    assert second_sid != "caller-controlled"
+    assert first_sid != second_sid
+    assert {item["sessionId"] for item in database.user_sessions.documents} >= {first_sid, second_sid}
 
 
 def test_revoked_session_cannot_be_reactivated_by_heartbeat(
@@ -389,16 +433,53 @@ def test_revoked_session_cannot_be_reactivated_by_heartbeat(
         "/api/auth/login",
         json={"email": user["email"], "password": "Password123", "sessionId": "revoked-browser"},
     )
-    session = database.user_sessions.documents[0]
+    claims = jwt.decode(login.json()["token"], TEST_JWT_SECRET, algorithms=["HS256"])
+    server_session_id = claims["sid"]
+    session = next(
+        item for item in database.user_sessions.documents
+        if item["sessionId"] == server_session_id
+    )
     session["logoutAt"] = datetime.now(timezone.utc)
     session["status"] = "offline"
 
     heartbeat = client.post(
         "/api/activity/heartbeat",
-        json={"sessionId": "revoked-browser"},
+        json={"sessionId": server_session_id},
         headers={"Authorization": f"Bearer {login.json()['token']}"},
     )
 
+    assert heartbeat.status_code == 403
+    assert heartbeat.json()["message"] == "This login session has been revoked."
+
+
+def test_revoked_at_is_permanent_without_logout_at(
+    auth_client: tuple[TestClient, FakeDatabase],
+) -> None:
+    client, database = auth_client
+    password = bcrypt.hashpw(b"Password123", bcrypt.gensalt()).decode("ascii")
+    user = {
+        "_id": "permanent-revoke-user",
+        "email": "permanent-revoke@example.test",
+        "password": password,
+        "role": "STAFF",
+        "status": "ACTIVE",
+        "isActive": True,
+    }
+    database.users.documents.append(user)
+    login = client.post(
+        "/api/auth/login",
+        json={"email": user["email"], "password": "Password123"},
+    )
+    sid = jwt.decode(login.json()["token"], TEST_JWT_SECRET, algorithms=["HS256"])["sid"]
+    session = next(item for item in database.user_sessions.documents if item["sessionId"] == sid)
+    session["revokedAt"] = datetime.now(timezone.utc)
+    session.pop("logoutAt", None)
+
+    heartbeat = client.post(
+        "/api/activity/heartbeat",
+        json={"sessionId": sid},
+        headers={"Authorization": f"Bearer {login.json()['token']}"},
+    )
     assert heartbeat.status_code == 403
     assert heartbeat.json()["message"] == "This login session has been revoked."
 
@@ -424,24 +505,26 @@ def test_login_heartbeat_logout_and_revoked_heartbeat(
     )
     assert login.status_code == 200
     token = login.json()["token"]
+    claims = jwt.decode(token, TEST_JWT_SECRET, algorithms=["HS256"])
+    server_session_id = claims["sid"]
 
     heartbeat = client.post(
         "/api/activity/heartbeat",
-        json={"sessionId": "tab-a"},
+        json={"sessionId": server_session_id},
         headers={"Authorization": f"Bearer {token}"},
     )
     assert heartbeat.status_code == 200
 
     logout = client.post(
         "/api/activity/logout",
-        json={"sessionId": "tab-a"},
+        json={"sessionId": server_session_id},
         headers={"Authorization": f"Bearer {token}"},
     )
     assert logout.status_code == 200
 
     revoked = client.post(
         "/api/activity/heartbeat",
-        json={"sessionId": "tab-a"},
+        json={"sessionId": server_session_id},
         headers={"Authorization": f"Bearer {token}"},
     )
     assert revoked.status_code == 403
@@ -473,17 +556,20 @@ def test_multiple_tabs_have_independent_sessions(
     )
     assert tab_a.status_code == 200
     assert tab_b.status_code == 200
+    tab_a_sid = jwt.decode(tab_a.json()["token"], TEST_JWT_SECRET, algorithms=["HS256"])["sid"]
+    tab_b_sid = jwt.decode(tab_b.json()["token"], TEST_JWT_SECRET, algorithms=["HS256"])["sid"]
+    assert tab_a_sid != tab_b_sid
 
     logout_a = client.post(
         "/api/activity/logout",
-        json={"sessionId": "tab-a"},
+        json={"sessionId": tab_a_sid},
         headers={"Authorization": f"Bearer {tab_a.json()['token']}"},
     )
     assert logout_a.status_code == 200
 
     heartbeat_b = client.post(
         "/api/activity/heartbeat",
-        json={"sessionId": "tab-b"},
+        json={"sessionId": tab_b_sid},
         headers={"Authorization": f"Bearer {tab_b.json()['token']}"},
     )
     assert heartbeat_b.status_code == 200
@@ -718,13 +804,23 @@ def test_legacy_mongo_user_can_login_case_insensitively_without_hash_leak(
 def test_visa_type_reads_require_auth_and_role_restrictions_remain_enabled(
     auth_client: tuple[TestClient, FakeDatabase],
 ) -> None:
-    client, _database = auth_client
+    client, database = auth_client
+    database.users.documents.extend([
+        {"_id": "admin-1", "email": "admin@example.com", "role": "ADMIN", "status": "ACTIVE", "isActive": True},
+        {"_id": "staff-1", "email": "staff@example.com", "role": "STAFF", "status": "ACTIVE", "isActive": True},
+    ])
     admin_token = auth_api._sign_token(
-        {"_id": "admin-1", "email": "admin@example.com", "role": "admin"}
+        {"_id": "admin-1", "email": "admin@example.com", "role": "admin"},
+        "admin-test-session",
     )
     staff_token = auth_api._sign_token(
-        {"_id": "staff-1", "email": "staff@example.com", "role": "STAFF"}
+        {"_id": "staff-1", "email": "staff@example.com", "role": "STAFF"},
+        "staff-test-session",
     )
+    database.user_sessions.documents.extend([
+        {"userId": "admin-1", "sessionId": "admin-test-session", "logoutAt": None},
+        {"userId": "staff-1", "sessionId": "staff-test-session", "logoutAt": None},
+    ])
     customer_token = jwt.encode(
         {
             "id": "legacy-user",
@@ -858,6 +954,47 @@ def test_suspended_account_is_rejected_with_suspension_message(
     }
 
 
+@pytest.mark.parametrize(
+    ("role", "user_id"),
+    [
+        ("ADMIN", "deactivated-admin"),
+        ("STAFF", "deactivated-staff"),
+    ],
+)
+def test_deactivated_account_cannot_use_existing_sid_token(
+    auth_client: tuple[TestClient, FakeDatabase],
+    role: str,
+    user_id: str,
+) -> None:
+    client, database = auth_client
+    password = bcrypt.hashpw(b"Password123", bcrypt.gensalt()).decode("ascii")
+    account = {
+        "_id": user_id,
+        "email": f"{user_id}@example.test",
+        "password": password,
+        "role": role,
+        "status": "ACTIVE",
+        "isActive": True,
+    }
+    database.users.documents.append(account)
+    login = client.post(
+        "/api/auth/login",
+        json={"email": account["email"], "password": "Password123"},
+    )
+    assert login.status_code == 200
+    token = login.json()["token"]
+
+    database.users.documents[-1]["status"] = "INACTIVE"
+    database.users.documents[-1]["isActive"] = False
+
+    response = client.get(
+        "/api/auth/me",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 403
+    assert "deactivated" in response.json()["message"]
+
+
 def test_disabled_account_token_is_rejected_by_protected_request(
     auth_client: tuple[TestClient, FakeDatabase],
 ) -> None:
@@ -870,7 +1007,13 @@ def test_disabled_account_token_is_rejected_by_protected_request(
         "status": "ACTIVE",
     }
     database.users.documents.append(account.copy())
-    token = auth_api._sign_token(account)
+    token = auth_api._sign_token(account, "disabled-session")
+    database.user_sessions.documents.append({
+        "userId": "disabled-user",
+        "sessionId": "disabled-session",
+        "logoutAt": None,
+        "status": "online",
+    })
 
     account["status"] = "INACTIVE"
     database.users.documents[-1]["status"] = "INACTIVE"

@@ -56,25 +56,57 @@ async def get_current_principal(request: Request) -> dict[str, str]:
 
     database = getattr(request.app.state, "database", None)
     if database is not None:
+        session_id = str(claims.get("sid") or "")
+        if not session_id:
+            raise APIError(
+                403,
+                "This login session is not active.",
+            )
         try:
-            user = await database["users"].find_one(id_query(claims["id"]))
+            session = await database["user_sessions"].find_one(
+                {
+                    "userId": claims["id"],
+                    "sessionId": session_id,
+                },
+                {"logoutAt": 1, "revokedAt": 1, "status": 1},
+            )
+        except (AttributeError, TypeError):
+            session = None
+        except (PyMongoError, TypeError, ValueError) as error:
+            logger.exception("Could not verify login session")
+            raise APIError(503, "Session status could not be verified") from error
+        if (
+            not session
+            or session.get("logoutAt")
+            or session.get("revokedAt")
+        ):
+            raise APIError(
+                403,
+                "This login session has been revoked.",
+            )
+        try:
+            user = await database["users"].find_one(
+                id_query(claims["id"]),
+                {"status": 1, "isActive": 1},
+            )
         except (AttributeError, TypeError):
             user = None
         except (PyMongoError, TypeError, ValueError) as error:
             logger.exception("Could not verify account status")
             raise APIError(503, "Account status could not be verified") from error
-        if user:
-            account_status = str(user.get("status") or "ACTIVE").strip().upper()
-            if account_status == "INACTIVE" or user.get("isActive") is False:
-                raise APIError(
-                    403,
-                    "Your account has been deactivated. Please contact your administrator.",
-                )
-            if account_status == "SUSPENDED":
-                raise APIError(
-                    403,
-                    "Your account has been suspended. Please contact your administrator.",
-                )
+        if not user:
+            raise APIError(401, "Invalid or expired token")
+        account_status = str(user.get("status") or "ACTIVE").strip().upper()
+        if account_status == "INACTIVE" or user.get("isActive") is False:
+            raise APIError(
+                403,
+                "Your account has been deactivated. Please contact your administrator.",
+            )
+        if account_status == "SUSPENDED":
+            raise APIError(
+                403,
+                "Your account has been suspended. Please contact your administrator.",
+            )
     return {
         "id": claims["id"],
         "email": claims["email"],

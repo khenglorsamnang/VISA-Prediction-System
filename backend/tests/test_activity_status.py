@@ -23,6 +23,20 @@ class FakeCollection:
         self.rows = rows
 
     def find(self, query, projection=None):
+        nested_in = next(
+            (
+                (key, value["$in"])
+                for key, value in query.items()
+                if isinstance(value, dict) and "$in" in value
+            ),
+            None,
+        )
+        if nested_in:
+            field, values = nested_in
+            return FakeCursor([
+                row for row in self.rows
+                if row.get(field) in values
+            ])
         if "email" in query:
             return FakeCursor([
                 row for row in self.rows

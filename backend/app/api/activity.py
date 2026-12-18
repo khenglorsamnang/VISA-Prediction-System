@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone, timedelta
 from typing import Any
+import time
+import logging
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
@@ -15,6 +17,7 @@ from .dependencies import get_current_principal, get_mongo_database
 from .mongo_helpers import public_document
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 IDLE_AFTER = timedelta(minutes=5)
 OFFLINE_AFTER = timedelta(minutes=2)
@@ -62,6 +65,32 @@ def session_status(
     return "online"
 
 
+def summarize_sessions(
+    sessions: list[dict[str, Any]],
+    now: datetime,
+) -> dict[str, Any]:
+    active_sessions: list[dict[str, Any]] = []
+    statuses: list[str] = []
+    latest_activity: datetime | None = None
+    for session in sessions:
+        status = session_status(session, now)
+        if status != "offline":
+            active_sessions.append(session)
+        statuses.append(status)
+        candidate = session.get("lastActivityAt") or session.get("lastHeartbeatAt")
+        if isinstance(candidate, datetime):
+            if candidate.tzinfo is None:
+                candidate = candidate.replace(tzinfo=timezone.utc)
+            if latest_activity is None or candidate > latest_activity:
+                latest_activity = candidate
+    status = "online" if "online" in statuses else ("idle" if "idle" in statuses else "offline")
+    return {
+        "onlineStatus": status,
+        "lastSeen": latest_activity,
+        "activeSessions": len(active_sessions),
+    }
+
+
 async def get_user_session_summary(
     database: AsyncDatabase,
     user_id: str,
@@ -82,27 +111,7 @@ async def get_user_session_summary(
         },
     ).to_list(length=100)
 
-    active_sessions: list[dict[str, Any]] = []
-    statuses: list[str] = []
-    latest_activity: datetime | None = None
-    for session in sessions:
-        status = session_status(session, now)
-        if status != "offline":
-            active_sessions.append(session)
-        statuses.append(status)
-        candidate = session.get("lastActivityAt") or session.get("lastHeartbeatAt")
-        if isinstance(candidate, datetime):
-            if candidate.tzinfo is None:
-                candidate = candidate.replace(tzinfo=timezone.utc)
-            if latest_activity is None or candidate > latest_activity:
-                latest_activity = candidate
-
-    status = "online" if "online" in statuses else ("idle" if "idle" in statuses else "offline")
-    return {
-        "onlineStatus": status,
-        "lastSeen": latest_activity,
-        "activeSessions": len(active_sessions),
-    }
+    return summarize_sessions(sessions, now)
 
 
 @router.post("/heartbeat")
@@ -112,6 +121,7 @@ async def heartbeat(
     principal: dict[str, str] = Depends(get_current_principal),
     database: AsyncDatabase = Depends(get_mongo_database),
 ) -> JSONResponse:
+    started = time.perf_counter()
     now = utc_now()
     activity = payload.lastActivityAt
     if activity is not None:
@@ -142,7 +152,13 @@ async def heartbeat(
         existing_session = None
     except PyMongoError as error:
         raise APIError(503, "Activity status could not be verified") from error
-    if existing_session and existing_session.get("logoutAt"):
+    if (
+        existing_session
+        and (
+            existing_session.get("logoutAt")
+            or existing_session.get("revokedAt")
+        )
+    ):
         raise APIError(
             403,
             "This login session has been revoked.",
@@ -177,13 +193,10 @@ async def heartbeat(
                     {"logoutAt": None},
                     {"logoutAt": {"$exists": False}},
                 ],
+                "revokedAt": {"$exists": False},
             },
             {
                 "$set": document,
-                "$unset": {
-                    "revokedAt": "",
-                    "revocationReason": "",
-                },
             },
         )
     except PyMongoError as error:
@@ -194,12 +207,17 @@ async def heartbeat(
             "This login session has been revoked.",
         )
 
-    return JSONResponse(content={
+    response = JSONResponse(content={
         "status": status,
         "sessionId": payload.sessionId,
         "lastActivityAt": activity.isoformat(),
         "lastHeartbeatAt": now.isoformat(),
     })
+    logger.info(
+        "POST /api/activity/heartbeat completed in %.2fms",
+        (time.perf_counter() - started) * 1000,
+    )
+    return response
 
 
 @router.post("/logout")
@@ -218,7 +236,14 @@ async def logout_session(
     try:
         result = await database["user_sessions"].update_one(
             {"userId": principal["id"], "sessionId": payload.sessionId},
-            {"$set": {"logoutAt": now, "status": "offline"}},
+            {
+                "$set": {
+                    "logoutAt": now,
+                    "revokedAt": now,
+                    "status": "offline",
+                    "revocationReason": "LOGOUT",
+                }
+            },
         )
     except PyMongoError as error:
         raise APIError(503, "Session could not be logged out") from error
@@ -230,6 +255,7 @@ async def online_users(
     principal: dict[str, str] = Depends(get_current_principal),
     database: AsyncDatabase = Depends(get_mongo_database),
 ) -> JSONResponse:
+    started = time.perf_counter()
     try:
         if principal["role"] == "ADMIN":
             users = await database["users"].find(
@@ -243,11 +269,27 @@ async def online_users(
             ).to_list(length=2)
 
         now = utc_now()
+        user_ids = [str(user["_id"]) for user in users]
+        sessions = await database["user_sessions"].find(
+            {"userId": {"$in": user_ids}},
+            {
+                "userId": 1,
+                "sessionId": 1,
+                "lastActivityAt": 1,
+                "lastHeartbeatAt": 1,
+                "logoutAt": 1,
+                "status": 1,
+            },
+        ).to_list(length=1000)
+        sessions_by_user: dict[str, list[dict[str, Any]]] = {}
+        for session in sessions:
+            sessions_by_user.setdefault(str(session.get("userId") or ""), []).append(session)
+
         result = []
         for user in users:
             user_id = str(user["_id"])
             summary = public_document(
-                await get_user_session_summary(database, user_id, now)
+                summarize_sessions(sessions_by_user.get(user_id, []), now)
             )
             public = public_document(user)
             result.append({
@@ -261,7 +303,12 @@ async def online_users(
     except PyMongoError as error:
         raise APIError(503, "Online status is unavailable") from error
 
-    return JSONResponse(content=jsonable_encoder({"users": result}))
+    response = JSONResponse(content=jsonable_encoder({"users": result}))
+    logger.info(
+        "GET /api/activity/online-users completed in %.2fms",
+        (time.perf_counter() - started) * 1000,
+    )
+    return response
 
 
 @router.get("/users/{user_id}/sessions")

@@ -65,6 +65,13 @@ import {
   startActivityTracking,
   stopActivityTracking,
 } from "./activityTracker";
+import {
+  fetchSettingsPreferences,
+  fetchGlobalSettings,
+  invalidateSettingsCache,
+  setSettingsCacheScope,
+  clearSettingsCache,
+} from "./settingsData";
 
 import "../Workspace.css";
 
@@ -3335,6 +3342,11 @@ function AppShell({ onLogout, onProfileChange, profile = {} }) {
   const isAdmin = String(profile.role || "").toUpperCase() === "ADMIN";
   const isStaff = ["ADMIN", "STAFF"].includes(String(profile.role || "").toUpperCase());
 
+  useEffect(() => {
+    const profileId = String(profile._id || profile.id || "");
+    setSettingsCacheScope(`${profileId}:${getStoredAuthToken()}`);
+  }, [profile._id, profile.id]);
+
   const applyPreferences = useCallback((next) => {
     const normalized = {
       ...next,
@@ -3355,6 +3367,7 @@ function AppShell({ onLogout, onProfileChange, profile = {} }) {
     setShellError("");
     try {
       const response = await api.put("/settings/preferences", next);
+      invalidateSettingsCache("preferences");
       applyPreferences({ ...next, ...response.data });
     } catch (error) {
       setShellError(error?.response?.data?.message || error?.message || t("preferenceCouldNotBeSaved"));
@@ -3363,19 +3376,19 @@ function AppShell({ onLogout, onProfileChange, profile = {} }) {
 
   useEffect(() => {
     let active = true;
-    const requests = [api.get("/settings/preferences")];
-    if (isStaff) requests.push(api.get("/settings/global"));
+    const requests = [fetchSettingsPreferences()];
+    if (isStaff) requests.push(fetchGlobalSettings());
     Promise.allSettled(requests).then((results) => {
       if (!active) return;
       const preferenceResult = results[0];
       if (preferenceResult.status === "fulfilled") {
-        const next = preferenceResult.value.data;
+        const next = preferenceResult.value;
         applyPreferences(next);
       }
       if (isStaff && results[1].status === "fulfilled") {
         setBranding({
-          general: results[1].value.data.general || {},
-          agency: results[1].value.data.agency || {},
+          general: results[1].value.general || {},
+          agency: results[1].value.agency || {},
         });
       }
     });
@@ -4373,6 +4386,7 @@ function App() {
       if (token === sessionToken.current) {
         return;
       }
+      clearSettingsCache();
       sessionToken.current = token;
       if (token) {
         void restoreSession();
@@ -4382,11 +4396,13 @@ function App() {
       }
     };
     const expireSession = () => {
+      clearSettingsCache();
       stopActivityTracking();
       sessionToken.current = "";
       setAuth({ status: "signed-out", profile: null, error: "" });
     };
     const accountRevoked = (event) => {
+      clearSettingsCache();
       stopActivityTracking();
       sessionToken.current = "";
       setAuth({
@@ -4408,6 +4424,7 @@ function App() {
   }, [restoreSession]);
 
   const handleLogout = () => {
+    clearSettingsCache();
     void logoutActivitySession();
     localStorage.removeItem("visadoc_token");
     localStorage.removeItem("access_token");
@@ -4418,6 +4435,7 @@ function App() {
   };
 
   const handleLogin = (profile) => {
+    clearSettingsCache();
     sessionToken.current = getStoredAuthToken();
     setAuth({ status: "authenticated", profile, error: "" });
   };

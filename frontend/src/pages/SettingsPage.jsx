@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   Activity,
@@ -22,6 +22,13 @@ import {
 import { useTranslation } from "react-i18next";
 import { api } from "./pageUtils";
 import ProfileAvatar from "../components/ProfileAvatar";
+import {
+  fetchSettingsPreferences,
+  fetchGlobalSettings,
+  fetchSystemSettings,
+  fetchBackupSettings,
+  invalidateSettingsCache,
+} from "./settingsData";
 import "./SettingsPage.css";
 
 const EMPTY_GLOBAL = { general: {}, agency: {} };
@@ -267,76 +274,121 @@ export default function SettingsPage({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const initialLoadStartedRef = useRef(false);
+  const initialLoadPromiseRef = useRef(null);
+  const tRef = useRef(t);
+  tRef.current = t;
+
+  const loadInitialSettings = useCallback(async () => {
+    if (initialLoadPromiseRef.current) {
+      return initialLoadPromiseRef.current;
+    }
+    setLoading(true);
+    setError("");
+    const promise = (async () => {
+      try {
+        const requests = [
+          fetchSettingsPreferences(),
+          ...(isStaff ? [fetchGlobalSettings()] : []),
+        ];
+        const results = await Promise.allSettled(requests);
+        let index = 0;
+        const preferenceResult = results[index++];
+        if (preferenceResult.status === "fulfilled") {
+          const next = {
+            ...DEFAULT_PREFERENCES,
+            ...preferenceResult.value,
+            notifications: {
+              ...EMPTY_NOTIFICATIONS,
+              ...preferenceResult.value.notifications,
+            },
+          };
+          setPreferences(next);
+        } else {
+          setError(messageFrom(preferenceResult.reason, "settingsErrorPreferencesLoad", tRef.current));
+        }
+        if (isStaff) {
+          const globalResult = results[index++];
+          if (globalResult.status === "fulfilled") {
+            const value = {
+              general: globalResult.value.general || {},
+              agency: globalResult.value.agency || {},
+            };
+            setGlobalSettings(value);
+            onGlobalSettingsChange(value);
+          } else {
+            setError((current) => current || messageFrom(globalResult.reason, "settingsErrorAgencyLoad", tRef.current));
+          }
+        }
+      } catch (requestError) {
+        setError(messageFrom(requestError, "settingsErrorSettingsLoad", tRef.current));
+      } finally {
+        setLoading(false);
+        initialLoadPromiseRef.current = null;
+      }
+    })();
+    initialLoadPromiseRef.current = promise;
+    return promise;
+  }, [isAdmin, isStaff, onGlobalSettingsChange]);
 
   useEffect(() => {
+    if (initialLoadStartedRef.current) return;
+    initialLoadStartedRef.current = true;
+    void loadInitialSettings();
+  }, [loadInitialSettings]);
+
+  const retryInitialLoad = () => {
+    initialLoadStartedRef.current = false;
+    initialLoadPromiseRef.current = null;
+    void loadInitialSettings();
+  };
+
+  useEffect(() => {
+    if (!isStaff || !["general", "agency"].includes(activeSection)) return;
     let active = true;
-    async function load() {
-      setLoading(true);
-      setError("");
-      const requests = [
-        api.get("/settings/preferences"),
-        ...(!isAdmin
-          ? [api.get("/settings/activity", { params: { limit: ACTIVITY_PAGE_SIZE } })]
-          : []),
-        ...(isStaff ? [api.get("/settings/global")] : []),
-        ...(isAdmin
-          ? [api.get("/settings/system"), api.get("/settings/backups")]
-          : []),
-      ];
-      const results = await Promise.allSettled(requests);
-      if (!active) return;
-      let index = 0;
-      const preferenceResult = results[index++];
-      if (preferenceResult.status === "fulfilled") {
+    void fetchGlobalSettings()
+      .then((value) => {
+        if (!active) return;
         const next = {
-          ...DEFAULT_PREFERENCES,
-          ...preferenceResult.value.data,
-          notifications: {
-            ...EMPTY_NOTIFICATIONS,
-            ...preferenceResult.value.data.notifications,
-          },
+          general: value.general || {},
+          agency: value.agency || {},
         };
-        setPreferences(next);
-      } else {
-        setError(messageFrom(preferenceResult.reason, "settingsErrorPreferencesLoad", t));
-      }
-      if (!isAdmin) {
-        const activityResult = results[index++];
-        if (activityResult.status === "fulfilled") {
-          const records = activityResult.value.data.activity || [];
-          setActivity(records);
-          setActivityOffset(records.length);
-          setActivityHasMore(records.length === ACTIVITY_PAGE_SIZE);
-        } else {
-          setError((current) => current || messageFrom(activityResult.reason, "settingsErrorActivityLoad", t));
+        setGlobalSettings(next);
+        onGlobalSettingsChange(next);
+      })
+      .catch((requestError) => {
+        if (active) {
+          setError((current) => current || messageFrom(requestError, "settingsErrorAgencyLoad", t));
         }
-      }
-      if (isStaff) {
-        const globalResult = results[index++];
-        if (globalResult.status === "fulfilled") {
-          const value = {
-            general: globalResult.value.data.general || {},
-            agency: globalResult.value.data.agency || {},
-          };
-          setGlobalSettings(value);
-          onGlobalSettingsChange(value);
-        } else {
-          setError((current) => current || messageFrom(globalResult.reason, "settingsErrorAgencyLoad", t));
-        }
-      }
-      if (isAdmin) {
-        const systemResult = results[index++];
-        const backupsResult = results[index++];
-        if (systemResult.status === "fulfilled") setSystem(systemResult.value.data);
-        else setError((current) => current || messageFrom(systemResult.reason, "settingsErrorSystemLoad", t));
-        if (backupsResult.status === "fulfilled") setBackups(backupsResult.value.data.backups || []);
-        else setError((current) => current || messageFrom(backupsResult.reason, "settingsErrorBackupsLoad", t));
-      }
-      setLoading(false);
-    }
-    void load();
+      });
     return () => { active = false; };
-  }, [isAdmin, isStaff, onGlobalSettingsChange, t]);
+  }, [activeSection, isStaff, onGlobalSettingsChange, t]);
+
+  useEffect(() => {
+    if (!isAdmin || activeSection !== "system") return;
+    let active = true;
+    void fetchSystemSettings()
+      .then((value) => {
+        if (active) setSystem(value);
+      })
+      .catch((requestError) => {
+        if (active) setError((current) => current || messageFrom(requestError, "settingsErrorSystemLoad", t));
+      });
+    return () => { active = false; };
+  }, [activeSection, isAdmin, t]);
+
+  useEffect(() => {
+    if (!isAdmin || activeSection !== "data") return;
+    let active = true;
+    void fetchBackupSettings()
+      .then((records) => {
+        if (active) setBackups(records);
+      })
+      .catch((requestError) => {
+        if (active) setError((current) => current || messageFrom(requestError, "settingsErrorBackupsLoad", t));
+      });
+    return () => { active = false; };
+  }, [activeSection, isAdmin, t]);
 
   useEffect(() => {
     if (!isAdmin || activeSection !== "activity" || selectedActivityUser) return undefined;
@@ -389,6 +441,7 @@ export default function SettingsPage({
         general: response.data.general || {},
         agency: response.data.agency || {},
       };
+      invalidateSettingsCache("global");
       setGlobalSettings(next);
       onGlobalSettingsChange(next);
       setNotice(t(section === "agency" ? "settingsAgencySaved" : "settingsGeneralSaved"));
@@ -407,6 +460,7 @@ export default function SettingsPage({
     try {
       const response = await api.delete("/settings/global/general");
       const next = { general: response.data.general || {}, agency: response.data.agency || {} };
+      invalidateSettingsCache("global");
       setGlobalSettings(next);
       onGlobalSettingsChange(next);
       setNotice(t("settingsGeneralReset"));
@@ -531,6 +585,7 @@ export default function SettingsPage({
     try {
       const response = await api.post("/settings/backups");
       const record = response.data;
+      invalidateSettingsCache("backups");
       setBackups((current) => [record, ...current]);
       setNotice(t("settingsBackupCompleted", { count: record.documentCount }));
     } catch (requestError) {
@@ -608,7 +663,20 @@ export default function SettingsPage({
             <div className="settings-role-badge"><LockKeyhole size={14} /> {t(isAdmin ? "settingsAdministrator" : isStaff ? "settingsStaffAccess" : "settingsPersonalSettings")}</div>
           </div>
 
-          {error && <div className="settings-alert is-error" role="alert">{error}</div>}
+          {error && (
+            <div className="settings-alert is-error" role="alert">
+              <span>{error}</span>
+              {!loading && (
+                <button
+                  type="button"
+                  className="settings-secondary-button"
+                  onClick={retryInitialLoad}
+                >
+                  {t("retry")}
+                </button>
+              )}
+            </div>
+          )}
           {notice && <div className="settings-alert is-success" role="status"><Check size={16} />{notice}</div>}
           {loading && <div className="settings-loading"><span className="settings-spinner" /> {t("settingsLoading")}</div>}
 

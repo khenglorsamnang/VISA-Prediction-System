@@ -1094,6 +1094,9 @@
   background: #fff5f5;
   color: #9b3939;
 }
+.settings-alert.is-error {
+  justify-content: space-between;
+}
 
 .settings-alert.is-success {
   border-color: #c9e6d9;

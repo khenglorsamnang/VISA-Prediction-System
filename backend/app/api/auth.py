@@ -52,7 +52,6 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: str | None = None
     password: str | None = None
-    sessionId: str | None = None
 
 
 class ForgotPasswordRequest(BaseModel):
@@ -502,28 +501,20 @@ async def login_user(
         )
     logger.info("Login password verification succeeded")
 
-    session_id = (
-        payload.sessionId.strip()
-        if isinstance(payload.sessionId, str)
-        else ""
-    )
-    if not session_id or len(session_id) > 128:
-        session_id = str(uuid4())
+    session_id = str(uuid4())
 
     try:
         now = datetime.now(timezone.utc)
         await database["user_sessions"].update_one(
             {"userId": str(user["_id"]), "sessionId": session_id},
             {
-                "$set": {
+                "$setOnInsert": {
+                    "userId": str(user["_id"]),
+                    "sessionId": session_id,
                     "lastActivityAt": now,
                     "lastHeartbeatAt": now,
                     "logoutAt": None,
                     "status": "online",
-                    "revokedAt": None,
-                    "revocationReason": None,
-                },
-                "$setOnInsert": {
                     "loginAt": now,
                 },
             },

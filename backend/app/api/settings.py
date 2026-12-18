@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import base64
 import binascii
+import asyncio
 import logging
 import re
+import time
 import uuid
 import zipfile
 from datetime import datetime, timezone
@@ -31,6 +33,7 @@ MAX_LOGO_BYTES = 2 * 1024 * 1024
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 PHONE_PATTERN = re.compile(r"^[+0-9().\-\s]{5,32}$")
 IMAGE_DATA_PATTERN = re.compile(r"^data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$")
+
 
 
 def _validate_image_data(value: str | None) -> str | None:
@@ -251,12 +254,18 @@ async def get_global_settings(
     database: AsyncDatabase = Depends(get_mongo_database),
     _principal: dict[str, str] = Depends(require_roles("ADMIN", "STAFF")),
 ) -> dict[str, Any]:
+    started = time.perf_counter()
     try:
         document = await database["app_settings"].find_one({"_id": "global"})
     except PyMongoError as error:
         logger.exception("Could not load global settings")
         raise APIError(503, "Settings are unavailable") from error
-    return _global_settings(document)
+    result = _global_settings(document)
+    logger.info(
+        "GET /api/settings/global completed in %.2fms",
+        (time.perf_counter() - started) * 1000,
+    )
+    return result
 
 
 @router.patch("/global")
@@ -282,7 +291,8 @@ async def update_global_settings(
     except PyMongoError as error:
         logger.exception("Could not save global settings")
         raise APIError(503, "Settings could not be saved") from error
-    return _global_settings(document)
+    result = _global_settings(document)
+    return result
 
 
 @router.delete("/global/general")
@@ -303,7 +313,8 @@ async def reset_general_settings(
     except PyMongoError as error:
         logger.exception("Could not reset general settings")
         raise APIError(503, "General settings could not be reset") from error
-    return _global_settings(document)
+    result = _global_settings(document)
+    return result
 
 
 @router.get("/preferences")
@@ -311,6 +322,7 @@ async def get_preferences(
     database: AsyncDatabase = Depends(get_mongo_database),
     principal: dict[str, str] = Depends(get_current_principal),
 ) -> dict[str, Any]:
+    started = time.perf_counter()
     try:
         user = await database["users"].find_one(id_query(principal["id"]))
         global_document = await database["app_settings"].find_one({"_id": "global"})
@@ -323,7 +335,7 @@ async def get_preferences(
     if not isinstance(preferences, dict):
         preferences = {}
     general_defaults = (global_document or {}).get("general", {})
-    return {
+    result = {
         "language": preferences.get("language", general_defaults.get("language", "en")),
         "theme": preferences.get("theme", "light"),
         "dateFormat": preferences.get(
@@ -336,6 +348,11 @@ async def get_preferences(
             "notifications", NotificationPreferences().model_dump()
         ),
     }
+    logger.info(
+        "GET /api/settings/preferences completed in %.2fms",
+        (time.perf_counter() - started) * 1000,
+    )
+    return result
 
 
 @router.put("/preferences")
@@ -445,27 +462,40 @@ async def get_system_configuration(
     request: Request,
     _principal: dict[str, str] = Depends(require_roles("ADMIN")),
 ) -> dict[str, Any]:
+    started = time.perf_counter()
     database_status = getattr(request.app.state, "database_status", "disconnected")
     client = getattr(request.app.state, "mongo_client", None)
-    if client is not None:
+
+    async def ping_database() -> str:
+        if client is None:
+            return database_status
         try:
             await client.admin.command("ping")
-            database_status = "connected"
+            return "connected"
         except PyMongoError:
             logger.exception("MongoDB ping failed while loading system settings")
-            database_status = "disconnected"
-    ai_health: dict[str, Any] = {}
-    try:
-        import httpx
+            return "disconnected"
 
-        async with httpx.AsyncClient(timeout=2.0) as client:
-            response = await client.get(f"{app_settings.ai_service_url}/health")
-            if response.is_success:
-                health_payload = response.json()
-                if isinstance(health_payload, dict):
-                    ai_health = health_payload
-    except (httpx.HTTPError, ValueError):
-        ai_health = {}
+    ai_health: dict[str, Any] = {}
+
+    async def load_ai_health() -> dict[str, Any]:
+        try:
+            import httpx
+
+            async with httpx.AsyncClient(timeout=2.0) as ai_client:
+                response = await ai_client.get(f"{app_settings.ai_service_url}/health")
+                if response.is_success:
+                    health_payload = response.json()
+                    if isinstance(health_payload, dict):
+                        return health_payload
+        except (httpx.HTTPError, ValueError):
+            return {}
+        return {}
+
+    database_status, ai_health = await asyncio.gather(
+        ping_database(),
+        load_ai_health(),
+    )
     ai_status = (
         "healthy"
         if ai_health.get("health_status") == "healthy"
@@ -478,7 +508,7 @@ async def get_system_configuration(
     max_pages = ai_health.get("max_pdf_pages")
     if not isinstance(max_pages, int) or max_pages <= 0:
         max_pages = None
-    return {
+    result = {
         "database": {"type": "MongoDB", "status": database_status},
         "ocr": {
             "status": ai_status,
@@ -500,6 +530,11 @@ async def get_system_configuration(
             "configurationEditable": False,
         },
     }
+    logger.info(
+        "GET /api/settings/system completed in %.2fms",
+        (time.perf_counter() - started) * 1000,
+    )
+    return result
 
 
 def _remove_file(path: Path) -> None:
@@ -565,13 +600,19 @@ async def list_backups(
     database: AsyncDatabase = Depends(get_mongo_database),
     _principal: dict[str, str] = Depends(require_roles("ADMIN")),
 ) -> dict[str, Any]:
+    started = time.perf_counter()
     try:
         records = await database["settings_backups"].find({}).to_list(length=None)
     except PyMongoError as error:
         logger.exception("Could not load backup history")
         raise APIError(503, "Backup history is unavailable") from error
     records.sort(key=lambda item: item.get("createdAt") or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
-    return {"backups": [public_document(item) for item in records[:100]]}
+    result = {"backups": [public_document(item) for item in records[:100]]}
+    logger.info(
+        "GET /api/settings/backups completed in %.2fms",
+        (time.perf_counter() - started) * 1000,
+    )
+    return result
 
 
 @router.get("/backups/{backup_id}/download")
