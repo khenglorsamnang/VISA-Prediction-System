@@ -1184,7 +1184,7 @@ async def update_visa_type(
     visa_type_id: str,
     payload: dict[str, Any],
     database: AsyncDatabase = Depends(get_mongo_database),
-    _principal: dict[str, str] = Depends(require_roles("ADMIN", "STAFF")),
+    _principal: dict[str, str] = Depends(require_roles("ADMIN")),
 ) -> JSONResponse:
     payload = dict(payload)
     if "visa_type" in payload:

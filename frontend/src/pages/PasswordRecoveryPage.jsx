@@ -45,7 +45,9 @@ function PasswordRecoveryLayout({ children }) {
           <img src="/global-eagle-logo.jpg" alt="" />
           <div>
             <span className="login-brand-name">GLOBAL EAGLE</span>
-            <span className="login-brand-caption">{t("loginVisualEyebrow")}</span>
+            <span className="login-brand-caption">
+              {t("loginVisualEyebrow")}
+            </span>
           </div>
         </div>
 
@@ -83,7 +85,9 @@ function PasswordRecoveryLayout({ children }) {
             type="button"
             className="login-toolbar-button"
             onClick={toggleTheme}
-            aria-label={theme === "dark" ? t("switchToLight") : t("switchToDark")}
+            aria-label={
+              theme === "dark" ? t("switchToLight") : t("switchToDark")
+            }
             aria-pressed={theme === "dark"}
           >
             {theme === "dark" ? (
@@ -199,12 +203,10 @@ export function ForgotPasswordPage() {
           />
         </label>
         <FeedbackMessage error={error} status={status} />
-        <button
-          className="login-submit"
-          type="submit"
-          disabled={isSubmitting}
-        >
-          <span>{isSubmitting ? t("sendingResetLink") : t("sendResetLink")}</span>
+        <button className="login-submit" type="submit" disabled={isSubmitting}>
+          <span>
+            {isSubmitting ? t("sendingResetLink") : t("sendResetLink")}
+          </span>
           {isSubmitting ? (
             <LoaderCircle
               aria-hidden="true"
@@ -326,7 +328,9 @@ export function ResetPasswordPage() {
                 type="button"
                 className="login-password-toggle"
                 onClick={() => setShowPassword((visible) => !visible)}
-                aria-label={showPassword ? t("hidePassword") : t("showPassword")}
+                aria-label={
+                  showPassword ? t("hidePassword") : t("showPassword")
+                }
                 aria-controls="reset-password"
                 aria-pressed={showPassword}
                 disabled={isSubmitting}
@@ -339,7 +343,9 @@ export function ResetPasswordPage() {
               </button>
             </span>
           </label>
-          <p className="recovery-password-hint">{t("passwordResetPasswordRules")}</p>
+          <p className="recovery-password-hint">
+            {t("passwordResetPasswordRules")}
+          </p>
           <label className="login-field" htmlFor="confirm-reset-password">
             <span>{t("confirmNewPassword")}</span>
             <span className="login-password-wrap">

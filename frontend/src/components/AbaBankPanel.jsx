@@ -38,23 +38,25 @@ const currentLocale = () => (i18n.language === "kh" ? "km-KH" : "en-US");
 const money = (value, currency = "USD") =>
   value == null
     ? "—"
-    : new Intl.NumberFormat(currentLocale(), { style: "currency", currency }).format(
-        Number(value) / 100,
-      );
+    : new Intl.NumberFormat(currentLocale(), {
+        style: "currency",
+        currency,
+      }).format(Number(value) / 100);
 const chartAmount = (value) => {
   const amount = Number(value) / 100;
   return Math.abs(amount) >= 1000
     ? `${new Intl.NumberFormat(currentLocale(), { maximumFractionDigits: 2 }).format(amount / 1000)}k`
-    : new Intl.NumberFormat(currentLocale(), { maximumFractionDigits: 2 }).format(
-        amount,
-      );
+    : new Intl.NumberFormat(currentLocale(), {
+        maximumFractionDigits: 2,
+      }).format(amount);
 };
 const majorAmount = (value, currency) =>
   value == null
     ? "—"
-    : new Intl.NumberFormat(currentLocale(), { style: "currency", currency }).format(
-        Number(value),
-      );
+    : new Intl.NumberFormat(currentLocale(), {
+        style: "currency",
+        currency,
+      }).format(Number(value));
 const transactionReceiptDetails = (transaction, t) => {
   const description = String(transaction.description || "").trim();
   const title = (description.split(/\s+ORIGINAL AMOUNT\b/i)[0] || description)
@@ -76,8 +78,7 @@ function panelDataFromResponse(response) {
     staffReviewStatus:
       response.staffReviewStatus ?? response.analysis?.staffReviewStatus,
     documentReviewStatus:
-      response.documentReviewStatus ??
-      response.analysis?.documentReviewStatus,
+      response.documentReviewStatus ?? response.analysis?.documentReviewStatus,
     financialEvidenceStatus:
       response.financialEvidenceStatus ??
       response.analysis?.financialEvidenceStatus,
@@ -285,7 +286,7 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
       balance: balance ?? review?.balance ?? null,
       requiresStaffReview: Boolean(
         review?.requiresStaffReview ||
-          thresholdFlagsForReview(review || {}).length > 0,
+        thresholdFlagsForReview(review || {}).length > 0,
       ),
     };
     const pendingResult = pendingSourceReviewResults[transactionIndex];
@@ -338,9 +339,7 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
       (item) => item.transactionIndex === transaction.transactionIndex,
     );
     if (transactionPosition < 0) {
-      setError(
-        t("bankTransactionUnavailable"),
-      );
+      setError(t("bankTransactionUnavailable"));
       return;
     }
     setError("");
@@ -519,7 +518,9 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
       {data.reviewBlockers?.length > 0 && (
         <details className="integration-warning" role="status">
           <summary>
-            {t("bankUnresolvedEvidenceItems", { count: data.reviewBlockers.length })}
+            {t("bankUnresolvedEvidenceItems", {
+              count: data.reviewBlockers.length,
+            })}
           </summary>
           {data.reviewBlockers.map((item, index) => (
             <div key={`${item.code}-${index}`}>
@@ -579,9 +580,15 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                             }))
                           }
                         >
-                          <option value="0">{t("bankSourceAmount", { number: 1 })}</option>
-                          <option value="1">{t("bankSourceAmount", { number: 2 })}</option>
-                          <option value="2">{t("bankSourceAmount", { number: 3 })}</option>
+                          <option value="0">
+                            {t("bankSourceAmount", { number: 1 })}
+                          </option>
+                          <option value="1">
+                            {t("bankSourceAmount", { number: 2 })}
+                          </option>
+                          <option value="2">
+                            {t("bankSourceAmount", { number: 3 })}
+                          </option>
                         </select>
                       </label>
                     ))}
@@ -628,7 +635,9 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
         {otherVerificationBlockers.length > 0 && (
           <details className="integration-warning" role="status">
             <summary>
-              {t("bankAdditionalVerificationItems", { count: otherVerificationBlockers.length })}
+              {t("bankAdditionalVerificationItems", {
+                count: otherVerificationBlockers.length,
+              })}
             </summary>
             <ul className="mt-2 list-disc pl-5">
               {otherVerificationBlockers.map((blocker, index) => (
@@ -657,14 +666,18 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                           count: pendingReviewSaveCount,
                         })
                       : data.status === "VERIFIED"
-                      ? t("bankStatementVerified")
-                      : !reviewProgress.available
-                        ? t("bankVerificationReadinessUnavailable")
-                        : reviewProgress.verificationEligible
-                          ? t("bankFinalizeReady")
-                          : reviewProgress.unresolvedTransactions.length > 0
-                            ? t("bankFlaggedNeedDecision", { count: reviewProgress.unresolvedTransactions.length })
-                            : t("bankResolveRemainingItems")}
+                        ? t("bankStatementVerified")
+                        : !reviewProgress.available
+                          ? t("bankVerificationReadinessUnavailable")
+                          : reviewProgress.verificationEligible
+                            ? t("bankFinalizeReady")
+                            : reviewProgress.unresolvedTransactions.length > 0
+                              ? t("bankFlaggedNeedDecision", {
+                                  count:
+                                    reviewProgress.unresolvedTransactions
+                                      .length,
+                                })
+                              : t("bankResolveRemainingItems")}
                   </p>
                 </div>
               </div>
@@ -691,42 +704,46 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
               </button>
             </section>
             {data.status === "VERIFIED" && (
-            <div className="space-y-1 text-sm font-medium text-emerald-700" role="status">
-              <p>
-                {t("reqBankStatement")}:{" "}
-                {Number(
-                  data.applicationSummary?.bankStatementEarnedPoints ??
-                    data.awardedPoints ??
-                    0,
-                ).toFixed(2)}
-                {data.applicationSummary?.bankStatementMaximumPoints != null &&
-                  ` / ${Number(
-                    data.applicationSummary.bankStatementMaximumPoints,
-                  ).toFixed(2)}`}
-                {data.applicationSummary?.maximumPoints != null &&
-                  ` · ${t("bankApplicationScore")}: ${Number(
-                    data.applicationSummary.totalEarnedPoints ??
-                      data.applicationSummary.earnedPoints ??
-                      0,
-                  ).toFixed(2)} / ${Number(
-                    data.applicationSummary.totalConfiguredPoints ??
-                      data.applicationSummary.maximumPoints,
-                  ).toFixed(2)} · ${t("bankOverallVerification")}: ${Number(
-                    data.applicationSummary.overallVerificationPercentage ??
-                      data.applicationSummary.documentAssessmentScore ??
-                      0,
-                  ).toFixed(2)}%`}
-              </p>
-              {data.applicationSummary?.missingRequiredDocuments?.length >
-                0 && (
+              <div
+                className="space-y-1 text-sm font-medium text-emerald-700"
+                role="status"
+              >
                 <p>
-                  {t("bankMissingRequiredDocuments")}:{" "}
-                  {data.applicationSummary.missingRequiredDocuments
-                    .map((item) => item.name || item.requirementId)
-                    .join(", ")}
+                  {t("reqBankStatement")}:{" "}
+                  {Number(
+                    data.applicationSummary?.bankStatementEarnedPoints ??
+                      data.awardedPoints ??
+                      0,
+                  ).toFixed(2)}
+                  {data.applicationSummary?.bankStatementMaximumPoints !=
+                    null &&
+                    ` / ${Number(
+                      data.applicationSummary.bankStatementMaximumPoints,
+                    ).toFixed(2)}`}
+                  {data.applicationSummary?.maximumPoints != null &&
+                    ` · ${t("bankApplicationScore")}: ${Number(
+                      data.applicationSummary.totalEarnedPoints ??
+                        data.applicationSummary.earnedPoints ??
+                        0,
+                    ).toFixed(2)} / ${Number(
+                      data.applicationSummary.totalConfiguredPoints ??
+                        data.applicationSummary.maximumPoints,
+                    ).toFixed(2)} · ${t("bankOverallVerification")}: ${Number(
+                      data.applicationSummary.overallVerificationPercentage ??
+                        data.applicationSummary.documentAssessmentScore ??
+                        0,
+                    ).toFixed(2)}%`}
                 </p>
-              )}
-            </div>
+                {data.applicationSummary?.missingRequiredDocuments?.length >
+                  0 && (
+                  <p>
+                    {t("bankMissingRequiredDocuments")}:{" "}
+                    {data.applicationSummary.missingRequiredDocuments
+                      .map((item) => item.name || item.requirementId)
+                      .join(", ")}
+                  </p>
+                )}
+              </div>
             )}
             <section
               aria-label={t("bankPeriodScoreComponents")}
@@ -753,7 +770,9 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                         {component?.available !== false &&
                         component?.points != null
                           ? `${Number(component.points).toFixed(2)} / ${component.maximum ?? "—"}`
-                          : t("bankUnavailableScore", { maximum: component?.maximum ?? "—" })}
+                          : t("bankUnavailableScore", {
+                              maximum: component?.maximum ?? "—",
+                            })}
                       </strong>
                     </div>
                   );
@@ -767,11 +786,15 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                   <strong className="mt-1 block text-lg text-slate-900">
                     {scoreSummaries.calculated.status === "CALCULATED"
                       ? `${scoreSummaries.calculated.points.toFixed(2)} / ${scoreSummaries.calculated.maximum}`
-                      : t("bankUnavailableScore", { maximum: scoreSummaries.calculated.maximum ?? "—" })}
+                      : t("bankUnavailableScore", {
+                          maximum: scoreSummaries.calculated.maximum ?? "—",
+                        })}
                   </strong>
                 </div>
                 <div className="rounded-lg border border-slate-200 bg-white p-3">
-                  <p className="text-sm text-slate-600">{t("bankConfirmedScore")}</p>
+                  <p className="text-sm text-slate-600">
+                    {t("bankConfirmedScore")}
+                  </p>
                   <strong className="mt-1 block text-lg text-slate-900">
                     {scoreSummaries.confirmed.status === "CONFIRMED"
                       ? `${scoreSummaries.confirmed.points.toFixed(2)} / ${scoreSummaries.confirmed.maximum}`
@@ -791,8 +814,7 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
             <summary>
               <span>{t("bankSourceReviews")}</span>
               <strong>
-                {filteredSourceReviewTotal} shown ·{" "}
-                {sourceReviewTotal} total
+                {filteredSourceReviewTotal} shown · {sourceReviewTotal} total
               </strong>
             </summary>
             <div
@@ -1045,7 +1067,6 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                                     ? ` · Page ${transaction.page}`
                                     : ""}
                                 </small>
-
                               </>
                             )}
                           </td>
@@ -1366,7 +1387,8 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
             >
               <span>
                 {t("bankReviewPagination", {
-                  start: filteredSourceReviewTotal === 0 ? 0 : sourceReviewStart + 1,
+                  start:
+                    filteredSourceReviewTotal === 0 ? 0 : sourceReviewStart + 1,
                   end: Math.min(
                     sourceReviewStart + SOURCE_REVIEW_PAGE_SIZE,
                     filteredSourceReviewTotal,
@@ -1385,7 +1407,10 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
                   <ChevronLeft size={16} />
                 </button>
                 <span>
-                  {t("bankPageOf", { current: sourceReviewPage + 1, total: sourceReviewPageCount })}
+                  {t("bankPageOf", {
+                    current: sourceReviewPage + 1,
+                    total: sourceReviewPageCount,
+                  })}
                 </span>
                 <button
                   type="button"
@@ -1401,9 +1426,7 @@ export default function AbaBankPanel({ documentId, canManage, onChange }) {
         )}
       </section>
       {data.score?.provisional && (
-        <p className="integration-warning">
-          {t("bankLimitedHistoryWarning")}
-        </p>
+        <p className="integration-warning">{t("bankLimitedHistoryWarning")}</p>
       )}
       {!reconciled && (
         <p className="integration-warning">

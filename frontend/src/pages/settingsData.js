@@ -58,14 +58,16 @@ export function fetchSettingsPreferences() {
       if (
         getSettingsCacheScope() === requestScope &&
         cacheGeneration.preferences === requestGeneration
-      ) preferencesCache = data;
+      )
+        preferencesCache = data;
       return data;
     })
     .finally(() => {
       if (
         getSettingsCacheScope() === requestScope &&
         cacheGeneration.preferences === requestGeneration
-      ) preferencesRequest = null;
+      )
+        preferencesRequest = null;
     });
   return preferencesRequest;
 }
@@ -81,14 +83,16 @@ export function fetchGlobalSettings() {
       if (
         getSettingsCacheScope() === requestScope &&
         cacheGeneration.global === requestGeneration
-      ) globalCache = data;
+      )
+        globalCache = data;
       return data;
     })
     .finally(() => {
       if (
         getSettingsCacheScope() === requestScope &&
         cacheGeneration.global === requestGeneration
-      ) globalRequest = null;
+      )
+        globalRequest = null;
     });
   return globalRequest;
 }
@@ -104,14 +108,16 @@ export function fetchSystemSettings() {
       if (
         getSettingsCacheScope() === requestScope &&
         cacheGeneration.system === requestGeneration
-      ) systemCache = data;
+      )
+        systemCache = data;
       return data;
     })
     .finally(() => {
       if (
         getSettingsCacheScope() === requestScope &&
         cacheGeneration.system === requestGeneration
-      ) systemRequest = null;
+      )
+        systemRequest = null;
     });
   return systemRequest;
 }
@@ -128,14 +134,16 @@ export function fetchBackupSettings() {
       if (
         getSettingsCacheScope() === requestScope &&
         cacheGeneration.backups === requestGeneration
-      ) backupsCache = records;
+      )
+        backupsCache = records;
       return records;
     })
     .finally(() => {
       if (
         getSettingsCacheScope() === requestScope &&
         cacheGeneration.backups === requestGeneration
-      ) backupsRequest = null;
+      )
+        backupsRequest = null;
     });
   return backupsRequest;
 }

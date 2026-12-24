@@ -185,7 +185,9 @@ const formatDate = (value, language) =>
       ? "មិនមានកំណត់ត្រា"
       : "Not recorded";
 const isEmbassyDetermined = (value) => {
-  const normalized = String(value || "").trim().toUpperCase();
+  const normalized = String(value || "")
+    .trim()
+    .toUpperCase();
   return (
     normalized === "DIS" ||
     normalized === DISCRETIONARY_DURATION_TYPE ||
@@ -219,9 +221,7 @@ const translateEntryType = (entryType, visaCode, t, purposes = []) => {
   if (isEmbassyDetermined(value)) {
     return translateEmbassyValue(t);
   }
-  return value
-    ? `${t(value.toLowerCase())} ${t("entryLabel")}`
-    : "—";
+  return value ? `${t(value.toLowerCase())} ${t("entryLabel")}` : "—";
 };
 const visaPurposeFromCode = (visa, purposes) => {
   const parsed = parseVisaCodeConfiguration(visa.visaTypeCode, { purposes });
@@ -244,11 +244,7 @@ const translateVisaFormat = (visa, t, purposes = []) => {
     ? parsed.visaFormat
     : visa.visaFormat || visa.visaClass;
   return format
-    ? t(
-        String(format).toUpperCase() === "E"
-          ? "electronicVisa"
-          : "stickerVisa",
-      )
+    ? t(String(format).toUpperCase() === "E" ? "electronicVisa" : "stickerVisa")
     : "—";
 };
 const translateAllowedStay = (visa, t, purposes = []) => {
@@ -264,7 +260,9 @@ const translateAllowedStay = (visa, t, purposes = []) => {
   const stayCode = stay.allowedStayCode || parsed?.allowedStayCode;
   const codeMatch = /^(\d+)([DMY])$/i.exec(String(stayCode || "").trim());
   const stayValue = stay.allowedStayValue ?? codeMatch?.[1];
-  const stayUnit = String(stay.allowedStayUnit || codeMatch?.[2] || "").toUpperCase();
+  const stayUnit = String(
+    stay.allowedStayUnit || codeMatch?.[2] || "",
+  ).toUpperCase();
   if (stayValue != null && stayUnit) {
     const unitKey =
       stayUnit === "D"
@@ -278,16 +276,14 @@ const translateAllowedStay = (visa, t, purposes = []) => {
   }
   const months = parsed?.complete
     ? parsed.allowedStayMonths
-    : visa.allowedStayMonths ?? parsed?.allowedStayMonths;
+    : (visa.allowedStayMonths ?? parsed?.allowedStayMonths);
   if (months != null && months !== "") {
     return `${months} ${t("months")}`;
   }
   const days = parsed?.complete
     ? parsed.allowedStayDays
-    : visa.allowedStayDays ?? parsed?.allowedStayDays;
-  return days == null || days === ""
-    ? "—"
-    : `${days} ${t("days")}`;
+    : (visa.allowedStayDays ?? parsed?.allowedStayDays);
+  return days == null || days === "" ? "—" : `${days} ${t("days")}`;
 };
 const CAMBODIA_FLAG = countryFlagAsset("KH");
 function Toast({ message, type, onClose }) {
@@ -469,7 +465,9 @@ function RequirementEditor({
             <option value="">{t("reqSelectDocumentSection")}</option>
             {DOCUMENT_CATEGORY_SECTIONS.map((option) => (
               <option key={option.key} value={option.key}>
-                {t(`documentCategory${option.key[0].toUpperCase()}${option.key.slice(1)}`)}
+                {t(
+                  `documentCategory${option.key[0].toUpperCase()}${option.key.slice(1)}`,
+                )}
               </option>
             ))}
           </select>
@@ -489,7 +487,9 @@ function RequirementEditor({
               <option value="">{t("reqSelectEmploymentSubcategory")}</option>
               {EMPLOYMENT_DOCUMENT_SUBCATEGORIES.map((subcategory) => (
                 <option key={subcategory.key} value={subcategory.key}>
-                  {t(`employmentSubcategory${subcategory.key[0].toUpperCase()}${subcategory.key.slice(1)}`)}
+                  {t(
+                    `employmentSubcategory${subcategory.key[0].toUpperCase()}${subcategory.key.slice(1)}`,
+                  )}
                 </option>
               ))}
             </select>
@@ -545,9 +545,7 @@ function RequirementEditor({
             >
               <div>
                 <h4>{t("reqTransactionReviewThresholds")}</h4>
-                <p>
-                  {t("reqTransactionReviewHelp")}
-                </p>
+                <p>{t("reqTransactionReviewHelp")}</p>
               </div>
               <div className="vreq-transaction-review-threshold-fields">
                 <Field label={t("reqMoneyInThreshold")}>
@@ -625,57 +623,59 @@ function RequirementEditor({
             />
           </Field>
         )}
-        {showApplicabilityConditions && <section
-          className="vreq-applicability-conditions"
-          aria-label={t("documentApplicability")}
-        >
-          <div>
-            <h4>{t("documentApplicability")}</h4>
-            <p>{t("documentApplicabilityDescription")}</p>
-          </div>
-          <Field label={t("gender")}>
-            <select
-              value={applicabilityConditions.gender || ""}
-              onChange={(event) =>
-                updateApplicabilityCondition("gender", event.target.value)
-              }
-            >
-              <option value="">{t("allApplicants")}</option>
-              <option value="male">{t("maleGender")}</option>
-              <option value="female">{t("femaleGender")}</option>
-            </select>
-          </Field>
-          <Field label={t("maritalStatus")}>
-            <select
-              value={applicabilityConditions.maritalStatus || ""}
-              onChange={(event) =>
-                updateApplicabilityCondition(
-                  "maritalStatus",
-                  event.target.value,
-                )
-              }
-            >
-              <option value="">{t("allApplicants")}</option>
-              <option value="single">{t("maritalSingle")}</option>
-              <option value="married">{t("maritalMarried")}</option>
-            </select>
-          </Field>
-          <Field label={t("previousTravelHistory")}>
-            <select
-              value={applicabilityConditions.previousTravelHistory || ""}
-              onChange={(event) =>
-                updateApplicabilityCondition(
-                  "previousTravelHistory",
-                  event.target.value,
-                )
-              }
-            >
-              <option value="">{t("allApplicants")}</option>
-              <option value="yes">{t("yes")}</option>
-              <option value="no">{t("no")}</option>
-            </select>
-          </Field>
-        </section>}
+        {showApplicabilityConditions && (
+          <section
+            className="vreq-applicability-conditions"
+            aria-label={t("documentApplicability")}
+          >
+            <div>
+              <h4>{t("documentApplicability")}</h4>
+              <p>{t("documentApplicabilityDescription")}</p>
+            </div>
+            <Field label={t("gender")}>
+              <select
+                value={applicabilityConditions.gender || ""}
+                onChange={(event) =>
+                  updateApplicabilityCondition("gender", event.target.value)
+                }
+              >
+                <option value="">{t("allApplicants")}</option>
+                <option value="male">{t("maleGender")}</option>
+                <option value="female">{t("femaleGender")}</option>
+              </select>
+            </Field>
+            <Field label={t("maritalStatus")}>
+              <select
+                value={applicabilityConditions.maritalStatus || ""}
+                onChange={(event) =>
+                  updateApplicabilityCondition(
+                    "maritalStatus",
+                    event.target.value,
+                  )
+                }
+              >
+                <option value="">{t("allApplicants")}</option>
+                <option value="single">{t("maritalSingle")}</option>
+                <option value="married">{t("maritalMarried")}</option>
+              </select>
+            </Field>
+            <Field label={t("previousTravelHistory")}>
+              <select
+                value={applicabilityConditions.previousTravelHistory || ""}
+                onChange={(event) =>
+                  updateApplicabilityCondition(
+                    "previousTravelHistory",
+                    event.target.value,
+                  )
+                }
+              >
+                <option value="">{t("allApplicants")}</option>
+                <option value="yes">{t("yes")}</option>
+                <option value="no">{t("no")}</option>
+              </select>
+            </Field>
+          </section>
+        )}
         <Field label="Requirement status">
           <select
             value={item.status || "ACTIVE"}
@@ -716,7 +716,9 @@ function RequirementEditor({
           </span>
           <span className="vreq-requirement-collapsed-section">
             {category
-              ? t(`documentCategory${category.key[0].toUpperCase()}${category.key.slice(1)}`)
+              ? t(
+                  `documentCategory${category.key[0].toUpperCase()}${category.key.slice(1)}`,
+                )
               : t("reqNoSectionSelected")}
             {item.category === "employment" && employmentSubcategory
               ? ` · ${t(`employmentSubcategory${employmentSubcategory.key[0].toUpperCase()}${employmentSubcategory.key.slice(1)}`)}`
@@ -785,7 +787,11 @@ function VisaFilterDropdown({ icon: Icon, label, value, options, onChange }) {
       className={`vreq-filter-dropdown${isOpen ? " is-open" : ""}`}
       ref={dropdownRef}
     >
-      <Icon className="vreq-filter-dropdown-icon" size={15} aria-hidden="true" />
+      <Icon
+        className="vreq-filter-dropdown-icon"
+        size={15}
+        aria-hidden="true"
+      />
       <button
         ref={triggerRef}
         type="button"
@@ -833,9 +839,7 @@ function VisaFilterDropdown({ icon: Icon, label, value, options, onChange }) {
                 {option.icon}
                 <span>{option.label}</span>
               </span>
-              {option.value === value && (
-                <Check size={15} aria-hidden="true" />
-              )}
+              {option.value === value && <Check size={15} aria-hidden="true" />}
             </button>
           ))}
         </div>
@@ -896,10 +900,12 @@ function CountryDropdown({
   const listboxId = useId();
   const options = useMemo(
     () =>
-      getVisaDestinationOptions(countries, visaType, language).map((country) => ({
-        ...country,
-        flagSrc: countryFlagAsset(country),
-      })),
+      getVisaDestinationOptions(countries, visaType, language).map(
+        (country) => ({
+          ...country,
+          flagSrc: countryFlagAsset(country),
+        }),
+      ),
     [countries, language, visaType],
   );
   const filteredOptions = useMemo(() => {
@@ -967,9 +973,7 @@ function CountryDropdown({
   const handleSearchKeyDown = (event) => {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      focusOption(
-        activeIndex + (event.key === "ArrowDown" ? 0 : -1),
-      );
+      focusOption(activeIndex + (event.key === "ArrowDown" ? 0 : -1));
     } else if (event.key === "Enter" && filteredOptions[activeIndex]) {
       event.preventDefault();
       selectCountry(filteredOptions[activeIndex]);
@@ -1047,9 +1051,7 @@ function CountryDropdown({
         disabled={disabled}
         className="vreq-country-select-trigger"
         aria-label={`${label}: ${
-          selectedCountry
-            ? selectedCountry.displayName
-            : placeholder
+          selectedCountry ? selectedCountry.displayName : placeholder
         }`}
         aria-haspopup="listbox"
         aria-expanded={isOpen}
@@ -1142,12 +1144,7 @@ function CountryDropdown({
   );
 }
 
-function VisaTypeDropdown({
-  value,
-  onChange,
-  error,
-  id = "vreq-visa-type",
-}) {
+function VisaTypeDropdown({ value, onChange, error, id = "vreq-visa-type" }) {
   const { t } = useTranslation();
   const [isOpen, setIsOpen] = useState(false);
   const dropdownRef = useRef(null);
@@ -1210,9 +1207,7 @@ function VisaTypeDropdown({
       focusOption(index + (event.key === "ArrowDown" ? 1 : -1));
     } else if (event.key === "Home" || event.key === "End") {
       event.preventDefault();
-      focusOption(
-        event.key === "Home" ? 0 : VISA_TYPE_OPTIONS.length - 1,
-      );
+      focusOption(event.key === "Home" ? 0 : VISA_TYPE_OPTIONS.length - 1);
     } else if (event.key === "Tab") {
       setIsOpen(false);
     }
@@ -1317,9 +1312,7 @@ function VisaTypeDropdown({
                   {t(option.descriptionKey)}
                 </span>
               </span>
-              {option.value === value && (
-                <Check size={15} aria-hidden="true" />
-              )}
+              {option.value === value && <Check size={15} aria-hidden="true" />}
             </button>
           ))}
         </div>
@@ -1617,7 +1610,9 @@ export default function PremiumRequirementsPage() {
           ...item,
           documentType,
           maxFiles:
-            documentType === "BANK_STATEMENT" ? item.maxFiles ?? 3 : undefined,
+            documentType === "BANK_STATEMENT"
+              ? (item.maxFiles ?? 3)
+              : undefined,
           category: classification.category,
           employmentSubcategory:
             classification.category === "employment"
@@ -1665,14 +1660,14 @@ export default function PremiumRequirementsPage() {
           : "";
     const restoredAllowedStayValue = useParsedConfiguration
       ? parsedConfiguration?.allowedStayValue
-      : visa.allowedStayValue ??
+      : (visa.allowedStayValue ??
         (legacyStayUnit
           ? Number(
               legacyStayUnit === "D"
                 ? visa.allowedStayDays
                 : visa.allowedStayMonths,
             )
-          : null);
+          : null));
     const restoredAllowedStayUnit = useParsedConfiguration
       ? parsedConfiguration?.allowedStayUnit
       : visa.allowedStayUnit ||
@@ -1870,7 +1865,9 @@ export default function PremiumRequirementsPage() {
         if (value == null || String(value).trim() === "") continue;
         const number = Number(value);
         if (!Number.isFinite(number) || number < 0) {
-          throw new Error(`${item.name}: ${field} must be a non-negative number.`);
+          throw new Error(
+            `${item.name}: ${field} must be a non-negative number.`,
+          );
         }
         documentConfiguration[field] = number;
       }
@@ -1961,9 +1958,7 @@ export default function PremiumRequirementsPage() {
       allowMultiple: Boolean(item.allowMultiple),
       status: item.status || "ACTIVE",
       documentType,
-      ...(documentType === "BANK_STATEMENT"
-        ? { maxFiles }
-        : {}),
+      ...(documentType === "BANK_STATEMENT" ? { maxFiles } : {}),
       category: item.category,
       employmentSubcategory:
         item.category === "employment" ? item.employmentSubcategory : null,
@@ -2180,10 +2175,7 @@ export default function PremiumRequirementsPage() {
     ) {
       notify(
         t("visaCodeCountryConflict", {
-          country: getCountryDisplayName(
-            detectedVisaCountry,
-            i18n.language,
-          ),
+          country: getCountryDisplayName(detectedVisaCountry, i18n.language),
         }),
         "error",
       );
@@ -2203,8 +2195,7 @@ export default function PremiumRequirementsPage() {
           ) ||
           (item.category === "employment" &&
             !EMPLOYMENT_DOCUMENT_SUBCATEGORIES.some(
-              (subcategory) =>
-                subcategory.key === item.employmentSubcategory,
+              (subcategory) => subcategory.key === item.employmentSubcategory,
             )),
       )
     ) {
@@ -2273,17 +2264,12 @@ export default function PremiumRequirementsPage() {
       const {
         configuration: parsedCodeConfiguration,
         parsed: parsedSavedCode,
-      } = applyVisaCodeToConfiguration(
-        visaCode,
-        visaForm,
-        purposeOptions,
-      );
+      } = applyVisaCodeToConfiguration(visaCode, visaForm, purposeOptions);
       const savedCode = parsedSavedCode?.canonicalCode || visaCode;
       const stayConfiguration = parsedSavedCode?.complete
         ? parsedCodeConfiguration
         : visaForm;
-      const savedAllowedStayType =
-        stayConfiguration.allowedStayType || "FIXED";
+      const savedAllowedStayType = stayConfiguration.allowedStayType || "FIXED";
       const savedAllowedStayUnit =
         stayConfiguration.allowedStayUnit ||
         (savedAllowedStayType === DISCRETIONARY_DURATION_TYPE
@@ -2328,9 +2314,7 @@ export default function PremiumRequirementsPage() {
         allowedStayMonths: legacyAllowedStayMonths,
         allowedStayType: savedAllowedStayType,
         durationType:
-          savedDurationCode === "DIS"
-            ? DISCRETIONARY_DURATION_TYPE
-            : "FIXED",
+          savedDurationCode === "DIS" ? DISCRETIONARY_DURATION_TYPE : "FIXED",
         validityDays:
           savedDurationCode === "DIS"
             ? null
@@ -2407,8 +2391,7 @@ export default function PremiumRequirementsPage() {
           persisted.required !== expected.required ||
           persisted.documentType !== expected.documentType ||
           persisted.category !== expected.category ||
-          persisted.employmentSubcategory !==
-            expected.employmentSubcategory ||
+          persisted.employmentSubcategory !== expected.employmentSubcategory ||
           JSON.stringify(persisted.applicabilityConditions || {}) !==
             JSON.stringify(expected.applicabilityConditions || {}) ||
           JSON.stringify(persisted.documentConfiguration || {}) !==
@@ -2424,9 +2407,8 @@ export default function PremiumRequirementsPage() {
       if (
         !reloadedVisa ||
         reloadedVisa.visa_type !== payload.visa_type ||
-        JSON.stringify(
-          reloadedVisa.applicantFieldConfiguration || [],
-        ) !== JSON.stringify(payload.applicantFieldConfiguration) ||
+        JSON.stringify(reloadedVisa.applicantFieldConfiguration || []) !==
+          JSON.stringify(payload.applicantFieldConfiguration) ||
         missingRequirement ||
         reloadedRequirements.length < requirementsPayload.length
       ) {
@@ -2438,9 +2420,7 @@ export default function PremiumRequirementsPage() {
       }
       resetForm();
       notify(
-        editingId
-          ? t("visaRequirementsUpdated")
-          : t("visaRequirementsCreated"),
+        editingId ? t("visaRequirementsUpdated") : t("visaRequirementsCreated"),
       );
     } catch (requestError) {
       const failedRequirement = requestError?.response?.data?.failedRequirement;
@@ -2621,10 +2601,7 @@ export default function PremiumRequirementsPage() {
 
         <form onSubmit={submitVisa}>
           <div className="vreq-field vreq-visa-type-field">
-            <label
-              className="vreq-visa-type-label"
-              htmlFor="vreq-visa-type"
-            >
+            <label className="vreq-visa-type-label" htmlFor="vreq-visa-type">
               <span>{t("visaTypeLabel")}</span>
               <span
                 className="vreq-visa-type-info"
@@ -3297,9 +3274,7 @@ export default function PremiumRequirementsPage() {
           >
             <header className="vreq-detail-header">
               <div>
-                <h2 id="vreq-detail-title">
-                  {displayVisaCode(selectedVisa)}
-                </h2>
+                <h2 id="vreq-detail-title">{displayVisaCode(selectedVisa)}</h2>
                 <p>
                   {getCountryDisplayName(
                     selectedCountry || {
@@ -3308,8 +3283,7 @@ export default function PremiumRequirementsPage() {
                     },
                     "en",
                   )}{" "}
-                  ·{" "}
-                  {translateVisaPurpose(selectedVisa, purposeOptions, t)}{" "}
+                  · {translateVisaPurpose(selectedVisa, purposeOptions, t)}{" "}
                   {t("visaLabel")}
                 </p>
               </div>
@@ -3327,11 +3301,7 @@ export default function PremiumRequirementsPage() {
                 {[
                   [
                     t("travelPurpose"),
-                    translateVisaPurpose(
-                      selectedVisa,
-                      purposeOptions,
-                      t,
-                    ),
+                    translateVisaPurpose(selectedVisa, purposeOptions, t),
                   ],
                   [
                     t("visaTypeLabel"),
@@ -3346,11 +3316,7 @@ export default function PremiumRequirementsPage() {
                   ],
                   [
                     t("allowedStay"),
-                    translateAllowedStay(
-                      selectedVisa,
-                      t,
-                      purposeOptions,
-                    ),
+                    translateAllowedStay(selectedVisa, t, purposeOptions),
                   ],
                   [
                     t("entryType"),
@@ -3422,8 +3388,13 @@ export default function PremiumRequirementsPage() {
                                     {" · "}
                                     Minimum balance: USD{" "}
                                     {Number(
-                                      item.documentConfiguration.minimumBalanceUsd,
-                                    ).toLocaleString(i18n.language === "kh" ? "km-KH" : "en-US")}
+                                      item.documentConfiguration
+                                        .minimumBalanceUsd,
+                                    ).toLocaleString(
+                                      i18n.language === "kh"
+                                        ? "km-KH"
+                                        : "en-US",
+                                    )}
                                   </>
                                 )}
                               {inferDocumentType(item) === "FIXED_DEPOSIT" &&
@@ -3432,8 +3403,13 @@ export default function PremiumRequirementsPage() {
                                   <>
                                     {" · Minimum USD "}
                                     {Number(
-                                      item.documentConfiguration.minimumDepositAmountUsd,
-                                    ).toLocaleString(i18n.language === "kh" ? "km-KH" : "en-US")}
+                                      item.documentConfiguration
+                                        .minimumDepositAmountUsd,
+                                    ).toLocaleString(
+                                      i18n.language === "kh"
+                                        ? "km-KH"
+                                        : "en-US",
+                                    )}
                                   </>
                                 )}
                             </small>
@@ -3524,9 +3500,7 @@ export default function PremiumRequirementsPage() {
             <span className="vreq-confirm-icon is-classification">
               <ShieldCheck size={21} />
             </span>
-            <h2 id="vreq-classification-title">
-              {t("classifyVisaTypeTitle")}
-            </h2>
+            <h2 id="vreq-classification-title">{t("classifyVisaTypeTitle")}</h2>
             <p id="vreq-classification-description">
               <strong>{classificationTarget.visaTypeCode}</strong>{" "}
               {t("classifyVisaTypeDescription")}
@@ -3538,10 +3512,7 @@ export default function PremiumRequirementsPage() {
                 void saveLegacyClassification();
               }}
             >
-              <label
-                className="vreq-field"
-                htmlFor="vreq-classification-type"
-              >
+              <label className="vreq-field" htmlFor="vreq-classification-type">
                 {t("visaTypeLabel")}
                 <VisaTypeDropdown
                   id="vreq-classification-type"

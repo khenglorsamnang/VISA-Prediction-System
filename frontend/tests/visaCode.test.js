@@ -200,6 +200,9 @@ test("VISA code separators normalize through the same token-aware parser", () =>
     "VISA-HK-TOU-SIN-V90D-30D-E-KHM",
     "VISA-HK | TOU | SIN | V90D | 30D | E | KHM",
     "VISA-HK | TOU | SIN-V90D-30D | E | FOR",
+    "visa-hk|tou|sin-v90d-30d|e|khm",
+    "VISA-HK / TOU / SIN / V 90 DAYS / 30 DAYS / E / KHM",
+    "VISA-HK / TOU / SIN-V 90-30D / E / KHM",
   ];
 
   for (const code of variants) {
@@ -220,6 +223,81 @@ test("VISA code separators normalize through the same token-aware parser", () =>
       `VISA-HK | TOU | SIN-V90D-30D | E | ${nationality}`,
       code,
     );
+  }
+});
+
+test("spaced duration units normalize only to supported canonical codes", () => {
+  const code = "visa-hk / tou / sin / v 90 days / 30 days / e / khm";
+  const { configuration, parsed } = applyVisaCodeToConfiguration(
+    code,
+    defaultVisa,
+    ["Tourist"],
+  );
+  assert.equal(parsed.complete, true);
+  assert.equal(parsed.durationCode, "90D");
+  assert.equal(parsed.allowedStayCode, "30D");
+  assert.equal(parsed.canonicalCode, "VISA-HK | TOU | SIN-V90D-30D | E | KHM");
+  assert.equal(configuration.visaTypeCode, parsed.canonicalCode);
+
+  const yearDuration = parseVisaCodeConfiguration(
+    "VISA-HK / TOU / SIN / V 1 YEAR / 2 MONTHS / E / KHM",
+  );
+  assert.equal(yearDuration.complete, true);
+  assert.equal(yearDuration.durationCode, "1Y");
+  assert.equal(yearDuration.allowedStayCode, "2M");
+
+  const unsupported = parseVisaCodeConfiguration(
+    "VISA-HK | TOU | SIN-V45 DAYS-30D | E | KHM",
+  );
+  assert.ok(unsupported.errors.includes("visaDuration"));
+
+  const missingStayUnit = parseVisaCodeConfiguration(
+    "VISA-HK | TOU | SIN-V90-30 | E | KHM",
+  );
+  assert.ok(missingStayUnit.errors.includes("allowedStay"));
+});
+
+test("365 days is recognized as the existing one-year duration in the form validation flow", () => {
+  const code = "VISA-CN | TOU | MUL-V365D-DIS | S | KHM";
+  const { configuration, parsed } = applyVisaCodeToConfiguration(
+    code,
+    defaultVisa,
+    ["Tourist"],
+  );
+  assert.equal(parsed.complete, true);
+  assert.equal(parsed.validity, "1 Year");
+  assert.equal(parsed.validityDays, 365);
+  assert.equal(parsed.durationCode, "1Y");
+  assert.equal(parsed.allowedStayType, "DISCRETIONARY");
+  assert.equal(
+    parsed.canonicalCode,
+    "VISA-CN | TOU | MUL-V1Y-DIS | S | KHM",
+  );
+  assert.equal(configuration.visaTypeCode, parsed.canonicalCode);
+  assert.equal(configuration.validity, "1 Year");
+  assert.deepEqual(
+    getVisaCodeConfigurationMismatch(code, configuration, {
+      purposes: ["Tourist"],
+    }),
+    [],
+  );
+  assert.equal(
+    getVisaCodeValidationError(code, [], "", { purposes: ["Tourist"] }),
+    null,
+  );
+
+  const compactVariation = parseVisaCodeConfiguration(
+    "visa-cn/tou/mul-v365days-dis/s/khm",
+  );
+  assert.equal(compactVariation.complete, true);
+  assert.equal(compactVariation.canonicalCode, parsed.canonicalCode);
+
+  for (const duration of ["V12M", "V999D"]) {
+    const unsupported = parseVisaCodeConfiguration(
+      `VISA-CN | TOU | MUL-${duration}-DIS | S | KHM`,
+    );
+    assert.ok(unsupported.errors.includes("visaDuration"), duration);
+    assert.equal(unsupported.canonicalCode, "", duration);
   }
 });
 
@@ -290,6 +368,61 @@ test("custom purpose sub-codes are free text and survive configuration edits", (
   );
   assert.equal(withoutSubCode.purposeSubCode, "");
   assert.equal(withoutSubCode.complete, true);
+});
+
+test("spaced business purpose sub-codes stay attached to the purpose during validation", () => {
+  const variants = [
+    "VISA-KH | BUS (E) | SIN-V90D-30D | E | FOR",
+    "visa-kh | bus    (E) | sin-v90d-30d | e | for",
+    "VISA-KH / BUS / (E) / SIN-V90D-30D / E / FOR",
+  ];
+  const canonical = "VISA-KH | BUS (E) | SIN-V90D-30D | E | FOR";
+
+  for (const code of variants) {
+    const parsed = parseVisaCodeConfiguration(code, {
+      purposes: ["Business"],
+    });
+    assert.equal(parsed.complete, true, code);
+    assert.equal(parsed.purposeCode, "BUS", code);
+    assert.equal(parsed.purposeSubCode, "E", code);
+    assert.equal(parsed.entryToken, "SIN", code);
+    assert.equal(parsed.durationCode, "90D", code);
+    assert.equal(parsed.allowedStayCode, "30D", code);
+    assert.equal(parsed.canonicalCode, canonical, code);
+  }
+
+  const { configuration } = applyVisaCodeToConfiguration(
+    variants[0],
+    defaultVisa,
+    ["Business"],
+  );
+  assert.equal(configuration.visaTypeCode, canonical);
+  assert.deepEqual(
+    getVisaCodeConfigurationMismatch(variants[0], configuration, {
+      purposes: ["Business"],
+    }),
+    [],
+  );
+  assert.equal(
+    getVisaCodeValidationError(variants[0], [], "", {
+      purposes: ["Business"],
+    }),
+    null,
+  );
+
+  const extraSegment = parseVisaCodeConfiguration(
+    "VISA-KH | BUS (E) | SIN-V90D-30D | E | FOR | EXTRA",
+    { purposes: ["Business"] },
+  );
+  assert.ok(extraSegment.errors.includes("codeFormat"));
+  assert.equal(extraSegment.canonicalCode, "");
+
+  const incomplete = parseVisaCodeConfiguration(
+    "VISA-KH | BUS (E) | SIN-V90D-30D | E",
+    { purposes: ["Business"] },
+  );
+  assert.equal(incomplete.complete, false);
+  assert.equal(incomplete.canonicalCode, "");
 });
 
 test("typing a complete code keeps the input text unchanged while parsing fields", () => {
@@ -862,6 +995,7 @@ test("country changes replace only the VISA country prefix", () => {
 
 test("duration codes normalize days and years", () => {
   assert.equal(durationCode("90 Days"), "90D");
+  assert.equal(durationCode("365 Days"), "1Y");
   assert.equal(durationCode("2 Years"), "2Y");
   assert.equal(durationCode("unknown"), "");
 });

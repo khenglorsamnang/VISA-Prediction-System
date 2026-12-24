@@ -85,7 +85,6 @@ export function DashboardPage({ profile = {} }) {
     },
   );
 
-
   const currentDashboardData = dashboardData;
   const dashboardError = error;
   const metrics = currentDashboardData.metrics || {};
@@ -187,7 +186,15 @@ export function DashboardPage({ profile = {} }) {
   ];
   return (
     <div className="mx-auto max-w-[1500px] space-y-5">
-      <header className="workspace-page-heading"><div><h1>{t("dashboard")}</h1><p>{t("dashboardDescription")}</p></div><Link className="workspace-primary" to="/applications">{t("newApplication")}</Link></header>
+      <header className="workspace-page-heading">
+        <div>
+          <h1>{t("dashboard")}</h1>
+          <p>{t("dashboardDescription")}</p>
+        </div>
+        <Link className="workspace-primary" to="/applications">
+          {t("newApplication")}
+        </Link>
+      </header>
 
       <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         {statCards.map(({ label, value, icon: Icon, style }) => (
@@ -259,12 +266,18 @@ export function DashboardPage({ profile = {} }) {
                         )
                       }
                       interval={4}
-                      tick={{ fontSize: 12, fill: "var(--workspace-chart-axis)" }}
+                      tick={{
+                        fontSize: 12,
+                        fill: "var(--workspace-chart-axis)",
+                      }}
                       stroke="var(--workspace-chart-axis)"
                     />
                     <YAxis
                       allowDecimals={false}
-                      tick={{ fontSize: 12, fill: "var(--workspace-chart-axis)" }}
+                      tick={{
+                        fontSize: 12,
+                        fill: "var(--workspace-chart-axis)",
+                      }}
                       stroke="var(--workspace-chart-axis)"
                     />
                     <Tooltip
@@ -490,12 +503,12 @@ export function DashboardPage({ profile = {} }) {
                     status === "APPROVED"
                       ? "bg-violet-100 text-violet-800"
                       : status === "VERIFIED"
-                      ? "bg-emerald-100 text-emerald-800"
-                      : status === "REJECTED"
-                        ? "bg-rose-100 text-rose-800"
-                        : status === "DRAFT"
-                          ? "bg-slate-100 text-slate-700"
-                          : "bg-blue-100 text-blue-800";
+                        ? "bg-emerald-100 text-emerald-800"
+                        : status === "REJECTED"
+                          ? "bg-rose-100 text-rose-800"
+                          : status === "DRAFT"
+                            ? "bg-slate-100 text-slate-700"
+                            : "bg-blue-100 text-blue-800";
                   return (
                     <tr key={id} className="hover:bg-slate-50">
                       <td className="px-4 py-3 text-xs text-slate-400">

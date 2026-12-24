@@ -152,7 +152,9 @@ export default function RequirementsPage() {
       setSelectedCountryId(response.data.country._id);
       setCountryForm({ name: "", isoCode: "", flag: "", nationality: "" });
       setEditingCountryId("");
-      setNotice(editingCountryId ? t("reqCountryUpdated") : t("reqCountryCreated"));
+      setNotice(
+        editingCountryId ? t("reqCountryUpdated") : t("reqCountryCreated"),
+      );
     } catch (requestError) {
       setError(
         requestError?.response?.data?.message || t("reqUnableSaveCountry"),
@@ -199,7 +201,9 @@ export default function RequirementsPage() {
       );
       setSelectedVisaTypeId(response.data.visaType._id);
       setEditingVisaTypeId("");
-      setNotice(t("reqVisaTypeSaved", { code: response.data.visaType.visaTypeCode }));
+      setNotice(
+        t("reqVisaTypeSaved", { code: response.data.visaType.visaTypeCode }),
+      );
     } catch (requestError) {
       setError(
         requestError?.response?.data?.message || t("reqUnableSaveVisaType"),
@@ -273,7 +277,9 @@ export default function RequirementsPage() {
       setVisaTypes((current) => [...current, response.data.visaType]);
       setSelectedVisaTypeId(response.data.visaType._id);
       setNotice(
-        t("reqDuplicatedRequirements", { count: response.data.copiedRequirementCount }),
+        t("reqDuplicatedRequirements", {
+          count: response.data.copiedRequirementCount,
+        }),
       );
     } catch (requestError) {
       setError(
@@ -326,8 +332,7 @@ export default function RequirementsPage() {
                 minFaceHeightRatio: Number(
                   requirementForm.photoMinFaceHeightRatio,
                 ),
-                manualReviewRequired:
-                  requirementForm.photoManualReviewRequired,
+                manualReviewRequired: requirementForm.photoManualReviewRequired,
               },
             }
           : {}),
@@ -363,7 +368,9 @@ export default function RequirementsPage() {
       });
       setError("");
       setNotice(
-        editingRequirementId ? t("reqRequirementUpdated") : t("reqRequirementAdded"),
+        editingRequirementId
+          ? t("reqRequirementUpdated")
+          : t("reqRequirementAdded"),
       );
     } catch (requestError) {
       setError(
@@ -375,14 +382,20 @@ export default function RequirementsPage() {
   };
 
   const deleteRequirement = async (requirement) => {
-    if (!window.confirm(t("reqConfirmDeleteRequirement", { name: requirement.name }))) return;
+    if (
+      !window.confirm(
+        t("reqConfirmDeleteRequirement", { name: requirement.name }),
+      )
+    )
+      return;
     try {
       const response = await api.delete(`/requirements/${requirement._id}`);
       await Promise.all([refreshRequirements(), refreshVisaTypes()]);
       setNotice(response.data.message || t("reqRequirementRemoved"));
     } catch (requestError) {
       setError(
-        requestError?.response?.data?.message || t("reqUnableDeleteRequirement"),
+        requestError?.response?.data?.message ||
+          t("reqUnableDeleteRequirement"),
       );
     }
   };
@@ -395,8 +408,7 @@ export default function RequirementsPage() {
       setHistory(response.data.versions || []);
     } catch (requestError) {
       setError(
-        requestError?.response?.data?.message ||
-          t("reqUnableLoadHistory"),
+        requestError?.response?.data?.message || t("reqUnableLoadHistory"),
       );
     }
   };
@@ -547,7 +559,8 @@ export default function RequirementsPage() {
                     setSelectedCountryId(country._id);
                   }}
                 >
-                  {country.flag} {getCountryDisplayName(country, "en")} ({country.isoCode})
+                  {country.flag} {getCountryDisplayName(country, "en")} (
+                  {country.isoCode})
                   {country.active ? "" : ` · ${t("inactive")}`}
                 </button>
                 <button
@@ -619,7 +632,9 @@ export default function RequirementsPage() {
           >
             {["Tourist", "Business", "Student", "Work", "Transit"].map(
               (item) => (
-                <option key={item} value={item}>{t(item.toLowerCase())}</option>
+                <option key={item} value={item}>
+                  {t(item.toLowerCase())}
+                </option>
               ),
             )}
           </select>
@@ -635,7 +650,9 @@ export default function RequirementsPage() {
             }
           >
             {["Single", "Double", "Multiple"].map((item) => (
-              <option key={item} value={item}>{t(item.toLowerCase())}</option>
+              <option key={item} value={item}>
+                {t(item.toLowerCase())}
+              </option>
             ))}
           </select>
           <select
@@ -748,12 +765,15 @@ export default function RequirementsPage() {
                   {item.visaTypeCode}
                 </span>
                 <span className="ml-2 text-sm text-slate-500">
-                  {getCountryDisplayName(item.destination, "en")} · {item.category} · {item.entryType} ·{" "}
+                  {getCountryDisplayName(item.destination, "en")} ·{" "}
+                  {item.category} · {item.entryType} ·{" "}
                   {item.applicantNationality}
                   {item.active ? "" : ` · ${t("archived")}`}
                 </span>
                 <span className="ml-2 rounded-full bg-slate-100 px-2 py-1 text-xs font-medium text-slate-700">
-                  {t("reqRequirementCount", { count: item.requirementCount || 0 })}
+                  {t("reqRequirementCount", {
+                    count: item.requirementCount || 0,
+                  })}
                 </span>
               </button>
               <div className="flex gap-2">
@@ -808,7 +828,10 @@ export default function RequirementsPage() {
         className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm md:grid-cols-3"
       >
         <h2 className="text-lg font-semibold text-slate-900 md:col-span-3">
-          {editingRequirementId ? t("reqEditRequirement") : t("reqAddRequirement")} ·{" "}
+          {editingRequirementId
+            ? t("reqEditRequirement")
+            : t("reqAddRequirement")}{" "}
+          ·{" "}
           {visaTypes.find((item) => item._id === selectedVisaTypeId)
             ?.visaTypeCode || t("reqSelectVisaTypeAbove")}
         </h2>
@@ -970,13 +993,7 @@ export default function RequirementsPage() {
             {[
               ["minPhotoWidth", t("reqMinimumWidthPixels"), 600, 1, 10000],
               ["minPhotoHeight", t("reqMinimumHeightPixels"), 600, 1, 10000],
-              [
-                "minPhotoSharpness",
-                t("reqMinimumClarityScore"),
-                50,
-                0,
-                10000,
-              ],
+              ["minPhotoSharpness", t("reqMinimumClarityScore"), 50, 0, 10000],
               ["minPhotoBrightness", t("reqMinimumBrightness"), 40, 0, 255],
               ["maxPhotoBrightness", t("reqMaximumBrightness"), 220, 0, 255],
               [
@@ -1000,7 +1017,11 @@ export default function RequirementsPage() {
                   type="number"
                   min={min}
                   max={max}
-                  step={field.includes("Ratio") || field.includes("Tolerance") ? 0.01 : 1}
+                  step={
+                    field.includes("Ratio") || field.includes("Tolerance")
+                      ? 0.01
+                      : 1
+                  }
                   aria-label={label}
                   className="w-full rounded-xl border border-slate-200 px-3 py-2"
                   value={requirementForm[field] ?? step}
@@ -1087,12 +1108,15 @@ export default function RequirementsPage() {
                   : t("reqNotSpecified")}
               </div>
               <div className="mt-1 text-sm text-slate-600">
-                {t("reqFormat")}: {item.acceptedFormats?.join(", ") || "PDF, JPG"}
-                {item.allowMultiple ? ` · ${t("reqMultipleFiles")}` : ` · ${t("reqOneFile")}`}
+                {t("reqFormat")}:{" "}
+                {item.acceptedFormats?.join(", ") || "PDF, JPG"}
+                {item.allowMultiple
+                  ? ` · ${t("reqMultipleFiles")}`
+                  : ` · ${t("reqOneFile")}`}
               </div>
               <div className="mt-1 text-sm text-slate-600">
                 {t("reqDisplayOrder")}: {item.displayOrder || 0} ·{" "}
-                {                item.status === "ARCHIVED" ? t("reqDisabled") : t("enabled")}
+                {item.status === "ARCHIVED" ? t("reqDisabled") : t("enabled")}
               </div>
               <div className="mt-3 flex gap-3 text-sm text-blue-700">
                 <button type="button" onClick={() => editRequirement(item)}>
@@ -1115,7 +1139,9 @@ export default function RequirementsPage() {
         </div>
         {history.length > 0 && (
           <div className="mt-4 rounded-xl bg-slate-50 p-4">
-            <h3 className="font-semibold">{t("reqRequirementVersionHistory")}</h3>
+            <h3 className="font-semibold">
+              {t("reqRequirementVersionHistory")}
+            </h3>
             {history.map((version) => (
               <div key={version._id} className="mt-2 text-sm text-slate-600">
                 {version.action} · {version.adminId || t("reqAdministrator")} ·{" "}

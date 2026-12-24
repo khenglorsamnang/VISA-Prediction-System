@@ -30,6 +30,7 @@ export const VISA_DESTINATIONS_BY_TYPE = Object.freeze({
     destination("UAE (Dubai)", "AE"),
     destination("Pakistan", "PK"),
     destination("Uzbekistan", "UZ"),
+    destination("Türkiye", "TR"),
   ]),
   FOREIGN_VISA: Object.freeze([
     destination("Cambodia", "KH"),
@@ -133,18 +134,20 @@ const COUNTRY_CODES_BY_OFFICIAL_NAME = Object.freeze({
 export const getSupportedCountriesForVisaType = (countries, visaType) => {
   const destinations =
     VISA_DESTINATIONS_BY_TYPE[
-    String(visaType || "")
-      .trim()
-      .toUpperCase()
+      String(visaType || "")
+        .trim()
+        .toUpperCase()
     ] || [];
   return destinations
     .filter(({ isoCode }) => isoCode)
     .map(({ isoCode }) =>
-    countries.find(
-      (country) =>
-        country.active !== false &&
-        String(country.isoCode || "").trim().toUpperCase() === isoCode,
-    ),
+      countries.find(
+        (country) =>
+          country.active !== false &&
+          String(country.isoCode || "")
+            .trim()
+            .toUpperCase() === isoCode,
+      ),
     )
     .filter(Boolean);
 };
@@ -152,27 +155,28 @@ export const getSupportedCountriesForVisaType = (countries, visaType) => {
 export const getSelectableCountriesForVisaType = (countries, visaType) => {
   const destinations =
     VISA_DESTINATIONS_BY_TYPE[
-    String(visaType || "")
-      .trim()
-      .toUpperCase()
+      String(visaType || "")
+        .trim()
+        .toUpperCase()
     ] || [];
 
   return destinations
     .map((item) => {
-    const country = countries.find(
-      (candidate) =>
-        candidate.active !== false &&
-        String(candidate.isoCode || "").trim().toUpperCase() ===
-          (item.isoCode || item.recordIsoCode),
-    );
-    if (!country) return null;
+      const country = countries.find(
+        (candidate) =>
+          candidate.active !== false &&
+          String(candidate.isoCode || "")
+            .trim()
+            .toUpperCase() === (item.isoCode || item.recordIsoCode),
+      );
+      if (!country) return null;
 
-    return {
-      ...country,
-      isoCode: item.isoCode || "",
-      destinationName: item.name,
-      isRegion: Boolean(item.isRegion),
-    };
+      return {
+        ...country,
+        isoCode: item.isoCode || "",
+        destinationName: item.name,
+        isRegion: Boolean(item.isRegion),
+      };
     })
     .filter(Boolean);
 };
@@ -190,9 +194,7 @@ export const getCountryDisplayName = (countryOrName, language = "en") => {
       "",
   ).trim();
   if (country.destinationName) {
-    return language === "kh"
-      ? KHMER_DESTINATION_NAMES[name] || name
-      : name;
+    return language === "kh" ? KHMER_DESTINATION_NAMES[name] || name : name;
   }
   const normalizedName = name.toLocaleLowerCase("en");
   const isoCode = String(
@@ -225,10 +227,7 @@ export const getCountryDisplayNameForVisaType = (
   if (country?.destinationName) {
     return getCountryDisplayName(country, language);
   }
-  const destination = getSelectableCountriesForVisaType(
-    [country],
-    visaType,
-  )[0];
+  const destination = getSelectableCountriesForVisaType([country], visaType)[0];
   return getCountryDisplayName(destination || country, language);
 };
 
@@ -243,10 +242,7 @@ export const getVisaDestinationOptions = (countries, visaType, language) =>
     ],
   }));
 
-export const getVisaDestinationFilterOptions = (
-  countries,
-  language = "en",
-) => {
+export const getVisaDestinationFilterOptions = (countries, language = "en") => {
   const destinations = new Map();
   Object.values(VISA_DESTINATIONS_BY_TYPE)
     .flat()
@@ -255,7 +251,9 @@ export const getVisaDestinationFilterOptions = (
       const countryCode = destination.isoCode || destination.recordIsoCode;
       const country = countries.find(
         (candidate) =>
-          String(candidate.isoCode || "").trim().toUpperCase() === countryCode,
+          String(candidate.isoCode || "")
+            .trim()
+            .toUpperCase() === countryCode,
       );
       destinations.set(destination.name, {
         value: destination.name,
@@ -282,8 +280,10 @@ export const visaMatchesDestination = (visa, destinationOption) => {
     return false;
   }
   const visaCountryId = visa?.countryId?._id || visa?.countryId;
-  return Boolean(destinationOption.countryId) &&
-    String(visaCountryId || "") === String(destinationOption.countryId);
+  return (
+    Boolean(destinationOption.countryId) &&
+    String(visaCountryId || "") === String(destinationOption.countryId)
+  );
 };
 
 export const getVisaDestinationForCountryId = (
@@ -302,7 +302,7 @@ export const resolveVisaCodeCountrySelection = (
   currentCountryId = "",
 ) => {
   const prefix = extractVisaCodeCountryCode(code);
-  if (!prefix) {
+  if (!prefix || prefix === "EU") {
     const destination = currentCountryId
       ? getVisaDestinationForCountryId(countries, visaType, currentCountryId)
       : null;
@@ -314,7 +314,7 @@ export const resolveVisaCodeCountrySelection = (
         : null,
       destination: destination || null,
       errorKey: "",
-      prefix: "",
+      prefix,
     };
   }
 
@@ -367,8 +367,7 @@ export const getNationalityCountryOptions = (language = "en") => {
   return Object.keys(isoCountries.getAlpha2Codes())
     .map((isoCode) => {
       const officialName = isoCountries.getName(isoCode, "en") || isoCode;
-      const name =
-        NATIONALITY_DISPLAY_NAME_OVERRIDES[isoCode] || officialName;
+      const name = NATIONALITY_DISPLAY_NAME_OVERRIDES[isoCode] || officialName;
       return {
         isoCode,
         name,

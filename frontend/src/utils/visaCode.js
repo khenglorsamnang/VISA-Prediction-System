@@ -10,6 +10,9 @@ const ISO_TO_VISA_CODE_ALIASES = Object.freeze({ GB: "UK" });
 export const DISCRETIONARY_DURATION_LABEL = "As determined by Embassy";
 export const DISCRETIONARY_DURATION_TYPE = "DISCRETIONARY";
 
+const normalizeDurationCode = (duration, unit) =>
+  duration === 365 && unit === "D" ? "1Y" : `${duration}${unit}`;
+
 export const getVisaCodeCountryPrefix = (country) => {
   const isoCode = String(country?.isoCode || country?.iso_code || "")
     .trim()
@@ -52,7 +55,7 @@ export const durationCode = (validity) => {
   const duration = Number(match[1]);
   if (!Number.isSafeInteger(duration) || duration < 1) return "";
   const unit = match[2].toUpperCase().startsWith("Y") ? "Y" : "D";
-  return `${duration}${unit}`;
+  return normalizeDurationCode(duration, unit);
 };
 
 const ENTRY_TYPES_BY_CODE = Object.freeze({
@@ -238,11 +241,14 @@ const parseDurationToken = (token) => {
       durationType: DISCRETIONARY_DURATION_TYPE,
     };
   }
-  const match = /^V?(\d+)([DY]?)$/i.exec(String(token || "").trim());
+  const match = /^V?(\d+)(D|DAYS?|Y|YEARS?)?$/i.exec(
+    String(token || "").trim(),
+  );
   if (!match) return null;
   const duration = Number(match[1]);
-  const unit = (match[2] || "D").toUpperCase();
-  const validityDays = duration * (unit === "Y" ? 365 : 1);
+  const inputUnit = (match[2] || "D").toUpperCase();
+  const inputUnitCode = inputUnit.startsWith("Y") ? "Y" : "D";
+  const validityDays = duration * (inputUnitCode === "Y" ? 365 : 1);
   if (
     !Number.isSafeInteger(duration) ||
     duration < 1 ||
@@ -250,21 +256,71 @@ const parseDurationToken = (token) => {
   ) {
     return null;
   }
+  const durationCode = normalizeDurationCode(duration, inputUnitCode);
+  const normalizedDuration = Number(durationCode.slice(0, -1));
+  const unit = durationCode.endsWith("Y") ? "Y" : "D";
   return {
-    validity: `${duration} ${
+    validity: `${normalizedDuration} ${
       unit === "Y"
-        ? duration === 1
+        ? normalizedDuration === 1
           ? "Year"
           : "Years"
-        : duration === 1
+        : normalizedDuration === 1
           ? "Day"
           : "Days"
     }`,
     validityDays,
     durationUnit: unit,
-    durationCode: `${duration}${unit}`,
+    durationCode,
     durationType: "FIXED",
   };
+};
+
+const DURATION_UNIT_ALIASES = Object.freeze({
+  D: "D",
+  DAY: "D",
+  DAYS: "D",
+  M: "M",
+  MONTH: "M",
+  MONTHS: "M",
+  Y: "Y",
+  YEAR: "Y",
+  YEARS: "Y",
+});
+
+const normalizeSpacedDurationSegments = (segments) => {
+  const normalized = [...segments];
+  for (const index of [1, 2]) {
+    let numberIndex = index;
+    let prefix = "";
+    if (index === 1 && normalized[index] === "V") {
+      prefix = "V";
+      numberIndex += 1;
+    }
+
+    const match =
+      index === 1
+        ? /^(V?)(\d+)$/i.exec(normalized[numberIndex] || "")
+        : /^(\d+)$/.exec(normalized[numberIndex] || "");
+    if (!match) continue;
+    if (match.length === 3) prefix += match[1].toUpperCase();
+
+    const unitIndex = numberIndex + 1;
+    const unit = DURATION_UNIT_ALIASES[
+      String(normalized[unitIndex] || "").toUpperCase()
+    ];
+    if (!unit) {
+      if (index === 1 && normalized[index] === "V") {
+        normalized[index] = `V${match[match.length - 1]}`;
+        normalized.splice(index + 1, 1);
+      }
+      continue;
+    }
+
+    normalized[index] = `${prefix}${match[match.length - 1]}${unit}`;
+    normalized.splice(index + 1, unitIndex - index);
+  }
+  return normalized;
 };
 
 const createParseResult = (format, countryCode = "") => ({
@@ -356,7 +412,14 @@ const parseFlexibleStructuredCode = (value, options = {}) => {
   const rawTokens = remainder.split(/[\s|/,;-]+/).filter(Boolean);
   const tokens = rawTokens.map((token) => token.toUpperCase());
   const firstToken = tokens[0] || "";
-  const firstPurposeToken = parsePurposeToken(rawTokens[0]);
+  const hasSpacedPurposeSubCode =
+    /^[A-Z0-9]{3}$/i.test(rawTokens[0] || "") &&
+    /^\([A-Z0-9]+\)$/i.test(rawTokens[1] || "");
+  const purposeTokenCount = hasSpacedPurposeSubCode ? 2 : 1;
+  const firstPurposeValue = hasSpacedPurposeSubCode
+    ? `${rawTokens[0]} ${rawTokens[1]}`
+    : rawTokens[0];
+  const firstPurposeToken = parsePurposeToken(firstPurposeValue);
   const firstPurposeCode = firstPurposeToken.purposeCode;
   const hasConfiguredPurpose =
     Array.isArray(options.purposes) &&
@@ -411,8 +474,10 @@ const parseFlexibleStructuredCode = (value, options = {}) => {
     (hasExplicitFieldSeparator &&
       !firstIsEntry &&
       /^[A-Z0-9]{2,3}$/.test(firstPurposeCode));
-  let segmentTokens = hasPurpose ? tokens.slice(1) : [...tokens];
-  let rawSegmentTokens = hasPurpose ? rawTokens.slice(1) : [...rawTokens];
+  let segmentTokens = hasPurpose ? tokens.slice(purposeTokenCount) : [...tokens];
+  let rawSegmentTokens = hasPurpose
+    ? rawTokens.slice(purposeTokenCount)
+    : [...rawTokens];
 
   if (hasPurpose) {
     if (/^[A-Z0-9]{3}$/.test(firstPurposeCode)) {
@@ -456,6 +521,8 @@ const parseFlexibleStructuredCode = (value, options = {}) => {
       rawSegmentTokens = rawSegmentTokens.slice(1);
     }
   }
+
+  segmentTokens = normalizeSpacedDurationSegments(segmentTokens);
 
   const [entryToken, durationToken, stayToken, formatToken, nationalityToken, ...extraTokens] =
     segmentTokens;

@@ -23,6 +23,17 @@ _DURATION_CODES = {
     "10Y",
     "DIS",
 }
+_DURATION_UNIT_ALIASES = {
+    "D": "D",
+    "DAY": "D",
+    "DAYS": "D",
+    "M": "M",
+    "MONTH": "M",
+    "MONTHS": "M",
+    "Y": "Y",
+    "YEAR": "Y",
+    "YEARS": "Y",
+}
 _LEGACY_ALLOWED_STAY_MONTHS = {1, 2, 3, 6}
 _SEPARATORS = re.compile(r"[\s|/,;-]+")
 _CATEGORY_CODE = re.compile(r"[^A-Z0-9]")
@@ -33,7 +44,9 @@ def _purpose_code(value: Any) -> str:
 
 
 def _purpose_token(value: str) -> tuple[str, str]:
-    match = re.fullmatch(r"([A-Z0-9]{3})\(([A-Z0-9]+)\)", value, re.IGNORECASE)
+    match = re.fullmatch(
+        r"([A-Z0-9]{3})\s*\(([A-Z0-9]+)\)", value, re.IGNORECASE
+    )
     if match:
         return match.group(1).upper(), match.group(2)
     return value.upper(), ""
@@ -58,13 +71,17 @@ def _custom_purpose_subcode(value: str) -> str:
 
 
 def _duration(token: str) -> tuple[str, str] | None:
+    token = token.upper()
     if token == "DIS":
         return "DIS", "As determined by Embassy"
-    match = re.fullmatch(r"V?(\d+)(D|Y)?", token)
+    match = re.fullmatch(r"V?(\d+)(D|DAYS?|Y|YEARS?)?", token)
     if not match:
         return None
     number = int(match.group(1))
-    unit = match.group(2) or "D"
+    input_unit = (match.group(2) or "D").upper()
+    unit = "Y" if input_unit.startswith("Y") else "D"
+    if number == 365 and unit == "D":
+        number, unit = 1, "Y"
     code = f"{number}{unit}"
     if code not in _DURATION_CODES:
         return None
@@ -101,6 +118,45 @@ def _allowed_stay(token: str) -> dict[str, Any] | None:
         "allowedStayMonths": value if unit == "M" else None,
         "allowedStayType": "FIXED",
     }
+
+
+def _normalize_spaced_duration_segments(segments: list[str]) -> list[str]:
+    normalized = list(segments)
+    for index in (1, 2):
+        if index >= len(normalized):
+            continue
+        number_index = index
+        prefix = ""
+        if index == 1 and normalized[index] == "V":
+            prefix = "V"
+            number_index += 1
+        if number_index >= len(normalized):
+            continue
+        pattern = r"(V?)(\d+)" if index == 1 else r"(\d+)"
+        match = re.fullmatch(pattern, normalized[number_index])
+        if not match:
+            continue
+        if index == 1:
+            prefix += match.group(1).upper()
+            number = match.group(2)
+        else:
+            number = match.group(1)
+
+        unit_index = number_index + 1
+        if unit_index >= len(normalized):
+            if index == 1 and normalized[index] == "V":
+                normalized[index] = f"V{number}"
+                del normalized[index + 1]
+            continue
+        unit = _DURATION_UNIT_ALIASES.get(normalized[unit_index].upper())
+        if not unit:
+            if index == 1 and normalized[index] == "V":
+                normalized[index] = f"V{number}"
+                del normalized[index + 1]
+            continue
+        normalized[index] = f"{prefix}{number}{unit}"
+        del normalized[index + 1 : unit_index + 1]
+    return normalized
 
 
 def parse_visa_code(
@@ -147,7 +203,18 @@ def parse_visa_code(
         _purpose_code(purpose) for purpose in purposes if _purpose_code(purpose)
     }
     first = tokens[0]
-    first_purpose, inline_subcode = _purpose_token(raw_tokens[0])
+    has_spaced_purpose_subcode = (
+        len(raw_tokens) > 1
+        and re.fullmatch(r"[A-Z0-9]{3}", raw_tokens[0], re.IGNORECASE)
+        and re.fullmatch(r"\([A-Z0-9]+\)", raw_tokens[1], re.IGNORECASE)
+    )
+    purpose_token_count = 2 if has_spaced_purpose_subcode else 1
+    first_purpose_value = (
+        f"{raw_tokens[0]} {raw_tokens[1]}"
+        if has_spaced_purpose_subcode
+        else raw_tokens[0]
+    )
+    first_purpose, inline_subcode = _purpose_token(first_purpose_value)
     has_explicit_field_separator = bool(
         re.search(r"[\s|/,;]", raw_remainder)
     )
@@ -167,8 +234,12 @@ def parse_visa_code(
         and first_purpose not in _ENTRY_CODES
         and re.fullmatch(r"[A-Z0-9]{2,3}", first_purpose)
     )
-    segments = tokens[1:] if has_purpose else list(tokens)
-    raw_segments = raw_tokens[1:] if has_purpose else list(raw_tokens)
+    segments = tokens[purpose_token_count:] if has_purpose else list(tokens)
+    raw_segments = (
+        raw_tokens[purpose_token_count:]
+        if has_purpose
+        else list(raw_tokens)
+    )
     if has_purpose:
         if re.fullmatch(r"[A-Z0-9]{3}", first_purpose):
             result["purposeCode"] = first_purpose
@@ -198,6 +269,7 @@ def parse_visa_code(
             segments = segments[1:]
             raw_segments = raw_segments[1:]
 
+    segments = _normalize_spaced_duration_segments(segments)
     expected = segments[:5]
     extra = segments[5:]
     if extra:
@@ -291,6 +363,12 @@ def normalize_visa_code_payload(payload: dict[str, Any]) -> str | None:
     if not parsed or not parsed["structured"]:
         return None
     if parsed["errors"]:
+        if parsed["errors"][0] == "visaDuration":
+            return (
+                "VISA duration is unsupported or ambiguous. Please enter "
+                "a supported value: V30D, V60D, V90D, V180D, V1Y, V2Y, "
+                "V5Y, V10Y, or DIS."
+            )
         return f"VISA code has an invalid {parsed['errors'][0]} segment"
     if parsed["structured"] and not parsed["complete"]:
         return "VISA code structure is incomplete"

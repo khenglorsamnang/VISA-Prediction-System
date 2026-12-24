@@ -32,9 +32,7 @@ export default function RequirementScoringFields({ item, onChange }) {
         </select>
       </label>
       <label>
-        {mode === "DYNAMIC"
-          ? t("minimumEarnedPoints")
-          : t("fixedAllocation")}
+        {mode === "DYNAMIC" ? t("minimumEarnedPoints") : t("fixedAllocation")}
         <input
           type="number"
           min="0"

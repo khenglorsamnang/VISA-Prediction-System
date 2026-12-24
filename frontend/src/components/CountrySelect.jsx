@@ -302,7 +302,10 @@ export default function CountrySelect({
                 </div>
               ))}
               {filteredOptions.length === 0 && (
-                <div role="status" className="px-3 py-4 text-center text-sm text-slate-500">
+                <div
+                  role="status"
+                  className="px-3 py-4 text-center text-sm text-slate-500"
+                >
                   {noResultsLabel}
                 </div>
               )}

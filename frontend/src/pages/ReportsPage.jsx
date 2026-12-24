@@ -1,10 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import {
-  ArrowDownToLine,
-  ArrowRight,
-  Search,
-  Trash2,
-} from "lucide-react";
+import { ArrowDownToLine, ArrowRight, Search, Trash2 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { deleteReportOptimistically } from "./reportDelete";

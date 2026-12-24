@@ -252,6 +252,7 @@ test("VISA destination options match the exact categories and requested order", 
     "UAE (Dubai)",
     "Pakistan",
     "Uzbekistan",
+    "Türkiye",
   ];
   const foreignNames = [
     "Cambodia",
@@ -277,7 +278,7 @@ test("VISA destination options match the exact categories and requested order", 
     "India",
     "Indonesia",
   ];
-  assert.equal(khmerOptions.length, 16);
+  assert.equal(khmerOptions.length, 17);
   assert.equal(foreignOptions.length, 22);
   assert.equal(foreignSelectableCountries.length, 22);
   assert.deepEqual(
@@ -290,12 +291,15 @@ test("VISA destination options match the exact categories and requested order", 
   );
   assert.equal(
     new Set(khmerOptions.map(({ destinationName }) => destinationName)).size,
-    16,
+    17,
   );
   assert.equal(
     new Set(foreignOptions.map(({ destinationName }) => destinationName)).size,
     22,
   );
+  const turkiyeOption = khmerOptions.find(({ isoCode }) => isoCode === "TR");
+  assert.equal(turkiyeOption?.displayName, "Türkiye");
+  assert.ok(flagAssets.has(turkiyeOption?.isoCode));
   assert.deepEqual(
     khmerOptions.map(({ isoCode }) => isoCode),
     SUPPORTED_COUNTRY_CODES_BY_VISA_TYPE.KHMER_VISA,
@@ -304,7 +308,7 @@ test("VISA destination options match the exact categories and requested order", 
     foreignCountries.map(({ isoCode }) => isoCode),
     SUPPORTED_COUNTRY_CODES_BY_VISA_TYPE.FOREIGN_VISA,
   );
-  assert.equal(khmerCountries.length, 16);
+  assert.equal(khmerCountries.length, 17);
   assert.equal(foreignCountries.length, 21);
   for (const [name, isoCode] of [
     ["India", "IN"],
@@ -444,6 +448,7 @@ test("VISA destination options match the exact categories and requested order", 
     Taiwan: "តៃវ៉ាន់",
     Thailand: "ថៃ",
     Turkey: "តួកគី",
+    Türkiye: "Türkiye",
     "UAE (Dubai)": "អេមីរ៉ាតអារ៉ាប់រួម (ឌូបៃ)",
     "United Kingdom": "ចក្រភពអង់គ្លេស",
     "United States": "សហរដ្ឋអាមេរិក",
@@ -527,6 +532,7 @@ test("directory country filter contains only unique configured destinations", ()
     "UAE (Dubai)",
     "Pakistan",
     "Uzbekistan",
+    "Türkiye",
     "Cambodia",
     "Vietnam",
     "Thailand",
@@ -542,7 +548,7 @@ test("directory country filter contains only unique configured destinations", ()
     options.map(({ value }) => value),
     names,
   );
-  assert.equal(new Set(options.map(({ value }) => value)).size, 25);
+  assert.equal(new Set(options.map(({ value }) => value)).size, 26);
   assert.equal(
     options.find(({ value }) => value === "Schengen")?.isRegion,
     true,
@@ -654,6 +660,21 @@ test("VISA code and selected country stay synchronized within the VISA type", ()
       );
     }
   }
+
+  const turkiyeKhmer = resolve("VISA-TR", "KHMER_VISA");
+  assert.equal(turkiyeKhmer.country?.isoCode, "TR");
+  assert.equal(turkiyeKhmer.destination?.destinationName, "Türkiye");
+  assert.equal(turkiyeKhmer.errorKey, "");
+
+  const turkeyForeign = resolve("VISA-TR", "FOREIGN_VISA");
+  assert.equal(turkeyForeign.destination?.destinationName, "Turkey");
+
+  const standaloneEu = resolve(
+    "VISA-EU | SVS(C) | DIS-DIS-DIS | S | KHM",
+    "FOREIGN_VISA",
+  );
+  assert.equal(standaloneEu.prefix, "EU");
+  assert.equal(standaloneEu.errorKey, "");
 
   const unknownPrefix = resolve("VISA-XX", "FOREIGN_VISA", "JP");
   assert.equal(unknownPrefix.destination, null);

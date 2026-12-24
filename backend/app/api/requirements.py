@@ -951,7 +951,7 @@ async def recalculate_application_requirements(
     application_id: str,
     payload: dict[str, Any],
     database: AsyncDatabase = Depends(get_mongo_database),
-    principal: dict[str, str] = Depends(require_roles("ADMIN", "STAFF")),
+    principal: dict[str, str] = Depends(require_roles("ADMIN")),
 ) -> JSONResponse:
     reason = str(payload.get("reason") or "").strip()
     if len(reason) < 5:

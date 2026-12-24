@@ -279,20 +279,19 @@ export default function ApplicationsPage() {
       setDocuments([]);
       setVerificationResult(null);
       try {
-        const [
-          applicationResponse,
-          requirementsResponse,
-          documentsResponse,
-        ] = await Promise.all([
-          api.get(`/applications/${encodeURIComponent(application._id)}`),
-          api.get("/requirements", {
-            params: {
-              visaTypeId: application.visaType || application.visaTypeId,
-              countryId: application.countryId,
-            },
-          }),
-          api.get("/documents", { params: { applicationId: application._id } }),
-        ]);
+        const [applicationResponse, requirementsResponse, documentsResponse] =
+          await Promise.all([
+            api.get(`/applications/${encodeURIComponent(application._id)}`),
+            api.get("/requirements", {
+              params: {
+                visaTypeId: application.visaType || application.visaTypeId,
+                countryId: application.countryId,
+              },
+            }),
+            api.get("/documents", {
+              params: { applicationId: application._id },
+            }),
+          ]);
         const currentApplication =
           applicationResponse.data.application || application;
         const pinned =
@@ -498,8 +497,7 @@ export default function ApplicationsPage() {
       } catch (requestError) {
         if (!active) return;
         setError(
-          requestError?.response?.data?.message ||
-            t("unableLoadChecklist"),
+          requestError?.response?.data?.message || t("unableLoadChecklist"),
         );
         timer.current = window.setTimeout(refreshSubmissionStatus, 3000);
       }
@@ -510,11 +508,7 @@ export default function ApplicationsPage() {
       active = false;
       window.clearTimeout(timer.current);
     };
-  }, [
-    selectedApplication?._id,
-    selectedApplication?.verificationJobStatus,
-    t,
-  ]);
+  }, [selectedApplication?._id, selectedApplication?.verificationJobStatus, t]);
 
   const uploadFile = async (
     requirement,
@@ -780,7 +774,11 @@ export default function ApplicationsPage() {
           }
           onViewDocument={(applicationId, documentId) => {
             const target = `/applications/${encodeURIComponent(applicationId)}/results`;
-            navigate(documentId ? `${target}?documentId=${encodeURIComponent(documentId)}` : target);
+            navigate(
+              documentId
+                ? `${target}?documentId=${encodeURIComponent(documentId)}`
+                : target,
+            );
           }}
           onVisaTypeChange={() => {
             verificationGeneration.current += 1;
@@ -873,13 +871,12 @@ export default function ApplicationsPage() {
               },
               {
                 label: t("destination"),
-                value:
-                  getCountryDisplayName(
-                    selectedApplication.destination ||
-                      selectedVisaType?.destination ||
-                      "—",
-                    "en",
-                  ),
+                value: getCountryDisplayName(
+                  selectedApplication.destination ||
+                    selectedVisaType?.destination ||
+                    "—",
+                  "en",
+                ),
                 detail:
                   selectedVisaType?.name ||
                   selectedApplication.visaCategory ||
@@ -1096,7 +1093,6 @@ export default function ApplicationsPage() {
             {t("applicationNotFound")}
           </p>
         )}
-
     </div>
   );
 }

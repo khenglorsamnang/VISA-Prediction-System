@@ -53,10 +53,7 @@ export default function UsersPage({ profile = {} }) {
       if (!active) return;
       setActivityUsers(
         Object.fromEntries(
-          users.map((user) => [
-            String(user._id || user.email),
-            user,
-          ]),
+          users.map((user) => [String(user._id || user.email), user]),
         ),
       );
     });
@@ -253,7 +250,9 @@ export default function UsersPage({ profile = {} }) {
                   <tr key={id} className="hover:bg-slate-50">
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-2">
-                        <span className={`messenger-avatar-frame is-${presence}`}>
+                        <span
+                          className={`messenger-avatar-frame is-${presence}`}
+                        >
                           {activity.avatarDataUrl || user.avatarDataUrl ? (
                             <img
                               className="h-9 w-9 rounded-full object-cover"
@@ -262,17 +261,23 @@ export default function UsersPage({ profile = {} }) {
                             />
                           ) : (
                             <span className="grid h-9 w-9 place-items-center rounded-full bg-slate-100 text-slate-500">
-                              {(user.fullName || user.name || "?").charAt(0).toUpperCase()}
+                              {(user.fullName || user.name || "?")
+                                .charAt(0)
+                                .toUpperCase()}
                             </span>
                           )}
-                          <span className={`messenger-avatar-status is-${presence}`} />
+                          <span
+                            className={`messenger-avatar-status is-${presence}`}
+                          />
                         </span>
                         <p className="font-semibold text-slate-900">
                           {user.fullName || user.name || "—"}
                         </p>
                       </div>
                     </td>
-                    <td className="px-4 py-3 text-slate-600">{user.email || "—"}</td>
+                    <td className="px-4 py-3 text-slate-600">
+                      {user.email || "—"}
+                    </td>
                     <td className="px-4 py-3">
                       <select
                         value={draft.role}
@@ -359,7 +364,10 @@ export default function UsersPage({ profile = {} }) {
           </table>
         </div>
         <div className="border-t border-slate-100 px-4 py-3 text-xs text-slate-500">
-          {t("usersShown", { shown: filteredUsers.length, total: users.length })}
+          {t("usersShown", {
+            shown: filteredUsers.length,
+            total: users.length,
+          })}
         </div>
       </section>
     </div>

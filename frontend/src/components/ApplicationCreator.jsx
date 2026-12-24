@@ -713,11 +713,7 @@ function ApplicationVisaTypeDropdown({
             className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-slate-500 hover:bg-slate-100"
             onClick={() => setIsOpen(false)}
           >
-            <ChevronDown
-              size={17}
-              aria-hidden="true"
-              className="rotate-180"
-            />
+            <ChevronDown size={17} aria-hidden="true" className="rotate-180" />
           </button>
         </div>
       ) : (
@@ -830,8 +826,12 @@ function ApplicationVisaTypeDropdown({
 
 const getAllowedStaySummary = (visaType, t) => {
   if (!visaType) return "";
-  const stayCode = String(visaType.allowedStayCode || "").trim().toUpperCase();
-  const stayUnit = String(visaType.allowedStayUnit || "").trim().toUpperCase();
+  const stayCode = String(visaType.allowedStayCode || "")
+    .trim()
+    .toUpperCase();
+  const stayUnit = String(visaType.allowedStayUnit || "")
+    .trim()
+    .toUpperCase();
   if (
     stayCode === "DIS" ||
     stayUnit === "EMBASSY_DETERMINED" ||
@@ -897,8 +897,7 @@ export default function ApplicationCreator({
   const [applicant, setApplicant] = useState(EMPTY_APPLICANT);
   const [dateOfBirthDraft, setDateOfBirthDraft] = useState("");
   const [dateOfBirthError, setDateOfBirthError] = useState("");
-  const [dateOfBirthCalendarOpen, setDateOfBirthCalendarOpen] =
-    useState(false);
+  const [dateOfBirthCalendarOpen, setDateOfBirthCalendarOpen] = useState(false);
   const [customApplicantData, setCustomApplicantData] = useState({});
   const [employmentTypeSelection, setEmploymentTypeSelection] = useState(null);
   const [applicantFieldConfiguration, setApplicantFieldConfiguration] =
@@ -992,12 +991,7 @@ export default function ApplicationCreator({
       previousTravelHistory,
       age: calculateApplicantAge(applicant.dateOfBirth),
     }),
-    [
-      applicant.dateOfBirth,
-      gender,
-      maritalStatus,
-      previousTravelHistory,
-    ],
+    [applicant.dateOfBirth, gender, maritalStatus, previousTravelHistory],
   );
   const documentConditionFields = useMemo(
     () =>
@@ -1011,7 +1005,8 @@ export default function ApplicationCreator({
   // server-filtered response can be stale while the next request is pending,
   // which briefly shows documents for the previous applicant answers.
   const conditionFilteredRequirements = useMemo(
-    () => applicableDocumentRequirements(requirements, applicantConditionValues),
+    () =>
+      applicableDocumentRequirements(requirements, applicantConditionValues),
     [applicantConditionValues, requirements],
   );
   const hasApplicableEmploymentRequirements = useMemo(
@@ -1117,9 +1112,7 @@ export default function ApplicationCreator({
     returnDate,
     ...(requestsGender ? [gender] : []),
     ...(requestsMaritalStatus ? [maritalStatus] : []),
-    ...(requestsPreviousTravelHistory
-      ? [previousTravelHistory]
-      : []),
+    ...(requestsPreviousTravelHistory ? [previousTravelHistory] : []),
   ];
   const visaCompletion = Math.round(
     (visaFields.filter(Boolean).length / visaFields.length) * 100,
@@ -1226,7 +1219,7 @@ export default function ApplicationCreator({
             const value =
               field === "nationality"
                 ? normalizeNationalityCountryCode(customer[field] ?? "")
-                : customer[field] ?? "";
+                : (customer[field] ?? "");
             return [field, value];
           }),
         )
@@ -3147,7 +3140,9 @@ export default function ApplicationCreator({
           {steps.map((step, index) => {
             const isActive = activeStep === index;
             const isComplete =
-              index === 2 ? reviewSummary.documentsComplete : activeStep > index;
+              index === 2
+                ? reviewSummary.documentsComplete
+                : activeStep > index;
             return (
               <button
                 key={step.key}
@@ -3156,9 +3151,7 @@ export default function ApplicationCreator({
                 disabled={creatingDraft || submitting || activeUploadCount > 0}
                 onClick={() => goToStep(index)}
                 className={`group relative flex min-h-12 items-center gap-2 rounded-lg px-2 py-2 text-left transition sm:px-3 ${
-                  isActive
-                    ? ""
-                    : "hover:bg-slate-50"
+                  isActive ? "" : "hover:bg-slate-50"
                 }`}
               >
                 {index > 0 && (
@@ -3213,7 +3206,8 @@ export default function ApplicationCreator({
                     ["email", "emailTitle", "email"],
                     ["phone", "phoneTitle", "tel"],
                   ].map(([field, label, type]) => {
-                    const isRequired = REQUIRED_APPLICANT_FIELDS.includes(field);
+                    const isRequired =
+                      REQUIRED_APPLICANT_FIELDS.includes(field);
                     return (
                       <label
                         key={field}
@@ -3269,12 +3263,8 @@ export default function ApplicationCreator({
                                   normalizeDateDigits(dateOfBirthDraft),
                                   i18n.language,
                                 )}
-                                onFocus={() =>
-                                  setDateOfBirthCalendarOpen(true)
-                                }
-                                onClick={() =>
-                                  setDateOfBirthCalendarOpen(true)
-                                }
+                                onFocus={() => setDateOfBirthCalendarOpen(true)}
+                                onClick={() => setDateOfBirthCalendarOpen(true)}
                                 onChange={(event) =>
                                   updateDateInput(
                                     event,
@@ -3343,10 +3333,7 @@ export default function ApplicationCreator({
                                 }}
                               />
                             </div>
-                            <span
-                              id="date-of-birth-format"
-                              className="sr-only"
-                            >
+                            <span id="date-of-birth-format" className="sr-only">
                               {dateFormatHint}
                             </span>
                             {dateOfBirthError && (
@@ -4411,17 +4398,27 @@ export default function ApplicationCreator({
                       </section>
                     ))}
                   </div>
-                  {(application?.applicableFinancialInstructions || []).length > 0 && (
+                  {(application?.applicableFinancialInstructions || []).length >
+                    0 && (
                     <section className="mt-5 space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-4">
                       <h5 className="font-semibold text-amber-950">
                         {t("financialConditionsAndInstructions")}
                       </h5>
-                      {(application.applicableFinancialInstructions || []).map((item) => (
-                        <div key={item.ruleId} className="text-sm text-amber-900">
-                          <p className="font-medium">{item.title}</p>
-                          {item.instructions && <p className="mt-1 whitespace-pre-line">{item.instructions}</p>}
-                        </div>
-                      ))}
+                      {(application.applicableFinancialInstructions || []).map(
+                        (item) => (
+                          <div
+                            key={item.ruleId}
+                            className="text-sm text-amber-900"
+                          >
+                            <p className="font-medium">{item.title}</p>
+                            {item.instructions && (
+                              <p className="mt-1 whitespace-pre-line">
+                                {item.instructions}
+                              </p>
+                            )}
+                          </div>
+                        ),
+                      )}
                     </section>
                   )}
                   <section className="mt-5 space-y-3 rounded-xl border border-blue-100 bg-blue-50/40 p-4">

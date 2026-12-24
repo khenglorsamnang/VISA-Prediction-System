@@ -692,6 +692,25 @@ class FakeMongoClient:
 @pytest.fixture
 def entity_client(monkeypatch) -> Iterator[tuple[TestClient, FakeDatabase]]:
     mongo_client = FakeMongoClient()
+    mongo_client.database["users"].documents.append(
+        {
+            "_id": "test-user",
+            "name": "Test Auth User",
+            "email": "test@example.com",
+            "role": "ADMIN",
+            "status": "ACTIVE",
+            "isActive": True,
+        }
+    )
+    mongo_client.database["user_sessions"].documents.append(
+        {
+            "userId": "test-user",
+            "sessionId": "test-active-session",
+            "status": "online",
+            "lastHeartbeatAt": datetime.now(timezone.utc),
+            "logoutAt": None,
+        }
+    )
     monkeypatch.setattr(main, "create_mongo_client", lambda: mongo_client)
     monkeypatch.setattr(
         dependencies,
@@ -731,6 +750,7 @@ def _headers(role: str) -> dict[str, str]:
             "id": "test-user",
             "email": "test@example.com",
             "role": role,
+            "sid": "test-active-session",
             "exp": datetime.now(timezone.utc) + timedelta(minutes=5),
         },
         TEST_JWT_SECRET,
@@ -1369,6 +1389,153 @@ def test_flexible_visa_code_separators_round_trip_create_and_edit(
     )
     assert invalid.status_code == 400
     assert "entryType segment" in invalid.json()["message"]
+
+
+def test_365_day_visa_code_passes_save_validation_and_is_canonicalized(
+    entity_client: tuple[TestClient, FakeDatabase],
+) -> None:
+    client, _database = entity_client
+    headers = _headers("ADMIN")
+    country = client.post(
+        "/api/countries",
+        json={"name": "China", "isoCode": "CN", "nationality": "CHN"},
+        headers=headers,
+    ).json()["country"]
+    requirements = [
+        {
+            "name": "Applicant Photo",
+            "code": "applicant_photo",
+            "category": "personal",
+            "required": True,
+            "acceptedFormats": ["jpg", "jpeg", "png"],
+            "maxFileSize": 5_000_000,
+            "status": "ACTIVE",
+            "weight": 100,
+            "displayOrder": 0,
+        }
+    ]
+    payload = {
+        "name": "China Tourist Visa",
+        "visa_type": "FOREIGN_VISA",
+        "countryId": country["_id"],
+        "destination": "China",
+        "category": "Tourist",
+        "entryType": "Multiple",
+        "durationType": "FIXED",
+        "validity": "1 Year",
+        "validityDays": 365,
+        "allowedStayType": "DISCRETIONARY",
+        "visaFormat": "S",
+        "visaClass": "S",
+        "applicantNationality": "KHM",
+        "visaTypeCode": "VISA-CN | TOU | MUL-V365D-DIS | S | KHM",
+        "requirements": requirements,
+    }
+
+    created = client.post(
+        "/api/visa-types/with-requirements",
+        json=payload,
+        headers=headers,
+    )
+    assert created.status_code == 201
+    visa_id = created.json()["visaType"]["_id"]
+    canonical = "VISA-CN | TOU | MUL-V1Y-DIS | S | KHM"
+    assert created.json()["visaType"]["visaTypeCode"] == canonical
+    assert created.json()["visaType"]["validity"] == "1 Year"
+    assert created.json()["visaType"]["validityDays"] == 365
+
+    updated = client.put(
+        f"/api/visa-types/{visa_id}",
+        json={
+            "visaTypeCode": "visa-cn/tou/mul/v365 days/dis/s/khm",
+        },
+        headers=headers,
+    )
+    assert updated.status_code == 200
+    assert updated.json()["visaType"]["visaTypeCode"] == canonical
+
+    invalid = client.put(
+        f"/api/visa-types/{visa_id}",
+        json={"visaTypeCode": "VISA-CN | TOU | MUL-V12M-DIS | S | KHM"},
+        headers=headers,
+    )
+    assert invalid.status_code == 400
+    assert "V1Y" in invalid.json()["message"]
+
+
+def test_spaced_business_subcode_passes_visa_save_validation(
+    entity_client: tuple[TestClient, FakeDatabase],
+) -> None:
+    client, _database = entity_client
+    headers = _headers("ADMIN")
+    country = client.post(
+        "/api/countries",
+        json={"name": "Cambodia", "isoCode": "KH", "nationality": "KHM"},
+        headers=headers,
+    ).json()["country"]
+    requirements = [
+        {
+            "name": "Applicant Photo",
+            "code": "applicant_photo",
+            "category": "personal",
+            "required": True,
+            "acceptedFormats": ["jpg", "jpeg", "png"],
+            "maxFileSize": 5_000_000,
+            "status": "ACTIVE",
+            "weight": 100,
+            "displayOrder": 0,
+        }
+    ]
+    payload = {
+        "name": "Cambodia Business Visa",
+        "visa_type": "FOREIGN_VISA",
+        "countryId": country["_id"],
+        "destination": "Cambodia",
+        "category": "Business",
+        "entryType": "Single",
+        "durationType": "FIXED",
+        "validity": "90 Days",
+        "validityDays": 90,
+        "allowedStayType": "FIXED",
+        "allowedStayDays": 30,
+        "visaFormat": "E",
+        "visaClass": "E",
+        "applicantNationality": "FOR",
+        "visaTypeCode": "VISA-KH | BUS (E) | SIN-V90D-30D | E | FOR",
+        "requirements": requirements,
+    }
+
+    created = client.post(
+        "/api/visa-types/with-requirements",
+        json=payload,
+        headers=headers,
+    )
+    assert created.status_code == 201
+    visa_id = created.json()["visaType"]["_id"]
+    canonical = "VISA-KH | BUS (E) | SIN-V90D-30D | E | FOR"
+    assert created.json()["visaType"]["visaTypeCode"] == canonical
+
+    updated = client.put(
+        f"/api/visa-types/{visa_id}",
+        json={
+            "visaTypeCode": "visa-kh / bus / (E) / sin-v90d-30d / e / for",
+        },
+        headers=headers,
+    )
+    assert updated.status_code == 200
+    assert updated.json()["visaType"]["visaTypeCode"] == canonical
+
+    malformed = client.put(
+        f"/api/visa-types/{visa_id}",
+        json={
+            "visaTypeCode": (
+                "VISA-KH | BUS (E) | SIN-V90D-30D | E | FOR | EXTRA"
+            ),
+        },
+        headers=headers,
+    )
+    assert malformed.status_code == 400
+    assert "codeFormat segment" in malformed.json()["message"]
 
 
 def test_custom_purpose_subcode_round_trips_create_reload_and_edit(
@@ -3491,7 +3658,11 @@ def test_admin_user_list_returns_real_accounts_without_password_fields(
 
     assert response.status_code == 200
     users = response.json()["users"]
-    assert [user["name"] for user in users] == ["Real Admin", "Real Staff"]
+    assert [user["name"] for user in users] == [
+        "Test Auth User",
+        "Real Admin",
+        "Real Staff",
+    ]
     assert all("password" not in user for user in users)
     assert all("passwordHash" not in user for user in users)
 

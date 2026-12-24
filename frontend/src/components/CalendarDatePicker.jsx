@@ -65,8 +65,7 @@ export default function CalendarDatePicker({
   const currentYear = today.getFullYear();
   const minYear =
     parseCalendarDate(minDate)?.getFullYear() ?? currentYear - 120;
-  const maxYear =
-    parseCalendarDate(maxDate)?.getFullYear() ?? currentYear + 20;
+  const maxYear = parseCalendarDate(maxDate)?.getFullYear() ?? currentYear + 20;
   const firstYear = Math.min(
     minYear,
     displayedYear,
@@ -185,7 +184,10 @@ export default function CalendarDatePicker({
   };
 
   const confirmDate = () => {
-    if (!draftValue || !isCalendarDateSelectable(draftValue, minDate, maxDate)) {
+    if (
+      !draftValue ||
+      !isCalendarDateSelectable(draftValue, minDate, maxDate)
+    ) {
       return;
     }
     onChange(draftValue);
@@ -387,11 +389,13 @@ export default function CalendarDatePicker({
             ) : (
               <button
                 type="button"
-                disabled={!isCalendarDateSelectable(
-                  calendarDateToISO(today),
-                  minDate,
-                  maxDate,
-                )}
+                disabled={
+                  !isCalendarDateSelectable(
+                    calendarDateToISO(today),
+                    minDate,
+                    maxDate,
+                  )
+                }
                 onClick={() => chooseDate(today)}
                 className="rounded-lg px-2 py-1.5 text-sm font-semibold text-teal-700 hover:bg-teal-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 disabled:cursor-not-allowed disabled:opacity-40"
               >

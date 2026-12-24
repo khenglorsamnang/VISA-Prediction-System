@@ -18,6 +18,9 @@ from app.services.visa_code import normalize_visa_code_payload, parse_visa_code
         "VISA-HK-TOU-SIN-V90D-30D-E-KHM",
         "VISA-HK | TOU | SIN-V90D-30D | E | FOR",
         "VISA-HK | SIN-V90D-30D | E | KHM",
+        "visa-hk|tou|sin-v90d-30d|e|khm",
+        "VISA-HK / TOU / SIN / V 90 DAYS / 30 DAYS / E / KHM",
+        "VISA-HK / TOU / SIN-V 90-30D / E / KHM",
     ],
 )
 def test_flexible_visa_code_separators_parse_to_one_canonical_code(
@@ -153,6 +156,85 @@ def test_normalization_stores_canonical_code_without_guessing_purpose() -> None:
     )
 
 
+def test_spaced_duration_units_normalize_and_validate() -> None:
+    payload = {
+        "visaTypeCode": "visa-hk / tou / sin / v 90 days / 30 days / e / khm",
+        "category": "Tourist",
+    }
+    assert normalize_visa_code_payload(payload) is None
+    assert payload["visaTypeCode"] == (
+        "VISA-HK | TOU | SIN-V90D-30D | E | KHM"
+    )
+
+    year_duration = {
+        "visaTypeCode": "VISA-HK / TOU / SIN / V 1 YEAR / 2 MONTHS / E / KHM",
+        "category": "Tourist",
+    }
+    assert normalize_visa_code_payload(year_duration) is None
+    assert year_duration["visaTypeCode"] == (
+        "VISA-HK | TOU | SIN-V1Y-2M | E | KHM"
+    )
+
+    unsupported_duration = {
+        "visaTypeCode": "VISA-HK | TOU | SIN-V45 DAYS-30D | E | KHM",
+        "category": "Tourist",
+    }
+    error = normalize_visa_code_payload(unsupported_duration)
+    assert error is not None
+    assert "unsupported or ambiguous" in error
+    assert "V30D" in error
+    assert "V1Y" in error
+
+    missing_stay_unit = {
+        "visaTypeCode": "VISA-HK | TOU | SIN-V90-30 | E | KHM",
+        "category": "Tourist",
+    }
+    assert normalize_visa_code_payload(missing_stay_unit) == (
+        "VISA code has an invalid allowedStay segment"
+    )
+
+
+def test_365_day_duration_normalizes_to_the_existing_one_year_code() -> None:
+    variants = [
+        "VISA-CN | TOU | MUL-V365D-DIS | S | KHM",
+        "visa-cn/tou/mul/v365 days/dis/s/khm",
+        "VISA-CN; TOU; MUL; V365DAYS; DIS; S; KHM",
+    ]
+    for code in variants:
+        parsed = parse_visa_code(code, purposes=("Tourist",))
+        assert parsed is not None
+        assert parsed["complete"] is True
+        assert parsed["validity"] == "1 Year"
+        assert parsed["durationCode"] == "1Y"
+        assert parsed["allowedStayType"] == "DISCRETIONARY"
+        assert parsed["canonicalCode"] == (
+            "VISA-CN | TOU | MUL-V1Y-DIS | S | KHM"
+        )
+
+    payload = {
+        "visaTypeCode": variants[0],
+        "category": "Tourist",
+        "validity": "1 Year",
+        "validityDays": 365,
+    }
+    assert normalize_visa_code_payload(payload) is None
+    assert payload["visaTypeCode"] == (
+        "VISA-CN | TOU | MUL-V1Y-DIS | S | KHM"
+    )
+
+    for duration in ("V12M", "V999D"):
+        unsupported = {
+            "visaTypeCode": (
+                f"VISA-CN | TOU | MUL-{duration}-DIS | S | KHM"
+            ),
+            "category": "Tourist",
+        }
+        error = normalize_visa_code_payload(unsupported)
+        assert error is not None
+        assert "V30D" in error
+        assert "V1Y" in error
+
+
 @pytest.mark.parametrize(
     ("code", "sub_code"),
     [
@@ -179,3 +261,50 @@ def test_custom_purpose_subcodes_are_preserved_and_normalized(
     payload = {"visaTypeCode": code, "category": "Tourist"}
     assert normalize_visa_code_payload(payload) is None
     assert payload["visaTypeCode"] == parsed["canonicalCode"]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "VISA-KH | BUS (E) | SIN-V90D-30D | E | FOR",
+        "visa-kh | bus    (E) | sin-v90d-30d | e | for",
+        "VISA-KH / BUS / (E) / SIN-V90D-30D / E / FOR",
+    ],
+)
+def test_spaced_business_purpose_subcode_keeps_the_structure_intact(
+    code: str,
+) -> None:
+    parsed = parse_visa_code(code, purposes=("Business",))
+    assert parsed is not None
+    assert parsed["complete"] is True
+    assert parsed["purposeCode"] == "BUS"
+    assert parsed["purposeSubCode"] == "E"
+    assert parsed["entryToken"] == "SIN"
+    assert parsed["durationCode"] == "90D"
+    assert parsed["allowedStayCode"] == "30D"
+    assert parsed["canonicalCode"] == (
+        "VISA-KH | BUS (E) | SIN-V90D-30D | E | FOR"
+    )
+
+    payload = {"visaTypeCode": code, "category": "Business"}
+    assert normalize_visa_code_payload(payload) is None
+    assert payload["visaTypeCode"] == parsed["canonicalCode"]
+
+
+def test_malformed_business_purpose_code_structure_is_still_rejected() -> None:
+    extra_segment = parse_visa_code(
+        "VISA-KH | BUS (E) | SIN-V90D-30D | E | FOR | EXTRA",
+        purposes=("Business",),
+    )
+    assert extra_segment is not None
+    assert extra_segment["complete"] is False
+    assert "codeFormat" in extra_segment["errors"]
+    assert extra_segment["canonicalCode"] == ""
+
+    incomplete = parse_visa_code(
+        "VISA-KH | BUS (E) | SIN-V90D-30D | E",
+        purposes=("Business",),
+    )
+    assert incomplete is not None
+    assert incomplete["complete"] is False
+    assert incomplete["canonicalCode"] == ""
