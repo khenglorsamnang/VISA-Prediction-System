@@ -1179,6 +1179,76 @@ def test_forgot_password_handles_smtp_failure_without_exposing_reset_token(
     assert "token" not in response.json()
 
 
+def test_smtp_sender_delivers_message_with_configured_transport(monkeypatch) -> None:
+    _enable_reset_email(monkeypatch)
+    sent: list[object] = []
+
+    class FakeSMTP:
+        def __init__(self, host: str, port: int, timeout: float) -> None:
+            assert host == "smtp.example.test"
+            assert port == 587
+            assert timeout == 10
+
+        def __enter__(self) -> "FakeSMTP":
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+        def starttls(self, *, context: object) -> None:
+            assert context is not None
+
+        def login(self, username: str, password: str) -> None:
+            assert username == "smtp-user"
+            assert password == "smtp-password"
+
+        def send_message(self, message: object) -> None:
+            sent.append(message)
+
+    monkeypatch.setattr(auth_api.smtplib, "SMTP", FakeSMTP)
+    auth_api._send_password_reset_email(
+        "staff@example.test",
+        "https://agency.example.test/reset-password#token=test",
+        20,
+    )
+
+    assert len(sent) == 1
+    message = sent[0]
+    assert message["To"] == "staff@example.test"
+    assert "test" in message.get_content()
+
+
+def test_smtp_sender_surfaces_provider_failure(monkeypatch) -> None:
+    _enable_reset_email(monkeypatch)
+
+    class FakeSMTP:
+        def __init__(self, _host: str, _port: int, timeout: float) -> None:
+            assert timeout == 10
+
+        def __enter__(self) -> "FakeSMTP":
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+        def starttls(self, *, context: object) -> None:
+            assert context is not None
+
+        def login(self, _username: str, _password: str) -> None:
+            return None
+
+        def send_message(self, _message: object) -> None:
+            raise smtplib.SMTPException("provider rejected message")
+
+    monkeypatch.setattr(auth_api.smtplib, "SMTP", FakeSMTP)
+    with pytest.raises(smtplib.SMTPException, match="provider rejected message"):
+        auth_api._send_password_reset_email(
+            "staff@example.test",
+            "https://agency.example.test/reset-password#token=test",
+            20,
+        )
+
+
 @pytest.mark.parametrize(
     ("role", "email"),
     (

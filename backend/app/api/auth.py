@@ -158,6 +158,11 @@ async def _find_user_by_email(users: Any, email: str) -> dict[str, Any] | None:
     )
 
 
+def _smtp_failure_reason(error: BaseException) -> str:
+    reason = str(error).strip()
+    return reason or error.__class__.__name__
+
+
 @router.post("/forgot-password")
 async def forgot_password(
     payload: ForgotPasswordRequest,
@@ -193,6 +198,11 @@ async def forgot_password(
     try:
         user = await _find_user_by_email(database["users"], email)
         if user:
+            logger.info(
+                "Password reset account lookup succeeded; role=%s status=%s",
+                str(user.get("role", "")).strip().upper() or "UNKNOWN",
+                str(user.get("status", "")).strip().upper() or "UNKNOWN",
+            )
             now = datetime.now(timezone.utc)
             raw_token = secrets.token_urlsafe(32)
             token_hash = hashlib.sha256(raw_token.encode("ascii")).hexdigest()
@@ -220,14 +230,21 @@ async def forgot_password(
                     reset_url,
                     settings.password_reset_token_ttl_minutes,
                 )
+                logger.info("Password reset email accepted by SMTP provider")
             except (OSError, smtplib.SMTPException) as error:
                 logger.error(
-                    "Password reset email delivery failed (%s)",
+                    "Password reset email delivery failed: type=%s reason=%s",
                     error.__class__.__name__,
+                    _smtp_failure_reason(error),
                 )
+        else:
+            logger.info("Password reset account lookup completed; account_found=false")
 
     except DuplicateKeyError:
-        logger.info("A concurrent password reset request already issued a token")
+        logger.info(
+            "Password reset request did not issue a token because a concurrent "
+            "request already did"
+        )
     except PyMongoError as error:
         logger.exception(
             "Password reset request could not access account storage (%s)",
