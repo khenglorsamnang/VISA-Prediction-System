@@ -92,6 +92,9 @@ class Settings:
     smtp_starttls: bool = True
     smtp_ssl: bool = False
     smtp_timeout_seconds: float = 10
+    email_provider: str = "smtp"
+    resend_api_key: str = ""
+    email_from: str = ""
 
     @property
     def smtp_configured(self) -> bool:
@@ -102,6 +105,10 @@ class Settings:
             and not (self.smtp_starttls and self.smtp_ssl)
             and (self.smtp_starttls or self.smtp_ssl)
         )
+
+    @property
+    def resend_configured(self) -> bool:
+        return bool(self.resend_api_key and self.email_from)
 
 
 def load_settings() -> Settings:
@@ -166,6 +173,15 @@ def load_settings() -> Settings:
     smtp_starttls = _env_bool("SMTP_STARTTLS", True)
     smtp_ssl = _env_bool("SMTP_SSL", False)
     smtp_timeout_seconds = float(os.getenv("SMTP_TIMEOUT_SECONDS", "10"))
+    email_provider = os.getenv("EMAIL_PROVIDER", "smtp").strip().lower()
+    resend_api_key = os.getenv("RESEND_API_KEY", "").strip()
+    email_from = os.getenv("EMAIL_FROM", "").strip()
+    if email_provider not in {"smtp", "resend"}:
+        raise ValueError("EMAIL_PROVIDER must be smtp or resend")
+    if "\r" in resend_api_key or "\n" in resend_api_key:
+        raise ValueError("RESEND_API_KEY must not contain line breaks")
+    if "\r" in email_from or "\n" in email_from:
+        raise ValueError("EMAIL_FROM must not contain line breaks")
     if not 1 <= smtp_port <= 65535:
         raise ValueError("SMTP_PORT must be between 1 and 65535")
     if "\r" in smtp_from_email or "\n" in smtp_from_email:
@@ -229,6 +245,9 @@ def load_settings() -> Settings:
         smtp_starttls=smtp_starttls,
         smtp_ssl=smtp_ssl,
         smtp_timeout_seconds=smtp_timeout_seconds,
+        email_provider=email_provider,
+        resend_api_key=resend_api_key,
+        email_from=email_from,
     )
 
 

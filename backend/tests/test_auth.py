@@ -8,6 +8,7 @@ import smtplib
 from urllib.parse import parse_qs, urlsplit
 
 import bcrypt
+import httpx
 import jwt
 import pytest
 from bson import ObjectId
@@ -1215,7 +1216,9 @@ def test_smtp_sender_delivers_message_with_configured_transport(monkeypatch) -> 
     assert len(sent) == 1
     message = sent[0]
     assert message["To"] == "staff@example.test"
-    assert "test" in message.get_content()
+    plain = message.get_body(preferencelist=("plain",))
+    assert plain is not None
+    assert "test" in plain.get_content()
 
 
 def test_smtp_sender_surfaces_provider_failure(monkeypatch) -> None:
@@ -1247,6 +1250,224 @@ def test_smtp_sender_surfaces_provider_failure(monkeypatch) -> None:
             "https://agency.example.test/reset-password#token=test",
             20,
         )
+
+
+def test_smtp_provider_selection_uses_smtp(monkeypatch) -> None:
+    _enable_reset_email(monkeypatch)
+    delivered: list[tuple[str, str, int]] = []
+    monkeypatch.setattr(
+        auth_api,
+        "_send_password_reset_email",
+        lambda email, url, minutes: delivered.append((email, url, minutes)),
+    )
+
+    async def unexpected_resend(*_args: object) -> None:
+        raise AssertionError("Resend must not be called")
+
+    monkeypatch.setattr(auth_api, "_send_resend_password_reset_email", unexpected_resend)
+    asyncio.run(
+        auth_api._deliver_password_reset_email(
+            "staff@example.test",
+            "https://agency.example.test/reset-password#token=test",
+            20,
+        )
+    )
+    assert delivered[0][0] == "staff@example.test"
+
+
+def test_resend_provider_selection_uses_resend(monkeypatch) -> None:
+    _enable_reset_email(monkeypatch)
+    monkeypatch.setattr(
+        auth_api,
+        "settings",
+        replace(auth_api.settings, email_provider="resend"),
+    )
+    delivered: list[tuple[str, str, int]] = []
+
+    async def fake_resend(email: str, url: str, minutes: int) -> None:
+        delivered.append((email, url, minutes))
+
+    monkeypatch.setattr(auth_api, "_send_resend_password_reset_email", fake_resend)
+    asyncio.run(
+        auth_api._deliver_password_reset_email(
+            "staff@example.test",
+            "https://agency.example.test/reset-password#token=test",
+            20,
+        )
+    )
+    assert delivered[0][0] == "staff@example.test"
+
+
+def test_resend_delivery_success(monkeypatch) -> None:
+    _enable_reset_email(monkeypatch)
+    monkeypatch.setattr(
+        auth_api,
+        "settings",
+        replace(
+            auth_api.settings,
+            email_provider="resend",
+            resend_api_key="re_test_key",
+            email_from="Global Eagle <no-reply@example.test>",
+        ),
+    )
+    posted: list[tuple[str, dict[str, object], dict[str, object]]] = []
+
+    class FakeResponse:
+        status_code = 200
+
+    class FakeAsyncClient:
+        def __init__(self, *, timeout: object) -> None:
+            assert isinstance(timeout, httpx.Timeout)
+
+        async def __aenter__(self) -> "FakeAsyncClient":
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+        async def post(
+            self,
+            url: str,
+            *,
+            headers: dict[str, object],
+            json: dict[str, object],
+        ) -> FakeResponse:
+            posted.append((url, headers, json))
+            return FakeResponse()
+
+    monkeypatch.setattr(auth_api.httpx, "AsyncClient", FakeAsyncClient)
+    asyncio.run(
+        auth_api._send_resend_password_reset_email(
+            "staff@example.test",
+            "https://agency.example.test/reset-password#token=test",
+            20,
+        )
+    )
+    assert posted[0][0] == auth_api.RESEND_API_URL
+    assert posted[0][1]["Authorization"] == "Bearer re_test_key"
+    assert posted[0][2]["from"] == "Global Eagle <no-reply@example.test>"
+    assert posted[0][2]["to"] == ["staff@example.test"]
+    assert "test" in posted[0][2]["text"]
+    assert "test" in posted[0][2]["html"]
+
+
+def test_resend_delivery_api_error(monkeypatch) -> None:
+    _enable_reset_email(monkeypatch)
+    monkeypatch.setattr(
+        auth_api,
+        "settings",
+        replace(
+            auth_api.settings,
+            email_provider="resend",
+            resend_api_key="re_test_key",
+            email_from="no-reply@example.test",
+        ),
+    )
+
+    class FakeResponse:
+        status_code = 422
+
+        def json(self) -> dict[str, str]:
+            return {"code": "validation_error", "message": "safe detail"}
+
+    class FakeAsyncClient:
+        def __init__(self, *, timeout: object) -> None:
+            assert isinstance(timeout, httpx.Timeout)
+
+        async def __aenter__(self) -> "FakeAsyncClient":
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+        async def post(self, *_args: object, **_kwargs: object) -> FakeResponse:
+            return FakeResponse()
+
+    monkeypatch.setattr(auth_api.httpx, "AsyncClient", FakeAsyncClient)
+    with pytest.raises(auth_api.ResendEmailError) as error:
+        asyncio.run(
+            auth_api._send_resend_password_reset_email(
+                "staff@example.test",
+                "https://agency.example.test/reset-password#token=test",
+                20,
+            )
+        )
+    assert error.value.status_code == 422
+    assert error.value.error_code == "validation_error"
+
+
+@pytest.mark.parametrize(
+    "exception",
+    (
+        httpx.ReadTimeout("timeout"),
+        httpx.NetworkError("network unreachable"),
+    ),
+)
+def test_resend_delivery_timeout_and_network_error(monkeypatch, exception) -> None:
+    _enable_reset_email(monkeypatch)
+    monkeypatch.setattr(
+        auth_api,
+        "settings",
+        replace(
+            auth_api.settings,
+            email_provider="resend",
+            resend_api_key="re_test_key",
+            email_from="no-reply@example.test",
+        ),
+    )
+
+    class FakeAsyncClient:
+        def __init__(self, *, timeout: object) -> None:
+            assert isinstance(timeout, httpx.Timeout)
+
+        async def __aenter__(self) -> "FakeAsyncClient":
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+        async def post(self, *_args: object, **_kwargs: object) -> object:
+            raise exception
+
+    monkeypatch.setattr(auth_api.httpx, "AsyncClient", FakeAsyncClient)
+    with pytest.raises(httpx.RequestError):
+        asyncio.run(
+            auth_api._send_resend_password_reset_email(
+                "staff@example.test",
+                "https://agency.example.test/reset-password#token=test",
+                20,
+            )
+        )
+
+
+def test_forgot_password_reports_missing_resend_without_email_enumeration(
+    auth_client: tuple[TestClient, FakeDatabase],
+    monkeypatch,
+) -> None:
+    client, database = auth_client
+    _active_user(database)
+    monkeypatch.setattr(
+        auth_api,
+        "settings",
+        replace(
+            auth_api.settings,
+            email_provider="resend",
+            resend_api_key="",
+            email_from="",
+        ),
+    )
+    registered = client.post(
+        "/api/auth/forgot-password",
+        json={"email": "staff@example.test"},
+    )
+    unregistered = client.post(
+        "/api/auth/forgot-password",
+        json={"email": "missing@example.test"},
+    )
+    assert registered.status_code == unregistered.status_code == 503
+    assert registered.json() == unregistered.json()
+    assert "not configured" in registered.json()["message"]
+    assert database.password_reset_tokens.documents == []
 
 
 @pytest.mark.parametrize(

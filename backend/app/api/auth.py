@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import html
 import logging
 import os
 import re
@@ -14,6 +15,7 @@ from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
 import bcrypt
+import httpx
 import jwt
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
@@ -39,6 +41,7 @@ PASSWORD_RESET_ACCEPTED_MESSAGE = (
     "shortly. Contact your administrator if you do not receive an email."
 )
 PASSWORD_RESET_INVALID_MESSAGE = "Reset link is invalid or expired."
+RESEND_API_URL = "https://api.resend.com/emails"
 
 
 class RegisterRequest(BaseModel):
@@ -68,38 +71,45 @@ class ResetPasswordRequest(BaseModel):
     confirm_password: str | None = Field(default=None, alias="confirmPassword")
 
 
+class ResendEmailError(Exception):
+    def __init__(self, status_code: int, error_code: str) -> None:
+        super().__init__("Resend rejected the email")
+        self.status_code = status_code
+        self.error_code = error_code
+
+
 def _password_bytes(password: str) -> bytes:
     return password.encode("utf-8")[:72]
 
 
 def _password_reset_email_configured() -> bool:
-    if (
-        not settings.smtp_configured
-        or not PASSWORD_RESET_EMAIL_RE.fullmatch(settings.smtp_from_email)
-    ):
-        return False
     public_url = urlsplit(settings.app_public_url)
+    if not public_url.netloc:
+        return False
     if (
-        not public_url.netloc
-        or (
-            os.getenv("NODE_ENV", "").casefold() == "production"
-            and public_url.scheme != "https"
-        )
+        os.getenv("NODE_ENV", "").casefold() == "production"
+        and public_url.scheme != "https"
     ):
         return False
-    return True
+    if settings.email_provider == "smtp":
+        return (
+            settings.smtp_configured
+            and bool(PASSWORD_RESET_EMAIL_RE.fullmatch(settings.smtp_from_email))
+        )
+    if settings.email_provider == "resend":
+        return settings.resend_configured and bool(
+            PASSWORD_RESET_EMAIL_RE.fullmatch(
+                settings.email_from.rsplit("<", 1)[-1].rstrip(">").strip()
+            )
+        )
+    return False
 
 
-def _send_password_reset_email(
-    recipient: str,
+def _password_reset_email_template(
     reset_url: str,
     expiration_minutes: int,
-) -> None:
-    message = EmailMessage()
-    message["Subject"] = "Reset your Global Eagle password"
-    message["From"] = formataddr((settings.smtp_from_name, settings.smtp_from_email))
-    message["To"] = recipient
-    message.set_content(
+) -> tuple[str, str]:
+    text = (
         "Hello,\n\n"
         "We received a request to reset the password for your Global Eagle "
         "Agency Workspace account.\n\n"
@@ -107,6 +117,34 @@ def _send_password_reset_email(
         f"This link expires in {expiration_minutes} minutes and can only be used "
         "once. If you did not request this change, you can ignore this email.\n"
     )
+    safe_url = html.escape(reset_url, quote=True)
+    html_body = (
+        "<p>Hello,</p>"
+        "<p>We received a request to reset the password for your Global Eagle "
+        "Agency Workspace account.</p>"
+        f'<p><a href="{safe_url}">Reset your password</a></p>'
+        f"<p>This link expires in {expiration_minutes} minutes and can only be "
+        "used once. If you did not request this change, you can ignore this "
+        "email.</p>"
+    )
+    return text, html_body
+
+
+def _send_password_reset_email(
+    recipient: str,
+    reset_url: str,
+    expiration_minutes: int,
+) -> None:
+    text, html_body = _password_reset_email_template(
+        reset_url,
+        expiration_minutes,
+    )
+    message = EmailMessage()
+    message["Subject"] = "Reset your Global Eagle password"
+    message["From"] = formataddr((settings.smtp_from_name, settings.smtp_from_email))
+    message["To"] = recipient
+    message.set_content(text)
+    message.add_alternative(html_body, subtype="html")
 
     smtp_client = smtplib.SMTP_SSL if settings.smtp_ssl else smtplib.SMTP
     with smtp_client(
@@ -119,6 +157,69 @@ def _send_password_reset_email(
         if settings.smtp_username:
             connection.login(settings.smtp_username, settings.smtp_password)
         connection.send_message(message)
+
+
+async def _send_resend_password_reset_email(
+    recipient: str,
+    reset_url: str,
+    expiration_minutes: int,
+) -> None:
+    text, html_body = _password_reset_email_template(
+        reset_url,
+        expiration_minutes,
+    )
+    payload = {
+        "from": settings.email_from,
+        "to": [recipient],
+        "subject": "Reset your Global Eagle password",
+        "text": text,
+        "html": html_body,
+    }
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(10.0, connect=5.0)
+    ) as client:
+        response = await client.post(
+            RESEND_API_URL,
+            headers={
+                "Authorization": f"Bearer {settings.resend_api_key}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+        )
+    if 200 <= response.status_code < 300:
+        return
+    error_code = "unknown"
+    try:
+        response_data = response.json()
+        candidate = response_data.get("code") or response_data.get("name")
+        if isinstance(candidate, str) and re.fullmatch(
+            r"[A-Za-z0-9_-]{1,64}",
+            candidate,
+        ):
+            error_code = candidate
+    except (TypeError, ValueError):
+        pass
+    raise ResendEmailError(response.status_code, error_code)
+
+
+async def _deliver_password_reset_email(
+    recipient: str,
+    reset_url: str,
+    expiration_minutes: int,
+) -> None:
+    if settings.email_provider == "smtp":
+        await asyncio.to_thread(
+            _send_password_reset_email,
+            recipient,
+            reset_url,
+            expiration_minutes,
+        )
+        return
+    await _send_resend_password_reset_email(
+        recipient,
+        reset_url,
+        expiration_minutes,
+    )
 
 
 def _sign_token(user: dict[str, Any], session_id: str | None = None) -> str:
@@ -181,9 +282,15 @@ async def forgot_password(
 
     if not _password_reset_email_configured():
         logger.error(
-            "Password reset unavailable: configure SMTP_HOST, SMTP_FROM_EMAIL, "
-            "paired optional SMTP credentials, TLS transport, and an HTTPS "
-            "APP_PUBLIC_URL in production"
+            "Password reset unavailable: provider=%s configuration_invalid "
+            "required=%s",
+            settings.email_provider,
+            (
+                "SMTP_HOST,SMTP_FROM_EMAIL,SMTP_PORT,SMTP_STARTTLS,"
+                "SMTP_SSL,APP_PUBLIC_URL"
+                if settings.email_provider == "smtp"
+                else "RESEND_API_KEY,EMAIL_FROM,APP_PUBLIC_URL"
+            ),
         )
         return JSONResponse(
             status_code=503,
@@ -224,16 +331,31 @@ async def forgot_password(
                 f"#token={quote(raw_token, safe='')}"
             )
             try:
-                await asyncio.to_thread(
-                    _send_password_reset_email,
+                await _deliver_password_reset_email(
                     email,
                     reset_url,
                     settings.password_reset_token_ttl_minutes,
                 )
-                logger.info("Password reset email accepted by SMTP provider")
-            except (OSError, smtplib.SMTPException) as error:
+                logger.info(
+                    "Password reset email accepted by provider=%s",
+                    settings.email_provider,
+                )
+            except ResendEmailError as error:
                 logger.error(
-                    "Password reset email delivery failed: type=%s reason=%s",
+                    "Password reset email delivery failed: provider=resend "
+                    "type=ResendEmailError status=%s code=%s",
+                    error.status_code,
+                    error.error_code,
+                )
+            except (
+                OSError,
+                smtplib.SMTPException,
+                httpx.RequestError,
+            ) as error:
+                logger.error(
+                    "Password reset email delivery failed: provider=%s type=%s "
+                    "reason=%s",
+                    settings.email_provider,
                     error.__class__.__name__,
                     _smtp_failure_reason(error),
                 )
