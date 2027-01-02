@@ -13,7 +13,7 @@ import jwt
 import pytest
 from bson import ObjectId
 from fastapi.testclient import TestClient
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, OperationFailure
 
 from backend.app import main
 from backend.app.api import auth as auth_api
@@ -21,6 +21,7 @@ from backend.app.api import dependencies as auth_dependencies
 from backend.app.api.dependencies import require_roles
 from backend.app.core.config import settings
 from backend.app.core.errors import APIError
+from backend.app.core import rate_limit
 
 TEST_JWT_SECRET = "fastapi-auth-test-secret-with-32-bytes"
 
@@ -290,6 +291,7 @@ def _enable_reset_email(monkeypatch) -> None:
             auth_api.settings,
             app_public_url="https://agency.example.test",
             password_reset_token_ttl_minutes=20,
+            email_provider="smtp",
             smtp_host="smtp.example.test",
             smtp_port=587,
             smtp_username="smtp-user",
@@ -298,6 +300,7 @@ def _enable_reset_email(monkeypatch) -> None:
             smtp_from_name="Global Eagle",
             smtp_starttls=True,
             smtp_ssl=False,
+            smtp_timeout_seconds=10,
         ),
     )
 
@@ -575,6 +578,53 @@ def test_multiple_tabs_have_independent_sessions(
         headers={"Authorization": f"Bearer {tab_b.json()['token']}"},
     )
     assert heartbeat_b.status_code == 200
+
+
+def test_logout_missing_token_is_rejected(
+    auth_client: tuple[TestClient, FakeDatabase],
+) -> None:
+    client, _database = auth_client
+    response = client.post("/api/activity/logout", json={"sessionId": "session-1"})
+    assert response.status_code == 401
+
+
+def test_expired_token_logout_is_idempotent(
+    auth_client: tuple[TestClient, FakeDatabase],
+) -> None:
+    client, database = auth_client
+    user = _active_user(database)
+    session_id = "expired-session"
+    database.user_sessions.documents.append({
+        "userId": user["_id"],
+        "sessionId": session_id,
+        "logoutAt": None,
+        "revokedAt": None,
+    })
+    expired_token = jwt.encode(
+        {
+            "id": user["_id"],
+            "email": user["email"],
+            "role": user["role"],
+            "sid": session_id,
+            "exp": datetime.now(timezone.utc) - timedelta(seconds=1),
+        },
+        TEST_JWT_SECRET,
+        algorithm="HS256",
+    )
+    headers = {"Authorization": f"Bearer {expired_token}"}
+    first = client.post(
+        "/api/activity/logout",
+        json={"sessionId": session_id},
+        headers=headers,
+    )
+    second = client.post(
+        "/api/activity/logout",
+        json={"sessionId": session_id},
+        headers=headers,
+    )
+    assert first.status_code == second.status_code == 200
+    assert first.json() == {"loggedOut": True}
+    assert second.json() == {"loggedOut": True}
 
 
 def test_registration_creates_inactive_staff_and_rejects_role_override(
@@ -1068,7 +1118,7 @@ def test_role_guard_accepts_case_insensitive_admin_and_staff_roles() -> None:
         assert asyncio.run(dependency(principal=principal)) == principal
 
 
-def test_forgot_password_is_generic_and_stores_only_a_hashed_token(
+def test_forgot_password_registered_email_sends_and_stores_hashed_token(
     auth_client: tuple[TestClient, FakeDatabase],
     monkeypatch,
 ) -> None:
@@ -1099,9 +1149,12 @@ def test_forgot_password_is_generic_and_stores_only_a_hashed_token(
         json={"email": "missing@example.test"},
     )
 
-    assert registered.status_code == unregistered.status_code == 202
-    assert registered.json() == unregistered.json()
-    assert "may be delivered" in registered.json()["message"]
+    assert registered.status_code == 202
+    assert unregistered.status_code == 404
+    assert registered.json()["message"] == auth_api.PASSWORD_RESET_ACCEPTED_MESSAGE
+    assert unregistered.json()["message"] == (
+        "This email address does not have an account yet. Please register first."
+    )
     assert len(delivered) == 1
     assert delivered[0][0] == "staff@example.test"
     assert delivered[0][2] == 20
@@ -1124,7 +1177,7 @@ def test_forgot_password_is_generic_and_stores_only_a_hashed_token(
     )
 
 
-def test_forgot_password_reports_missing_smtp_without_email_enumeration(
+def test_forgot_password_missing_smtp_registered_and_unregistered_responses(
     auth_client: tuple[TestClient, FakeDatabase],
     monkeypatch,
 ) -> None:
@@ -1135,6 +1188,7 @@ def test_forgot_password_reports_missing_smtp_without_email_enumeration(
         "settings",
         replace(
             auth_api.settings,
+            email_provider="smtp",
             smtp_host="",
             smtp_from_email="",
         ),
@@ -1149,9 +1203,13 @@ def test_forgot_password_reports_missing_smtp_without_email_enumeration(
         json={"email": "missing@example.test"},
     )
 
-    assert registered.status_code == unregistered.status_code == 503
-    assert registered.json() == unregistered.json()
+    assert registered.status_code == 503
+    assert unregistered.status_code == 404
+    assert registered.json()["code"] == "email_not_configured"
     assert "not configured" in registered.json()["message"]
+    assert unregistered.json()["message"] == (
+        "This email address does not have an account yet. Please register first."
+    )
     assert database.password_reset_tokens.documents == []
 
 
@@ -1173,7 +1231,8 @@ def test_forgot_password_handles_smtp_failure_without_exposing_reset_token(
         json={"email": "staff@example.test"},
     )
 
-    assert response.status_code == 202
+    assert response.status_code == 503
+    assert response.json()["code"] == "email_delivery_failed"
     assert "transport failure" not in response.text
     assert "SMTPException" in caplog.text
     assert len(database.password_reset_tokens.documents) == 1
@@ -1440,7 +1499,7 @@ def test_resend_delivery_timeout_and_network_error(monkeypatch, exception) -> No
         )
 
 
-def test_forgot_password_reports_missing_resend_without_email_enumeration(
+def test_forgot_password_missing_resend_registered_and_unregistered_responses(
     auth_client: tuple[TestClient, FakeDatabase],
     monkeypatch,
 ) -> None:
@@ -1464,9 +1523,13 @@ def test_forgot_password_reports_missing_resend_without_email_enumeration(
         "/api/auth/forgot-password",
         json={"email": "missing@example.test"},
     )
-    assert registered.status_code == unregistered.status_code == 503
-    assert registered.json() == unregistered.json()
+    assert registered.status_code == 503
+    assert unregistered.status_code == 404
+    assert registered.json()["code"] == "email_not_configured"
     assert "not configured" in registered.json()["message"]
+    assert unregistered.json()["message"] == (
+        "This email address does not have an account yet. Please register first."
+    )
     assert database.password_reset_tokens.documents == []
 
 
@@ -1676,11 +1739,15 @@ def test_password_reset_endpoints_are_rate_limited(
         client.post("/api/auth/forgot-password", json=request_payload)
         for _ in range(5)
     ]
-    assert all(response.status_code == 503 for response in responses)
+    assert all(response.status_code == 404 for response in responses)
     assert (
         client.post("/api/auth/forgot-password", json=request_payload).status_code
         == 429
     )
+    limited = client.post("/api/auth/forgot-password", json=request_payload)
+    assert limited.status_code == 429
+    assert limited.headers["retry-after"] == "900"
+    assert "15 minutes" in limited.json()["message"]
 
     reset_payload = {
         "token": "invalid",
@@ -1693,3 +1760,54 @@ def test_password_reset_endpoints_are_rate_limited(
     ]
     assert all(response.status_code == 400 for response in reset_responses)
     assert client.post("/api/auth/reset-password", json=reset_payload).status_code == 429
+
+
+def test_forgot_password_cooldown_allows_successful_request(
+    auth_client: tuple[TestClient, FakeDatabase],
+    monkeypatch,
+) -> None:
+    client, database = auth_client
+    _enable_reset_email(monkeypatch)
+    _active_user(database)
+    delivered: list[tuple[str, str, int]] = []
+    monkeypatch.setattr(
+        auth_api,
+        "_send_password_reset_email",
+        lambda email, url, minutes: delivered.append((email, url, minutes)),
+    )
+    clock = [1000.0]
+    monkeypatch.setattr(rate_limit, "monotonic", lambda: clock[0])
+    payload = {"email": "staff@example.test"}
+
+    responses = [
+        client.post("/api/auth/forgot-password", json=payload)
+        for _ in range(5)
+    ]
+    assert all(response.status_code == 202 for response in responses)
+    assert client.post("/api/auth/forgot-password", json=payload).status_code == 429
+
+    clock[0] += 901
+    after_cooldown = client.post("/api/auth/forgot-password", json=payload)
+    assert after_cooldown.status_code == 202
+    assert len(delivered) == 6
+
+
+def test_password_reset_index_failure_surfaces_underlying_cause(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class FailingCollection:
+        async def create_index(self, *_args: object, **_kwargs: object) -> str:
+            return "created"
+
+        async def list_indexes(self) -> object:
+            raise OperationFailure(
+                "not authorized on visadoc_agency to create index",
+                code=13,
+                details={"codeName": "Unauthorized"},
+            )
+
+    database = {"password_reset_tokens": FailingCollection()}
+    with pytest.raises(OperationFailure):
+        asyncio.run(main._ensure_password_reset_indexes(database))
+    assert "not authorized" in caplog.text
+    assert "code=13" in caplog.text

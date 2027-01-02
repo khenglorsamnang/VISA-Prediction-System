@@ -325,7 +325,11 @@ const resources = {
       sendingResetLink: "Sending reset link…",
       backToLogin: "Back to Login",
       passwordResetInstructionsSent:
-        "If an account exists for this email, reset instructions may be delivered shortly. If you don't receive an email, please contact your administrator.",
+        "Password reset instructions have been sent to your email. Please check your inbox or spam folder.",
+      passwordResetUnregistered:
+        "This email address does not have an account yet. Please register first.",
+      passwordResetDeliveryFailed:
+        "Password reset email could not be delivered. Please try again later.",
       resetPasswordHeading: "Reset Your Password",
       resetPasswordDescription: "Choose a new password for your account.",
       newPassword: "New Password",
@@ -340,7 +344,7 @@ const resources = {
       passwordResetRequestFailed:
         "We couldn't process your request. Please try again later.",
       passwordResetRateLimited:
-        "Too many attempts. Please wait a while and try again.",
+        "Too many attempts. Please wait {{minutes}} minutes before trying again.",
       resetPasswordButton: "Reset Password",
       resettingPassword: "Resetting password…",
       socialSignInUnavailable: "Or continue with",
@@ -1986,7 +1990,11 @@ const resources = {
       sendingResetLink: "កំពុងផ្ញើតំណ...",
       backToLogin: "ត្រឡប់ទៅទំព័រចូល",
       passwordResetInstructionsSent:
-        "ប្រសិនបើអ៊ីមែលនេះភ្ជាប់នឹងគណនីមួយ អ្នកអាចទទួលបានការណែនាំក្នុងពេលឆាប់ៗនេះ។ ប្រសិនបើមិនទទួលបាន សូមទាក់ទងអ្នកគ្រប់គ្រង។",
+        "ការណែនាំកំណត់ពាក្យសម្ងាត់ត្រូវបានផ្ញើទៅអ៊ីមែលរបស់អ្នក។ សូមពិនិត្យប្រអប់សំបុត្រ ឬថតសារឥតបានទទួល។",
+      passwordResetUnregistered:
+        "អាសយដ្ឋានអ៊ីមែលនេះមិនទាន់មានគណនីទេ។ សូមចុះឈ្មោះជាមុន។",
+      passwordResetDeliveryFailed:
+        "មិនអាចផ្ញើអ៊ីមែលកំណត់ពាក្យសម្ងាត់ឡើងវិញបានទេ។ សូមព្យាយាមម្ដងទៀតនៅពេលក្រោយ។",
       resetPasswordHeading: "កំណត់ពាក្យសម្ងាត់ឡើងវិញ",
       resetPasswordDescription: "ជ្រើសរើសពាក្យសម្ងាត់ថ្មីសម្រាប់គណនីរបស់អ្នក។",
       newPassword: "ពាក្យសម្ងាត់ថ្មី",
@@ -2001,7 +2009,7 @@ const resources = {
       passwordResetRequestFailed:
         "មិនអាចដំណើរការសំណើបានទេ។ សូមព្យាយាមម្ដងទៀតនៅពេលក្រោយ។",
       passwordResetRateLimited:
-        "មានការព្យាយាមច្រើនពេក។ សូមរង់ចាំបន្តិចហើយព្យាយាមម្ដងទៀត។",
+        "មានការព្យាយាមច្រើនពេក។ សូមរង់ចាំ {{minutes}} នាទីមុនព្យាយាមម្ដងទៀត។",
       resetPasswordButton: "កំណត់ពាក្យសម្ងាត់ឡើងវិញ",
       resettingPassword: "កំពុងកំណត់ពាក្យសម្ងាត់...",
       socialSignInUnavailable: "ឬបន្តជាមួយ",

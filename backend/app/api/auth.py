@@ -37,8 +37,11 @@ PASSWORD_RESET_EMAIL_RE = re.compile(
     re.IGNORECASE,
 )
 PASSWORD_RESET_ACCEPTED_MESSAGE = (
-    "If an account exists for this email, reset instructions may be delivered "
-    "shortly. Contact your administrator if you do not receive an email."
+    "Password reset instructions have been sent to your email. "
+    "Please check your inbox or spam folder."
+)
+PASSWORD_RESET_UNREGISTERED_MESSAGE = (
+    "This email address does not have an account yet. Please register first."
 )
 PASSWORD_RESET_INVALID_MESSAGE = "Reset link is invalid or expired."
 RESEND_API_URL = "https://api.resend.com/emails"
@@ -135,6 +138,13 @@ def _send_password_reset_email(
     reset_url: str,
     expiration_minutes: int,
 ) -> None:
+    if (
+        settings.smtp_port is None
+        or settings.smtp_starttls is None
+        or settings.smtp_ssl is None
+        or settings.smtp_timeout_seconds is None
+    ):
+        raise RuntimeError("SMTP configuration is incomplete")
     text, html_body = _password_reset_email_template(
         reset_url,
         expiration_minutes,
@@ -280,92 +290,118 @@ async def forgot_password(
             content={"message": "Enter a valid email address"},
         )
 
-    if not _password_reset_email_configured():
-        logger.error(
-            "Password reset unavailable: provider=%s configuration_invalid "
-            "required=%s",
-            settings.email_provider,
-            (
-                "SMTP_HOST,SMTP_FROM_EMAIL,SMTP_PORT,SMTP_STARTTLS,"
-                "SMTP_SSL,APP_PUBLIC_URL"
-                if settings.email_provider == "smtp"
-                else "RESEND_API_KEY,EMAIL_FROM,APP_PUBLIC_URL"
-            ),
-        )
-        return JSONResponse(
-            status_code=503,
-            content={
-                "message": (
-                    "Password reset email delivery is not configured. "
-                    "Please contact your administrator."
-                )
-            },
-        )
-
     try:
         user = await _find_user_by_email(database["users"], email)
-        if user:
-            logger.info(
-                "Password reset account lookup succeeded; role=%s status=%s",
-                str(user.get("role", "")).strip().upper() or "UNKNOWN",
-                str(user.get("status", "")).strip().upper() or "UNKNOWN",
-            )
-            now = datetime.now(timezone.utc)
-            raw_token = secrets.token_urlsafe(32)
-            token_hash = hashlib.sha256(raw_token.encode("ascii")).hexdigest()
-            tokens = database["password_reset_tokens"]
-            await tokens.delete_many({"userId": user["_id"]})
-            await tokens.insert_one(
-                {
-                    "userId": user["_id"],
-                    "tokenHash": token_hash,
-                    "createdAt": now,
-                    "active": True,
-                    "expiresAt": now + timedelta(
-                        minutes=settings.password_reset_token_ttl_minutes
-                    ),
-                }
-            )
-            reset_url = (
-                f"{settings.app_public_url.rstrip('/')}/reset-password"
-                f"#token={quote(raw_token, safe='')}"
-            )
-            try:
-                await _deliver_password_reset_email(
-                    email,
-                    reset_url,
-                    settings.password_reset_token_ttl_minutes,
-                )
-                logger.info(
-                    "Password reset email accepted by provider=%s",
-                    settings.email_provider,
-                )
-            except ResendEmailError as error:
-                logger.error(
-                    "Password reset email delivery failed: provider=resend "
-                    "type=ResendEmailError status=%s code=%s",
-                    error.status_code,
-                    error.error_code,
-                )
-            except (
-                OSError,
-                smtplib.SMTPException,
-                httpx.RequestError,
-            ) as error:
-                logger.error(
-                    "Password reset email delivery failed: provider=%s type=%s "
-                    "reason=%s",
-                    settings.email_provider,
-                    error.__class__.__name__,
-                    _smtp_failure_reason(error),
-                )
-        else:
+        if not user:
             logger.info("Password reset account lookup completed; account_found=false")
+            return JSONResponse(
+                status_code=404,
+                content={"message": PASSWORD_RESET_UNREGISTERED_MESSAGE},
+            )
+        logger.info(
+            "Password reset account lookup succeeded; role=%s status=%s",
+            str(user.get("role", "")).strip().upper() or "UNKNOWN",
+            str(user.get("status", "")).strip().upper() or "UNKNOWN",
+        )
+
+        if not _password_reset_email_configured():
+            logger.error(
+                "Password reset unavailable: provider=%s configuration_invalid "
+                "required=%s",
+                settings.email_provider,
+                (
+                    "SMTP_HOST,SMTP_FROM_EMAIL,SMTP_PORT,SMTP_STARTTLS,"
+                    "SMTP_SSL,APP_PUBLIC_URL"
+                    if settings.email_provider == "smtp"
+                    else "RESEND_API_KEY,EMAIL_FROM,APP_PUBLIC_URL"
+                ),
+            )
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "message": (
+                        "Password reset email delivery is not configured. "
+                        "Please contact your administrator."
+                    ),
+                    "code": "email_not_configured",
+                },
+            )
+
+        now = datetime.now(timezone.utc)
+        raw_token = secrets.token_urlsafe(32)
+        token_hash = hashlib.sha256(raw_token.encode("ascii")).hexdigest()
+        tokens = database["password_reset_tokens"]
+        await tokens.delete_many({"userId": user["_id"]})
+        await tokens.insert_one(
+            {
+                "userId": user["_id"],
+                "tokenHash": token_hash,
+                "createdAt": now,
+                "active": True,
+                "expiresAt": now + timedelta(
+                    minutes=settings.password_reset_token_ttl_minutes
+                ),
+            }
+        )
+        reset_url = (
+            f"{settings.app_public_url.rstrip('/')}/reset-password"
+            f"#token={quote(raw_token, safe='')}"
+        )
+        try:
+            await _deliver_password_reset_email(
+                email,
+                reset_url,
+                settings.password_reset_token_ttl_minutes,
+            )
+            logger.info(
+                "Password reset email accepted by provider=%s",
+                settings.email_provider,
+            )
+        except ResendEmailError as error:
+            logger.error(
+                "Password reset email delivery failed: provider=resend "
+                "type=ResendEmailError status=%s code=%s",
+                error.status_code,
+                error.error_code,
+            )
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "message": "Password reset email could not be delivered.",
+                    "code": "email_delivery_failed",
+                },
+            )
+        except (
+            OSError,
+            smtplib.SMTPException,
+            httpx.RequestError,
+        ) as error:
+            logger.error(
+                "Password reset email delivery failed: provider=%s type=%s "
+                "reason=%s",
+                settings.email_provider,
+                error.__class__.__name__,
+                _smtp_failure_reason(error),
+            )
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "message": "Password reset email could not be delivered.",
+                    "code": "email_delivery_failed",
+                },
+            )
 
     except DuplicateKeyError:
         logger.info(
             "Password reset request did not issue a token because a concurrent "
             "request already did"
+        )
+        return JSONResponse(
+            status_code=503,
+            content={
+                "message": "Password reset email could not be delivered.",
+                "code": "email_delivery_failed",
+            },
         )
     except PyMongoError as error:
         logger.exception(

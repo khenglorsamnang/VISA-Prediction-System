@@ -14,6 +14,11 @@ import {
   Sun,
 } from "lucide-react";
 import { api } from "./pageUtils";
+import {
+  getForgotPasswordResponseKind,
+  getPasswordResetRetryMinutes,
+  requestPasswordReset,
+} from "./authRequests";
 import { LoginIllustration } from "./LoginPage";
 import "./LoginPage.css";
 import "./PasswordRecoveryPage.css";
@@ -165,14 +170,27 @@ export function ForgotPasswordPage() {
     setError("");
     setStatus("");
     try {
-      await api.post("/auth/forgot-password", { email });
-      setStatus(t("passwordResetInstructionsSent"));
+      const response = await requestPasswordReset(api, email);
+      const responseKind = getForgotPasswordResponseKind(response);
+      if (responseKind === "success") {
+        setStatus(t("passwordResetInstructionsSent"));
+      } else {
+        setError(t("passwordResetRequestFailed"));
+      }
     } catch (requestError) {
-      const responseStatus = requestError?.response?.status;
-      if (responseStatus === 503) {
+      const responseKind = getForgotPasswordResponseKind(requestError);
+      if (responseKind === "unregistered") {
+        setError(t("passwordResetUnregistered"));
+      } else if (responseKind === "delivery_failed") {
+        setError(t("passwordResetDeliveryFailed"));
+      } else if (responseKind === "unavailable") {
         setError(t("passwordResetUnavailable"));
-      } else if (responseStatus === 429) {
-        setError(t("passwordResetRateLimited"));
+      } else if (responseKind === "rate_limited") {
+        setError(
+          t("passwordResetRateLimited", {
+            minutes: getPasswordResetRetryMinutes(requestError),
+          }),
+        );
       } else {
         setError(t("passwordResetRequestFailed"));
       }

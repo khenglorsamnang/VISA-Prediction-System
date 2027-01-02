@@ -6,10 +6,21 @@ from datetime import timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-load_dotenv(PROJECT_ROOT / ".env", override=False)
+ENV_FILE = PROJECT_ROOT / ".env"
+
+
+def _load_environment_file() -> None:
+    values = dotenv_values(ENV_FILE)
+    load_dotenv(ENV_FILE, override=False)
+    for key, value in values.items():
+        if value is not None and not os.getenv(key, "").strip():
+            os.environ[key] = value
+
+
+_load_environment_file()
 
 BANK_STATEMENT_MAX_FILE_SIZE = 50 * 1024 * 1024
 
@@ -18,7 +29,7 @@ def _csv_values(value: str) -> tuple[str, ...]:
     return tuple(item.strip().rstrip("/") for item in value.split(",") if item.strip())
 
 
-def _env_bool(name: str, default: bool) -> bool:
+def _env_bool(name: str, default: bool | None) -> bool | None:
     value = os.getenv(name)
     if value is None:
         return default
@@ -28,6 +39,26 @@ def _env_bool(name: str, default: bool) -> bool:
     if normalized in {"0", "false", "no", "off"}:
         return False
     raise ValueError(f"{name} must be a boolean value")
+
+
+def _env_int(name: str, default: int | None) -> int | None:
+    value = os.getenv(name)
+    if value is None or not value.strip():
+        return default
+    try:
+        return int(value.strip())
+    except ValueError as error:
+        raise ValueError(f"{name} must be an integer") from error
+
+
+def _env_float(name: str, default: float | None) -> float | None:
+    value = os.getenv(name)
+    if value is None or not value.strip():
+        return default
+    try:
+        return float(value.strip())
+    except ValueError as error:
+        raise ValueError(f"{name} must be a number") from error
 
 
 def parse_jwt_lifetime(value: str) -> timedelta:
@@ -81,17 +112,17 @@ class Settings:
     ai_service_url: str
     ai_service_timeout_seconds: float
     ocr_job_poll_interval_seconds: float = 0.5
-    app_public_url: str = "http://127.0.0.1:5173"
+    app_public_url: str = ""
     password_reset_token_ttl_minutes: int = 20
     smtp_host: str = ""
-    smtp_port: int = 587
+    smtp_port: int | None = None
     smtp_username: str = ""
     smtp_password: str = ""
     smtp_from_email: str = ""
     smtp_from_name: str = "Global Eagle Agency Workspace"
-    smtp_starttls: bool = True
-    smtp_ssl: bool = False
-    smtp_timeout_seconds: float = 10
+    smtp_starttls: bool | None = None
+    smtp_ssl: bool | None = None
+    smtp_timeout_seconds: float | None = None
     email_provider: str = "smtp"
     resend_api_key: str = ""
     email_from: str = ""
@@ -100,10 +131,14 @@ class Settings:
     def smtp_configured(self) -> bool:
         return bool(
             self.smtp_host
+            and self.smtp_port is not None
             and self.smtp_from_email
             and (bool(self.smtp_username) == bool(self.smtp_password))
+            and self.smtp_starttls is not None
+            and self.smtp_ssl is not None
             and not (self.smtp_starttls and self.smtp_ssl)
             and (self.smtp_starttls or self.smtp_ssl)
+            and self.smtp_timeout_seconds is not None
         )
 
     @property
@@ -139,11 +174,9 @@ def load_settings() -> Settings:
     ):
         raise ValueError("OCR_JOB_POLL_INTERVAL_SECONDS must be greater than zero")
 
-    app_public_url = os.getenv(
-        "APP_PUBLIC_URL", "http://127.0.0.1:5173"
-    ).strip().rstrip("/")
+    app_public_url = os.getenv("APP_PUBLIC_URL", "").strip().rstrip("/")
     parsed_public_url = urlsplit(app_public_url)
-    if (
+    if app_public_url and (
         parsed_public_url.scheme not in {"http", "https"}
         or not parsed_public_url.netloc
         or parsed_public_url.username
@@ -161,28 +194,41 @@ def load_settings() -> Settings:
             "PASSWORD_RESET_TOKEN_TTL_MINUTES must be between 15 and 30"
         )
 
-    smtp_host = os.getenv("SMTP_HOST", "").strip()
-    smtp_port = int(os.getenv("SMTP_PORT", "587"))
-    smtp_username = os.getenv("SMTP_USERNAME", "").strip()
-    smtp_password = os.getenv("SMTP_PASSWORD", "")
-    smtp_from_email = os.getenv("SMTP_FROM_EMAIL", "").strip()
-    smtp_from_name = (
-        os.getenv("SMTP_FROM_NAME", "Global Eagle Agency Workspace").strip()
-        or "Global Eagle Agency Workspace"
-    )
-    smtp_starttls = _env_bool("SMTP_STARTTLS", True)
-    smtp_ssl = _env_bool("SMTP_SSL", False)
-    smtp_timeout_seconds = float(os.getenv("SMTP_TIMEOUT_SECONDS", "10"))
     email_provider = os.getenv("EMAIL_PROVIDER", "smtp").strip().lower()
-    resend_api_key = os.getenv("RESEND_API_KEY", "").strip()
-    email_from = os.getenv("EMAIL_FROM", "").strip()
     if email_provider not in {"smtp", "resend"}:
         raise ValueError("EMAIL_PROVIDER must be smtp or resend")
+    smtp_host = ""
+    smtp_port = None
+    smtp_username = ""
+    smtp_password = ""
+    smtp_from_email = ""
+    smtp_from_name = "Global Eagle Agency Workspace"
+    smtp_starttls = None
+    smtp_ssl = None
+    smtp_timeout_seconds = None
+    resend_api_key = ""
+    email_from = ""
+    if email_provider == "smtp":
+        smtp_host = os.getenv("SMTP_HOST", "").strip()
+        smtp_port = _env_int("SMTP_PORT", None)
+        smtp_username = os.getenv("SMTP_USERNAME", "").strip()
+        smtp_password = os.getenv("SMTP_PASSWORD", "")
+        smtp_from_email = os.getenv("SMTP_FROM_EMAIL", "").strip()
+        smtp_from_name = (
+            os.getenv("SMTP_FROM_NAME", "Global Eagle Agency Workspace").strip()
+            or "Global Eagle Agency Workspace"
+        )
+        smtp_starttls = _env_bool("SMTP_STARTTLS", None)
+        smtp_ssl = _env_bool("SMTP_SSL", None)
+        smtp_timeout_seconds = _env_float("SMTP_TIMEOUT_SECONDS", None)
+    else:
+        resend_api_key = os.getenv("RESEND_API_KEY", "").strip()
+        email_from = os.getenv("EMAIL_FROM", "").strip()
     if "\r" in resend_api_key or "\n" in resend_api_key:
         raise ValueError("RESEND_API_KEY must not contain line breaks")
     if "\r" in email_from or "\n" in email_from:
         raise ValueError("EMAIL_FROM must not contain line breaks")
-    if not 1 <= smtp_port <= 65535:
+    if smtp_port is not None and not 1 <= smtp_port <= 65535:
         raise ValueError("SMTP_PORT must be between 1 and 65535")
     if "\r" in smtp_from_email or "\n" in smtp_from_email:
         raise ValueError("SMTP_FROM_EMAIL must be a valid email address")
@@ -195,9 +241,12 @@ def load_settings() -> Settings:
     ):
         raise ValueError("SMTP_HOST must be a valid host name")
     if (
-        not math.isfinite(smtp_timeout_seconds)
-        or smtp_timeout_seconds <= 0
-        or smtp_timeout_seconds > 60
+        smtp_timeout_seconds is not None
+        and (
+            not math.isfinite(smtp_timeout_seconds)
+            or smtp_timeout_seconds <= 0
+            or smtp_timeout_seconds > 60
+        )
     ):
         raise ValueError("SMTP_TIMEOUT_SECONDS must be between 0 and 60")
 

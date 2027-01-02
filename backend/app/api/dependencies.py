@@ -119,6 +119,46 @@ async def get_current_principal(request: Request) -> dict[str, str]:
     }
 
 
+async def get_logout_principal(request: Request) -> dict[str, str]:
+    auth_header = request.headers.get("authorization", "").strip()
+    parts = auth_header.split(None, 1)
+    token = parts[1].strip() if len(parts) == 2 and parts[0].lower() == "bearer" else ""
+    if not token:
+        logger.warning("Logout rejected: bearer token missing")
+        raise APIError(401, "Authentication required")
+
+    try:
+        claims: Any = jwt.decode(
+            token,
+            settings.jwt_secret,
+            algorithms=["HS256"],
+            options={"require": ["exp"], "verify_exp": False},
+        )
+    except jwt.InvalidTokenError as error:
+        logger.warning(
+            "Logout rejected: invalid JWT (%s)",
+            error.__class__.__name__,
+        )
+        raise APIError(401, "Invalid or expired token") from error
+
+    if not isinstance(claims, dict) or not all(
+        isinstance(claims.get(field), str) and claims[field]
+        for field in ("id", "email", "role", "sid")
+    ):
+        logger.warning("Logout rejected: required JWT claims missing")
+        raise APIError(401, "Invalid or expired token")
+    role = claims["role"].strip().upper()
+    if role not in VALID_ROLES:
+        logger.warning("Logout rejected: unknown role")
+        raise APIError(403, "Insufficient permissions")
+    return {
+        "id": claims["id"],
+        "email": claims["email"],
+        "role": role,
+        "sid": claims["sid"],
+    }
+
+
 def require_roles(*roles: str):
     async def check_role(
         principal: dict[str, str] = Depends(get_current_principal),

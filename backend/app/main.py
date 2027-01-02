@@ -112,6 +112,65 @@ async def _ensure_password_reset_indexes(database) -> None:
             expireAfterSeconds=0,
             name="password_reset_expiry_ttl",
         )
+        index_cursor = await tokens.list_indexes()
+        indexes = await index_cursor.to_list(length=None)
+        user_index = next(
+            (index for index in indexes if index.get("name") == "password_reset_user_id"),
+            None,
+        )
+        required_user_index = (
+            user_index
+            and user_index.get("key") == {"userId": 1}
+            and user_index.get("unique") is True
+            and user_index.get("partialFilterExpression") == {"active": True}
+        )
+        if required_user_index:
+            return
+
+        same_key_index = next(
+            (
+                index
+                for index in indexes
+                if index.get("name") != "password_reset_user_id"
+                and index.get("key") == {"userId": 1}
+            ),
+            None,
+        )
+        if same_key_index:
+            raise RuntimeError(
+                "Cannot migrate password_reset_user_id because another index "
+                f"named {same_key_index.get('name')!r} already uses key "
+                "{userId: 1}. Remove or rename that index manually after "
+                "reviewing the collection."
+            )
+
+        duplicate_cursor = await tokens.aggregate([
+            {"$match": {"active": True}},
+            {"$group": {"_id": "$userId", "count": {"$sum": 1}}},
+            {"$match": {"count": {"$gt": 1}}},
+            {"$limit": 10},
+        ])
+        duplicates = await duplicate_cursor.to_list(length=None)
+        if duplicates:
+            duplicate_ids = [duplicate["_id"] for duplicate in duplicates]
+            logger.error(
+                "Password reset index migration blocked: duplicate active "
+                "userId documents exist. duplicate_user_ids=%s",
+                duplicate_ids,
+            )
+            raise RuntimeError(
+                "Password reset index migration blocked because duplicate "
+                "active userId documents exist. Review and resolve the "
+                "diagnostic before retrying."
+            )
+
+        if user_index:
+            await tokens.drop_index("password_reset_user_id")
+            logger.info(
+                "Dropped legacy password_reset_user_id index before recreating "
+                "the required unique partial index."
+            )
+
         await tokens.create_index(
             [("userId", ASCENDING)],
             unique=True,
@@ -125,9 +184,20 @@ async def _ensure_password_reset_indexes(database) -> None:
         )
     except PyMongoError as error:
         logger.error(
-            "Could not ensure password reset indexes (%s)",
+            "Could not ensure password reset indexes: type=%s code=%s "
+            "code_name=%s details=%s",
             error.__class__.__name__,
+            getattr(error, "code", None),
+            getattr(error, "codeName", None),
+            str(error),
         )
+        raise
+    except RuntimeError as error:
+        logger.error(
+            "Password reset index migration failed safely: %s",
+            str(error),
+        )
+        raise
 
 
 # --------------------------------------------------
@@ -296,12 +366,20 @@ async def apply_rate_limits(
         if reset_limit:
             scope, limit = reset_limit
             if not rate_limiter.allow(scope, client_ip, limit, 15 * 60):
+                retry_after = rate_limiter.retry_after(
+                    scope,
+                    client_ip,
+                    15 * 60,
+                )
+                retry_minutes = max(1, (retry_after + 59) // 60)
                 return JSONResponse(
                     status_code=429,
+                    headers={"Retry-After": str(retry_after)},
                     content={
                         "success": False,
                         "message": (
-                            "Too many password reset requests. Please try again later."
+                            "Too many password reset requests. "
+                            f"Please wait {retry_minutes} minutes before trying again."
                         ),
                     },
                 )

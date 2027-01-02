@@ -33,7 +33,7 @@ Country and customer routes preserve the existing collection names, ObjectId cou
 
 Password reset uses one-time 256-bit random tokens. Only SHA-256 token hashes are persisted in the `password_reset_tokens` collection; indexes enforce token-hash uniqueness, one active token per user, and expiration cleanup. The default expiry is 20 minutes and can be set from 15 to 30 minutes. The emailed link stores the token in its URL fragment so the token is not sent in HTTP referrer headers; the frontend submits it to the reset endpoint. Unknown email addresses receive the same generic response as registered ones. If SMTP is missing, the endpoint returns the same configuration-unavailable response for every email and does not issue a token.
 
-To enable delivery, configure these root `.env` values:
+To enable SMTP delivery, set `EMAIL_PROVIDER=smtp` and configure these root `.env` values:
 
 - `APP_PUBLIC_URL` — public frontend origin (for example `https://agency.example.com`); production reset links require HTTPS.
 - `SMTP_HOST` and `SMTP_FROM_EMAIL` — required to enable email.
@@ -44,6 +44,16 @@ To enable delivery, configure these root `.env` values:
 - `SMTP_FROM_NAME` — defaults to `Global Eagle Agency Workspace`.
 - `SMTP_TIMEOUT_SECONDS` — defaults to `10`, maximum `60`.
 - `PASSWORD_RESET_TOKEN_TTL_MINUTES` — defaults to `20`, allowed range `15`–`30`.
+
+For Resend delivery, set `EMAIL_PROVIDER=resend` and configure:
+
+- `RESEND_API_KEY` — Resend API key.
+- `EMAIL_FROM` — verified Resend sender, for example `no-reply@your-domain.com` or `Global Eagle <no-reply@your-domain.com>`.
+- `APP_PUBLIC_URL` — public frontend URL used for reset links.
+
+When Resend is selected, SMTP variables are ignored. When SMTP is selected,
+Resend variables are ignored. Render should use Resend environment variables;
+local development can use SMTP. Do not use localhost URLs in production.
 
 The sample names are present in the root `.env.example`; do not commit real SMTP credentials. If SMTP delivery fails after an account lookup, the API keeps its generic response to prevent email enumeration and logs the delivery failure without recording the recipient, password, or reset token. Verify delivery through the configured provider's operational telemetry.
 

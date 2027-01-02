@@ -1,4 +1,5 @@
 import { api, getStoredAuthToken } from "./pageUtils";
+import { requestActivityLogout } from "./authLogout";
 
 const ONLINE_POLL_INTERVAL_MS = 60_000;
 const HEARTBEAT_INTERVAL_MS = 30_000;
@@ -226,14 +227,13 @@ export function startActivityTracking(onStatus, profileId = "") {
 }
 
 export async function logoutActivitySession() {
+  const token = getStoredAuthToken();
+  if (!token) return;
   const sessionId = getActivitySessionId();
   stopActivityTracking();
-  if (!getStoredAuthToken()) return;
-  try {
-    await api.post("/activity/logout", {
-      sessionId,
-    });
-  } catch {
-    // Logout remains reliable from the client even if the status write fails.
-  }
+  await requestActivityLogout({
+    token,
+    sessionId,
+    post: api.post.bind(api),
+  });
 }

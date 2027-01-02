@@ -30,3 +30,16 @@ class ProcessLocalRateLimiter:
 
     def clear(self) -> None:
         self._buckets.clear()
+
+    def retry_after(
+        self, scope: str, client: str, window_seconds: float
+    ) -> int:
+        bucket = self._buckets.get((scope, client))
+        if not bucket:
+            return 0
+        now = monotonic()
+        while bucket and now - bucket[0] >= window_seconds:
+            bucket.popleft()
+        if not bucket:
+            return 0
+        return max(1, int(window_seconds - (now - bucket[0]) + 0.999))

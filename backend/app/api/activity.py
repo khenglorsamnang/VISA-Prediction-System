@@ -14,7 +14,11 @@ from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.errors import PyMongoError
 
 from ..core.errors import APIError
-from .dependencies import get_current_principal, get_mongo_database
+from .dependencies import (
+    get_current_principal,
+    get_logout_principal,
+    get_mongo_database,
+)
 from .mongo_helpers import public_document
 
 router = APIRouter()
@@ -203,7 +207,7 @@ async def heartbeat(
 @router.post("/logout")
 async def logout_session(
     payload: LogoutRequest,
-    principal: dict[str, str] = Depends(get_current_principal),
+    principal: dict[str, str] = Depends(get_logout_principal),
     database: AsyncDatabase = Depends(get_mongo_database),
 ) -> JSONResponse:
     now = utc_now()
